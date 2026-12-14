@@ -1,9 +1,10 @@
 # passplan
 
-A microservice deployed on Kubernetes, developed model-first. The SysML v2 model
+A drop-in pass orchestrator for an event-driven satellite operations center that flies a constellation of n spacecraft (see `docs/conops.md`). It runs as a microservice on Kubernetes, and locally with emulators under Docker Compose. It is developed model-first. The SysML v2 model
 in `model/` is the source of truth. Code, API contracts and tests are derived
-from it. Status: model and toolchain only, no service code yet. The language and
-framework are not chosen yet.
+from it. Status: CONOPS, model and toolchain only, no service code yet.
+
+Stack (ADRs 0002, 0003): every app is Python + FastAPI, containerized; events use a CloudEvents envelope on Apache Kafka (single KRaft node in the demo).
 
 ## Commands
 
@@ -22,6 +23,7 @@ Docker must be running. No local Java or Jupyter is needed.
   - `requirements.sysml` (`PassPlanRequirements`): requirements with short names `<'REQ-nnn'>`
   - `verification.sysml` (`PassPlanVerification`): verification cases that `verify` requirements
 - `tools/sysml/`: validator image (OMG Pilot Implementation 2026-10 / kernel 0.64.0, pinned by SHA-256) and `validate.sh`.
+- `docs/conops.md`: Concept of Operations. Scenarios `OS-nn` and capabilities `CAP-nn` are the root of traceability: use cases trace to OS IDs, requirements to CAP IDs.
 - `docs/adr/`: architecture decision records (`NNNN-title.md`). ADR 0001 explains the MBSE choice.
 
 ## Conventions
