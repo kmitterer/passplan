@@ -1,6 +1,6 @@
 # passplan: Concept of Operations (CONOPS)
 
-- Status: Draft for review (rev. 5)
+- Status: Draft for review (rev. 6)
 - Date: 2026-12-13
 - Structure: follows ISO/IEC/IEEE 29148 (Operational Concept), shortened
 
@@ -29,7 +29,8 @@ For every scheduled contact between a spacecraft and a ground antenna, passplan:
 1. **builds the pass**: overlays the contact with its activities. These come from
    the **pass template** that Mission Planning assigned to the contact
    (procedures timed relative to AOS or LOS, or chained after one another) and the
-   contact's **dynamic list** (an ordered list of one-off procedures);
+   spacecraft's **dynamic list** (an ordered list of one-off procedures,
+   independent of any particular contact);
 2. **orchestrates execution**: at the right time it asks the command-telemetry
    service to run each procedure, after checking the procedure's constraints,
    hazard flag, applicable spacecraft modes and fit in the remaining time;
@@ -99,8 +100,8 @@ A loosely coupled, event-driven pass orchestrator:
                                                          └───────────────────┘
 ```
 
-Events on **Kafka** carry schedules, SPC loads, dynamic lists, procedure-catalog
-changes, telemetry, contact status and pass status. Procedure execution is
+Events on **Kafka** carry schedules, SPC loads, dynamic lists, procedure and template catalog
+changes, telemetry, spacecraft mode changes, contact status, pass status and operator actions. Procedure execution is
 started by an **API call to command-telemetry** and completes asynchronously
 (§10). Operators use the passplan UI, which calls passplan's HTTP API.
 
@@ -186,14 +187,18 @@ started by an **API call to command-telemetry** and completes asynchronously
   turn the transmitter on. It starts with `tx-on.py` and ends with `tx-off.py`.
   Mission Planning assigns it to ad-hoc contacts. passplan does not inspect SPC
   load contents.
-- **Dynamic list**: an ordered list of one-off procedures for a specific contact.
+- **Dynamic list**: an ordered list of one-off procedures for **one spacecraft**,
+  independent of any contact.
   - In **automated** mode, Mission Planning provides it and passplan runs it in order.
   - In **manual** mode, the operator manages it and starts each item.
 
-  Items run one at a time, in order. An item starts only when the window is open,
-  no blocking template procedure is due or running, and it can finish (expected
-  duration plus margin) before the window ends. Items that don't fit are carried
-  forward to the next pass.
+  Items run sequentially in the dynamic window of the spacecraft's contacts,
+  whenever there is enough time left in the window. An item starts only when the
+  window is open, no blocking template procedure is due or running, and it can
+  finish (expected duration plus margin) before the window ends.
+
+  **Once an item succeeds, it is removed from the list.** Items that haven't run
+  or that failed stay in the list for the next window.
 - **SPC load**: the stored program command load for one spacecraft, built by
   Mission Planning from the contact schedule. It defines that spacecraft's
   timeline, including transmitter on/off times for its contacts. passplan uploads
@@ -204,21 +209,20 @@ started by an **API call to command-telemetry** and completes asynchronously
 ## 5. Operational scenarios
 
 ### OS-01 Receive a contact schedule and build passes
-- **Trigger:** Mission Planning publishes a new contact schedule version.
+- **Trigger:** Mission Planning publishes a new contact schedule for a spacecraft (the complete schedule for that spacecraft over the horizon).
 - **Flow:**
   1. passplan stores the schedule: contacts per spacecraft, with antenna, AOS, LOS and assigned template.
   2. For each upcoming contact it builds a pass from the assigned template, and resolves each start rule and the dynamic window to planned times.
-  3. It attaches the contact's dynamic list when one arrives (OS-02).
-  4. It flags template procedures that are invalid for the spacecraft's current mode or can't fit the contact, and records why.
-  5. It cancels passes whose contacts were removed, unless they are already `Active`.
+  3. It flags template procedures that are invalid for the spacecraft's current mode or can't fit the contact, and records why.
+  4. It cancels passes whose contacts are no longer in the schedule, unless they are already `Active`.
 - **Outcome:** every upcoming scheduled contact has a pass, visible in the UI.
 - **Events:** `contact-schedule.published`, `pass.planned|updated|cancelled`.
 
 ### OS-02 Receive or edit a dynamic list
-- **Trigger:** Mission Planning publishes a dynamic list for a contact (automated spacecraft), or an operator edits one (manual spacecraft).
-- **Flow:** passplan validates each item against the procedure-manager catalog: the procedure exists, applies to the spacecraft's mode and is estimated to fit in the dynamic window. It attaches the list to the pass and marks items that won't fit. For a spacecraft in manual mode it keeps the operator's list and records, but doesn't apply, lists from Mission Planning.
-- **Outcome:** the pass shows the dynamic list that will be used, with a feasibility mark on each item.
-- **Events:** `dynamic-list.published|edited`, `pass.updated`.
+- **Trigger:** Mission Planning publishes a spacecraft's dynamic list (automated spacecraft), or an operator edits it (manual spacecraft).
+- **Flow:** passplan replaces the spacecraft's list and validates each item against the procedure-manager catalog: the procedure exists and applies to the spacecraft's mode. For a spacecraft in manual mode it keeps the operator's list and records, but doesn't apply, lists from Mission Planning. When an item later succeeds, passplan removes it and publishes the completion, so Mission Planning leaves it out of its next list.
+- **Outcome:** the UI shows each spacecraft's current dynamic list, with a validity mark on each item.
+- **Events:** `dynamic-list.published|edited`, `dynamic-item.completed`.
 
 ### OS-03 Upload an SPC load
 - **Trigger:** Mission Planning publishes a new SPC load for spacecraft *s*.
@@ -238,7 +242,7 @@ started by an **API call to command-telemetry** and completes asynchronously
      - then `no-operation`;
      - then `health-check`;
      - then `spc-load`.
-  3. When the dynamic window is open and no template procedure is due or running, it runs the dynamic list in order. In the example (first version, sequential) that means after `spc-load`.
+  3. When the dynamic window is open and no template procedure is due or running, it runs the spacecraft's dynamic list in order while the next item fits the time left in the window. Items that succeed are removed from the list. In the example (first version, sequential) that means after `spc-load`.
   4. It runs `tx-off` at LOS − 30 s. In the first version only one procedure runs at a time, so a timed template procedure that falls due while another procedure is running starts as soon as that one finishes. If it no longer fits before LOS, it is skipped.
   5. Before every start, passplan checks:
      - the spacecraft's mode is in the procedure's `modes`;
@@ -263,13 +267,13 @@ started by an **API call to command-telemetry** and completes asynchronously
 - **Flow:**
   1. passplan records the failure and its reason: the failed step from command-telemetry, or the failing constraint and its telemetry value.
   2. Dependent template procedures are skipped. Independent ones and the dynamic list continue.
-  3. Failed dynamic items are carried forward if the list says so.
+  3. Failed dynamic items stay in the list and are tried again in a later window.
 - **Outcome:** failures are visible right away in the UI and in the as-executed record.
 - **Events:** `activity.failed|skipped`, `pass.partial|failed`.
 
 ### OS-07 Hazardous procedure approval
 - **Trigger:** a pass contains a hazardous procedure (template or dynamic list).
-- **Flow:** passplan requests approval from the Ops Lead ahead of the pass (configurable lead time). The procedure starts only with an approval, in both automated and manual modes. Without one it is skipped and carried forward.
+- **Flow:** passplan requests approval from the Ops Lead ahead of the pass (configurable lead time). The procedure starts only with an approval, in both automated and manual modes. Without one, a template procedure is skipped and a dynamic item stays in the list.
 - **Events:** `approval.requested|granted|denied|expired`.
 
 ### OS-08 Spacecraft mode changes
@@ -286,25 +290,25 @@ started by an **API call to command-telemetry** and completes asynchronously
 - **Flow:**
   1. While paused, passplan starts **no** procedures of any kind (template or dynamic, including `tx-off`) for any spacecraft.
   2. Procedures already running are not touched in this iteration. They run to completion in command-telemetry, and passplan records their results.
-  3. On resume, passplan re-checks every active and upcoming pass. Activities whose start time has passed are skipped and recorded, or carried forward. Execution continues from the current time.
+  3. On resume, passplan re-checks every active and upcoming pass. Template activities whose start time has passed are skipped and recorded; dynamic items stay in the list. Execution continues from the current time.
 - **Outcome:** operators can stop all passplan automation at once and restart it cleanly. The SPC load's timed transmitter off still applies on board.
 - **Events:** `passplan.paused|resumed`, `activity.skipped`.
 
 ### OS-10 Schedule changes or a contact is requested
 - **Trigger:** Mission Planning publishes a revised schedule (e.g. after a contact request, an antenna change or a template change).
-- **Flow:** as OS-01. Passes are updated in place where the contact still exists; dynamic lists carry over; passes for removed contacts are cancelled.
+- **Flow:** as OS-01. Passes are updated in place where the contact still exists; passes for removed contacts are cancelled. Dynamic lists are unaffected, since they belong to the spacecraft. If a replan withdraws an SPC load, Mission Planning retracts it and passplan drops it if it is still waiting.
 - **Events:** `contact-schedule.published`, `pass.updated|cancelled`.
 
 ### OS-11 Missed or short contact
 - **Trigger:** no AOS within tolerance of the scheduled time, or LOS before the scheduled end.
-- **Flow:** passplan marks the pass `Missed`, or closes it early as `Partial`. Dynamic items that didn't run are carried forward. An SPC load that wasn't uploaded falls under OS-03.
+- **Flow:** passplan marks the pass `Missed`, or closes it early as `Partial`. Dynamic items that didn't run stay in the list for the next pass. An SPC load that wasn't uploaded falls under OS-03.
 - **Outcome:** no activity is silently lost.
-- **Events:** `pass.missed|partial`, `activity.carried-forward`.
+- **Events:** `pass.missed|partial`.
 
 ### OS-12 Operator situational awareness
 - **Trigger:** an operator opens the passplan UI.
 - **Flow:** the UI provides three views:
-  - **Upcoming contacts:** for each, the spacecraft, antenna, AOS/LOS, template, template procedures and dynamic list (with hazardous markers, pending approvals and feasibility).
+  - **Upcoming contacts:** for each, the spacecraft, antenna, AOS/LOS, template and template procedures (with hazardous markers, pending approvals and feasibility), and the spacecraft's current dynamic list.
   - **Active pass:** live for each pass in progress, showing:
     - start and stop time
     - the activity list with each activity's status
@@ -437,7 +441,7 @@ resumes it. Procedures already running in command-telemetry are not affected.
 | ID | Capability | Scenarios |
 |---|---|---|
 | CAP-01 | Ingest contact schedules (with template assignment), SPC loads and dynamic lists from Mission Planning | OS-01, OS-02, OS-03, OS-10 |
-| CAP-02 | Build passes from contacts, assigned templates (start rules, blocking flags, dynamic window) and dynamic lists | OS-01, OS-02, OS-10 |
+| CAP-02 | Build passes from contacts and assigned templates (start rules, blocking flags, dynamic window); maintain per-spacecraft dynamic lists | OS-01, OS-02, OS-10 |
 | CAP-03 | Upload SPC loads through the template and track them to confirmation | OS-03 |
 | CAP-04 | Check procedure modes, constraints, time fit and approvals before every start | OS-04, OS-05, OS-06, OS-07, OS-08 |
 | CAP-05 | Call command-telemetry procedures for a target spacecraft and track them to completion | OS-04, OS-05 |
@@ -461,10 +465,17 @@ resumes it. Procedures already running in command-telemetry are not affected.
 5. passplan checks start constraints against the latest telemetry before every call. command-telemetry runs the in-procedure telemetry checks.
 6. Procedure calls are asynchronous jobs: start by API, then get completion by event (or polling).
 7. command-telemetry fetches the procedure script from procedure-manager when it runs it. passplan sends only the procedure ID, the procedure arguments and the SCID.
+8. Dynamic items run in strict order: if the next item doesn't fit the time left in the window, no later item runs in that window. A failed item keeps its position, and the items after it can still run.
 
 ## 11. Open questions
 
-None at present. Decided in rev. 5:
+None at present. Decided in rev. 6:
+- The dynamic list belongs to the spacecraft, not to a contact. Items that succeed are removed.
+- The contact schedule is published per spacecraft.
+- Replans can retract SPC loads, and procedures and templates can be retired.
+- Topic decisions are recorded in `docs/design.md` §2.2.
+
+Decided in rev. 5:
 - procedure-manager owns pass templates as well as procedures.
 - The dynamic window defaults to AOS + 60 s through LOS − 60 s.
 - passplan runs procedures sequentially per spacecraft in the first version.
@@ -483,7 +494,7 @@ None at present. Decided in rev. 5:
 | **Command verification** | Spacecraft telemetry confirming a command was accepted and executed |
 | **Contact** | A visibility selected for use, either *scheduled* (on the contact schedule, antenna and template assigned) or *requested* |
 | **Contact schedule** | Mission Planning's list of scheduled contacts, each mapped to an antenna and a pass template |
-| **Dynamic list** | An ordered list of one-off procedures for a contact, from Mission Planning (automated) or the operator (manual) |
+| **Dynamic list** | An ordered list of one-off procedures for one spacecraft, independent of contacts, from Mission Planning (automated) or the operator (manual); items that succeed are removed |
 | **Dynamic window** | The part of a contact when the dynamic list may run: AOS + a to LOS − b (default AOS + 60 s to LOS − 60 s) |
 | **Execution mode** | Per spacecraft: automated or manual execution of the dynamic list |
 | **LEOP** | Launch and early orbit operations |

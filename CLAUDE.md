@@ -2,9 +2,9 @@
 
 A drop-in pass orchestrator for an event-driven satellite operations center that flies a constellation of n spacecraft (see `docs/conops.md`). It runs as a microservice on Kubernetes, and locally with emulators under Docker Compose. It is developed model-first. The SysML v2 model
 in `model/` is the source of truth. Code, API contracts and tests are derived
-from it. Status: CONOPS, model and toolchain only, no service code yet.
+from it. Status: CONOPS, model (use cases, requirements, structure), architecture (`docs/design.md`) and toolchain; no service code yet.
 
-Stack (ADRs 0002, 0003): every app is Python + FastAPI, containerized; events use a CloudEvents envelope on Apache Kafka (single KRaft node in the demo).
+Stack (ADRs 0002 to 0007): every app is Python 3.13 + FastAPI, containerized, in one uv workspace; events use a CloudEvents envelope on Apache Kafka (single KRaft node in the demo); passplan stores state in PostgreSQL with a transactional outbox; all components use the shared simulated clock (never `datetime.now()` for sim time); contracts are Pydantic models in `libs/contracts`.
 
 ## Commands
 
@@ -19,19 +19,22 @@ Docker must be running. No local Java or Jupyter is needed.
 ## Layout
 
 - `model/`: SysML v2 textual model. Each file is one top-level package.
-  - `structure.sysml` (`PassPlanStructure`): parts, ports, operational context
-  - `requirements.sysml` (`PassPlanRequirements`): requirements with short names `<'REQ-nnn'>`
+  - `structure.sysml` (`PassPlanStructure`): applications, items exchanged, port defs (interfaces), `demoSystem` and `k8sContext`
+  - `usecases.sysml` (`PassPlanUseCases`): use cases `<'UC-nn'>`, each traced to CONOPS `OS-nn`
+  - `requirements.sysml` (`PassPlanRequirements`): requirements `<'REQ-nnn'>`, each traced to CONOPS `CAP-nn`
+  - `traceability.sysml` (`PassPlanTraceability`): `ConopsTrace` metadata, used as `@ConopsTrace { refs = "CAP-04"; }`
   - `verification.sysml` (`PassPlanVerification`): verification cases that `verify` requirements
 - `tools/sysml/`: validator image (OMG Pilot Implementation 2026-10 / kernel 0.64.0, pinned by SHA-256) and `validate.sh`.
 - `docs/conops.md`: Concept of Operations. Scenarios `OS-nn` and capabilities `CAP-nn` are the root of traceability: use cases trace to OS IDs, requirements to CAP IDs.
-- `docs/adr/`: architecture decision records (`NNNN-title.md`). ADR 0001 explains the MBSE choice.
+- `docs/design.md`: architecture and design (topics, APIs, simulated time, passplan internals, emulators, failure modes, build order).
+- `docs/adr/`: architecture decision records (`NNNN-title.md`).
 
 ## Conventions
 
 - **Model first.** Change the model before the code. A requirement, interface or behavior change starts as a `.sysml` edit that passes `model-validate`.
-- **Requirement IDs.** Short names are `REQ-nnn` and never reused. `REQ-9xx` is reserved for platform (Kubernetes readiness) requirements. Every requirement needs a verification case, and the test implementing it is tagged with the same ID (e.g. test name or marker `REQ-902`).
+- **Requirement IDs.** Short names are `REQ-nnn` and never reused. `REQ-0xx` passplan functional, `REQ-7xx` demo environment, `REQ-9xx` platform (Kubernetes readiness). Every requirement needs a verification case, and the test implementing it is tagged with the same ID (e.g. test name or marker `REQ-902`).
 - **Traceability.** Ports and interface defs map to the OpenAPI contract in `api/`. State machines map to domain logic plus one test per transition.
-- **Model style.** Put a `doc` comment on every def and requirement. Use `private import` between packages. Use `def` for kinds and usages for concrete instances.
+- **Model style.** Put a `doc` comment on every def and requirement. Avoid SysML keywords as feature names (`state`, `action`, `view`, …). Use `private import` between packages. Use `def` for kinds and usages for concrete instances.
 - **Validator files** (`*.sh`, `*.sysml`, `Dockerfile`, `Makefile`) use LF line endings, enforced by `.gitattributes`.
 - **Upgrading the Pilot.** Bump the tag, version and SHA-256 together in `tools/sysml/Dockerfile` (the digest is on the GitHub release asset), the image tag in the `Makefile` and `scripts/dev.ps1`, and the version noted here. Then re-validate.
 - Never commit secrets. Record significant decisions as ADRs.
