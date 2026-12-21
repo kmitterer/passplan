@@ -442,7 +442,9 @@ faults: []                     # increment 7
   and adds the `spc-load` activity. A schedule is a snapshot: it lists every contact whose LOS is
   after the horizon start and whose AOS is before its end, so a contact in progress is
   included (BD-08). After a restart Mission Planning doesn't publish again what it already
-  published for the current cycle. `schedule_version` counts per spacecraft from 1.
+  published for the current cycle.
+- **Timing:** the first schedules follow the scenario start within 60 s (simulated), and a
+  daily cycle's schedules and `spc-load` additions follow `daily_at` within 20 s (simulated). `schedule_version` counts per spacecraft from 1.
 - **`mission-planning.contact-schedule.update.v1`** (key SCID): scid, schedule_version,
   horizon{start, end}, contacts[contact_id, antenna, aos, los, contact_type].
 - **Load files** (BD-37): `data/loads/<scid>/<yyyy-mm-dd>.json`, holding scid, load_date,
