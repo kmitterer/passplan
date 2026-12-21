@@ -1,0 +1,237 @@
+"""The clock: owns the anchor, keeps it in Redis, publishes it (design.md §3, ADR 0005).
+
+- On start: restore the anchor from Redis, or start from the scenario; save it; publish it.
+  Time continues across a restart rather than jumping.
+- On each change (speed or pause): re-anchor at the current simulated time, bump
+  ``clock_version``, save to Redis, then publish. A change that can't be saved is refused
+  and changes nothing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import Callable
+from typing import Protocol
+
+from contracts import CLOCK_KEY, ClockSet, CloudEvent, events, topics
+from redis.asyncio import Redis
+from service_kit import actions
+from service_kit.backoff import retry_with_backoff
+from service_kit.clock import anchor_from_contract, contract_from_anchor
+from service_kit.problem import ProblemError
+from service_kit.redis_keys import SimClock as Keys
+from simclock import Anchor, SimClock
+
+from sim_clock.scenario import ScenarioClock
+
+log = logging.getLogger(__name__)
+
+SOURCE = "sim-clock"
+PUBLISH_TIMEOUT_S = 5.0
+
+
+class AnchorStore(Protocol):
+    """Where the anchor survives a restart."""
+
+    async def load(self) -> Anchor | None: ...
+
+    async def save(self, anchor: Anchor) -> None: ...
+
+
+class EventPublisher(Protocol):
+    async def publish(self, topic: str, key: str, event: CloudEvent) -> None: ...
+
+
+def clock_event(anchor: Anchor) -> CloudEvent:
+    """The ``sim-clock.clock.set.v1`` event of an anchor; its ``time`` is ``sim_epoch``."""
+    return CloudEvent.build(
+        type=events.CLOCK_SET,
+        source=SOURCE,
+        time=anchor.sim_epoch,
+        data=contract_from_anchor(anchor),
+    )
+
+
+class ClockService:
+    """The anchor's owner. A component: it isn't ready until the anchor is published."""
+
+    name = "clock-publisher"
+
+    def __init__(
+        self,
+        clock: SimClock,
+        store: AnchorStore,
+        publisher: EventPublisher,
+        initial: Callable[[], ScenarioClock],
+    ) -> None:
+        self.clock = clock
+        self._store = store
+        self._publisher = publisher
+        self._initial = initial
+        self._current: Anchor | None = None
+        self._published_version = 0
+        self._lock = asyncio.Lock()
+        self._init_task: asyncio.Task[None] | None = None
+        self._republish_task: asyncio.Task[None] | None = None
+
+    @property
+    def current(self) -> Anchor | None:
+        return self._current
+
+    # ---------------------------------------------------------------- lifecycle
+
+    async def start(self) -> None:
+        self._init_task = asyncio.create_task(self.initialise(), name="clock-init")
+
+    async def stop(self) -> None:
+        for task in (self._init_task, self._republish_task):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+    async def check(self) -> bool:
+        anchor = self._current
+        return anchor is not None and self._published_version == anchor.clock_version
+
+    async def initialise(self) -> None:
+        """Restore or create the anchor, then publish it, retrying until both succeed."""
+        async with self._lock:
+            anchor = await retry_with_backoff("redis", self._store.load)
+            if anchor is None:
+                scenario = self._initial()
+                anchor = on_the_wire(
+                    Anchor(
+                        sim_epoch=scenario.start_time,
+                        wall_anchor=self.clock.wall.now(),
+                        speed=scenario.speed,
+                        paused=scenario.paused,
+                        clock_version=1,
+                    )
+                )
+                await retry_with_backoff("redis", lambda: self._store.save(anchor))
+                log.info(
+                    "Clock started from the scenario",
+                    extra={"event.action": actions.CLOCK_SET, "details": _details(anchor)},
+                )
+            else:
+                log.info(
+                    "Clock restored",
+                    extra={"event.action": actions.CLOCK_RESTORED, "details": _details(anchor)},
+                )
+            self._current = anchor
+            self.clock.set_anchor(anchor)
+        await retry_with_backoff("kafka", self._publish_latest)
+
+    async def change(self, *, speed: float | None, paused: bool | None) -> Anchor:
+        """Apply a speed or pause change and return the new anchor."""
+        if self._current is None:
+            raise ProblemError(503, "clock-unknown", "The clock hasn't started yet")
+        async with self._lock:
+            current = self._current
+            assert current is not None
+            new = on_the_wire(current.reanchor(self.clock.wall.now(), speed=speed, paused=paused))
+            try:
+                await self._store.save(new)
+            except Exception as exc:
+                log.warning(
+                    "Clock change refused: the anchor could not be saved",
+                    extra={
+                        "event.action": actions.CLOCK_SET,
+                        "event.outcome": "failure",
+                        "event.reason": "redis-unavailable",
+                    },
+                )
+                raise ProblemError(
+                    503, "clock-not-saved", "Redis is unavailable; the clock is unchanged"
+                ) from exc
+            self._current = new
+            self.clock.set_anchor(new)
+            log.info(
+                "Clock set",
+                extra={
+                    "event.action": actions.CLOCK_SET,
+                    "event.outcome": "success",
+                    "details": _details(new),
+                },
+            )
+            try:
+                async with asyncio.timeout(PUBLISH_TIMEOUT_S):
+                    await self._publish(new)
+            except Exception as exc:
+                self._republish_later()
+                raise ProblemError(
+                    503,
+                    "clock-not-published",
+                    "The clock changed, but Kafka is unavailable; publishing is retried",
+                ) from exc
+            return new
+
+    # ---------------------------------------------------------------- publishing
+
+    async def _publish(self, anchor: Anchor) -> None:
+        await self._publisher.publish(topics.CLOCK.name, CLOCK_KEY, clock_event(anchor))
+        self._published_version = max(self._published_version, anchor.clock_version)
+
+    def _republish_later(self) -> None:
+        if self._republish_task is not None and not self._republish_task.done():
+            return
+
+        self._republish_task = asyncio.create_task(
+            retry_with_backoff("kafka", self._publish_latest), name="clock-republish"
+        )
+
+    async def _publish_latest(self) -> None:
+        anchor = self._current
+        if anchor is not None and self._published_version < anchor.clock_version:
+            await self._publish(anchor)
+
+
+def on_the_wire(anchor: Anchor) -> Anchor:
+    """The anchor as every other application will read it (times to the millisecond)."""
+    return anchor_from_contract(contract_from_anchor(anchor))
+
+
+def _details(anchor: Anchor) -> dict[str, object]:
+    return {
+        "speed": anchor.speed,
+        "paused": anchor.paused,
+        "clock_version": anchor.clock_version,
+    }
+
+
+class RedisAnchorStore:
+    """The anchor as a hash at ``sim-clock:clock:anchor`` (redis-keys.md §6)."""
+
+    def __init__(self, client: Redis) -> None:
+        self._client = client
+
+    async def load(self) -> Anchor | None:
+        raw = await self._client.hgetall(Keys.CLOCK_ANCHOR)
+        if not raw:
+            return None
+        payload = ClockSet.from_wire(
+            {
+                "sim_epoch": raw["sim_epoch"],
+                "wall_anchor": raw["wall_anchor"],
+                "speed": float(raw["speed"]),
+                "paused": raw["paused"] == "true",
+                "clock_version": int(raw["clock_version"]),
+            }
+        )
+        return anchor_from_contract(payload)
+
+    async def save(self, anchor: Anchor) -> None:
+        wire = contract_from_anchor(anchor).to_wire()
+        await self._client.hset(
+            Keys.CLOCK_ANCHOR,
+            mapping={
+                "sim_epoch": wire["sim_epoch"],
+                "wall_anchor": wire["wall_anchor"],
+                "speed": repr(float(anchor.speed)),
+                "paused": "true" if anchor.paused else "false",
+                "clock_version": str(anchor.clock_version),
+            },
+        )

@@ -1,0 +1,7 @@
+# The default scenario (design.md §3). Increment 1 holds only what sim-clock needs;
+# spacecraft, antennas, visibilities and faults come with increment 2.
+scenario: default
+clock:
+  start_time: "2027-01-04T00:00:00.000Z"  # simulated
+  speed: 10        # 0 < speed <= 60
+  paused: false
