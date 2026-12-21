@@ -370,6 +370,24 @@ change to that spacecraft's list. The envelope's `time` is the simulated time of
 | `catalog_item` | kind (`procedure`, `template`), key, version, revision, retired, published_at; PK (kind, key) |
 | `outbox`, `inbox` | as in increment 1 |
 
+### 5.5 Details settled during increment 2
+
+- **IDs:** `procedure_id` and `contact_type` follow §2.4 and are lowercase letters, digits and
+  `-`, starting with a letter. Acceptance tests name their temporary items `zz-test-…`.
+- **`revision`:** lowercase hex SHA-256 (64 characters) of the YAML bytes followed, for a
+  procedure, by the script bytes. A retire carries the version and revision last published.
+- **Not found:** an unknown or retired procedure or template (and its script) gives 404
+  problem+json. GETs need no role headers; edits need both `X-Demo-User` (non-empty) and
+  `X-Demo-Role`, otherwise 403.
+- **Any valid SCID** has a list; the administrator doesn't check SCIDs against the scenario.
+- **Positions:** `position` beyond the end of the list means the end; a negative one is 422.
+- **Arguments** are not checked against the procedure's argument names (BD-32).
+- **`Idempotency-Key`** on an add: a repeated key returns the first response (same
+  `activity_id`) and changes nothing. Keys are kept 24 h (simulated).
+- **Latency:** a list change is published within 2 s (real) of the edit or of the event that
+  caused it. Tests allow 5 s.
+- `changed_by` is the operator's `X-Demo-User`, `mission-planning` or `passplan-executive`.
+
 ---
 
 ## 6. Emulators
@@ -417,16 +435,19 @@ faults: []                     # increment 7
   gets the first antenna at its site that is free with the turnaround time; a visibility
   that would overlap the same spacecraft's previous contact (LOS₁ > AOS₂) or finds no antenna
   is left out. Contact IDs are `C-<scid>-<nnnn>`, numbered per spacecraft by AOS, and stay
-  the same in every later version.
+  the same in every later version. Numbers count scheduled contacts only, so they have no gaps.
 - **Daily cycle (BD-36):** at the scenario start, Mission Planning publishes for each
   spacecraft a schedule from the start to the end of that day. Every day at `daily_at` it
   publishes a schedule from then to the end of the next day, writes the next day's load file
-  and adds the `spc-load` activity. A schedule is a snapshot: it lists every contact still to
-  come in its horizon (BD-08). `schedule_version` counts per spacecraft from 1.
+  and adds the `spc-load` activity. A schedule is a snapshot: it lists every contact whose LOS is
+  after the horizon start and whose AOS is before its end, so a contact in progress is
+  included (BD-08). After a restart Mission Planning doesn't publish again what it already
+  published for the current cycle. `schedule_version` counts per spacecraft from 1.
 - **`mission-planning.contact-schedule.update.v1`** (key SCID): scid, schedule_version,
   horizon{start, end}, contacts[contact_id, antenna, aos, los, contact_type].
 - **Load files** (BD-37): `data/loads/<scid>/<yyyy-mm-dd>.json`, holding scid, load_date,
-  schedule_version and the day's contacts (transmitter on at AOS, off at LOS). The folder
+  schedule_version and `contacts[contact_id, antenna, aos, los]`, the contacts with AOS on that
+  day (transmitter on at AOS, off at LOS). The folder
   is mounted at `/data/loads` in both containers, so the path is absolute and the same.
 - **`mission-planning.activity.add.v1`** (key SCID): scid, activity_id, procedure_id,
   arguments{}. The daily load is `activity_id` `spc-load-<scid>-<yyyy-mm-dd>`, procedure
@@ -453,7 +474,7 @@ faults: []                     # increment 7
 | `thruster-burn` | spacecraft | 90 | **yes** | `battery_soc >= 50` | dynamic (approvals) |
 
 Templates: **`nominal`** as in CONOPS §4.3 and test-cases.md §1, and **`blind-acquisition`**
-(`tx-on` at AOS + 0 s, `no-operation` and `health-check` at AOS + 30 s, dynamic window
+(`gep-check` at AOS − 30 s, `tx-on` at AOS + 0 s, `no-operation` and `health-check` at AOS + 30 s, dynamic window
 AOS + 60 s to LOS − 60 s, `tx-off` at LOS − 30 s, `archive-telemetry` at LOS). The scripts
 written now are placeholders that follow §6 command-control's API; increment 3 makes them run.
 
