@@ -235,11 +235,13 @@ class EventConsumer:
 
     async def _assign_from_saved(self, consumer: AIOKafkaConsumer) -> None:
         assert self._start_offsets is not None
-        await consumer.topics()  # loads the partition metadata
+        # consumer.topics() fetches the metadata but keeps it to itself, and
+        # partitions_for_topic() only knows subscribed topics: read the fetched metadata.
+        cluster = await consumer._client.fetch_all_metadata()
         assignment: list[TopicPartition] = []
         saved: dict[TopicPartition, int] = {}
         for topic in self._topics:
-            partitions = sorted(consumer.partitions_for_topic(topic) or ())
+            partitions = sorted(cluster.partitions_for_topic(topic) or ())
             if not partitions:
                 raise LookupError("topic has no partitions yet")
             positions = await self._start_offsets(topic, partitions)
