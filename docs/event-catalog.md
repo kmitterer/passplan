@@ -45,7 +45,7 @@
 | `passplan.template.update.v1` / `passplan.template.retire.v1` | passplan-administrator | passplan-executive, mission-planning | Template added, changed or retired | contact_type, version, activities[procedure_id, arguments, earliest_start], dynamic_window | `TemplateUpdate`; retire: `TemplateCatalogChange` | `passplan.template.v1` |
 | `command-control.spacecraft-state.report.v1` | command-control | passplan-executive, mission-planning, passplan-ui | New decoded telemetry | scid, tx_state, battery, storage, schedule_version, values{} | `SpacecraftState` | `command-control.spacecraft-state.v1` |
 | `ground.signal.acquire.v1` / `ground.signal.lose.v1` | ground | passplan-executive (informational, BD-30), passplan-ui | Actual AOS or LOS on an antenna | scid, contact_id, antenna, time | `ContactStatus` | `ground.contact-status.v1` |
-| `sim-clock.clock.set.v1` | sim-clock | all | Start, speed change, pause | sim_epoch, wall_anchor, speed, paused | `ClockState` | `sim-clock.clock.v1` |
+| `sim-clock.clock.set.v1` | sim-clock | all | Start, speed change, pause | sim_epoch, wall_anchor, speed, paused, clock_version | `ClockState` | `sim-clock.clock.v1` |
 
 ### 2.2 Task commands and status (passplan-executive and command-control)
 
