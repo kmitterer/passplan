@@ -37,7 +37,7 @@ from support import http as web
 pytestmark = [pytest.mark.tc("TC-08"), pytest.mark.req("REQ-005", "REQ-102")]
 
 SCID = "111"
-HANDLED_WITHIN_S = 10.0  # real; design.md gives no bound for handling an activity.add
+HANDLED_WITHIN_S = 5.0  # real; design.md §5.5: within 2 s of the activity.add, tests allow 5 s
 
 
 def _a_b_a(scid: str, cleanup: list[tuple[str, str]], label: str) -> list[str]:

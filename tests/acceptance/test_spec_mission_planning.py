@@ -5,31 +5,34 @@ REQ-703. The daily cycle at 12:00 is in test_spec_mission_planning_daily.py.
   ("101" to "112"), two sites with three antennas each, initial modes, the clock, planning
   settings, three days of visibilities.
 - Every `mission-planning.contact-schedule.update.v1` on the topic (all versions still there):
-  envelope; fields; contact IDs `C-<scid>-<nnnn>`, numbered per spacecraft in AOS order; no
-  two contacts of one spacecraft overlap (LOS1 > AOS2 is an overlap, LOS1 = AOS2 is not); on
-  every antenna, across spacecraft, at least the turnaround (240 s) from LOS to the next
-  AOS; every contact on an antenna of its scenario's sites; contacts in the horizon;
-  `schedule_version` counting from 1.
+  envelope; fields; contact IDs `C-<scid>-<nnnn>`, numbered per spacecraft in AOS order
+  without gaps (numbers count scheduled contacts only); no two contacts of one spacecraft
+  overlap (LOS1 > AOS2 is an overlap, LOS1 = AOS2 is not); on every antenna, across
+  spacecraft, at least the turnaround (240 s) from LOS to the next AOS; every contact on an
+  antenna of its scenario's sites; contacts in the horizon (LOS after its start, AOS before
+  its end); `schedule_version` counting from 1.
 - Determinism (REQ-703): the first schedule (scenario start to the end of that day) is
-  recomputed from the visibility CSV with §6.1's rule and must be the same. Contacts in the
-  last hour of the horizon are left out of the comparison, because the spec doesn't say
-  whether a visibility that runs past the end of the horizon belongs to it.
-
-"Contact IDs numbered per spacecraft by AOS" is checked as "increasing with AOS"; whether
-numbers may have gaps (left-out visibilities) isn't specified.
+  recomputed from the visibility CSV with §6.1's rule and must be the same, contact for
+  contact, including a contact that runs past the end of the horizon (its AOS is before
+  the end). The number of a spacecraft's first contact isn't specified, so contact IDs are
+  checked as consecutive in AOS order, not against a fixed first number.
+- After a restart, Mission Planning doesn't publish again what it already published for the
+  current cycle (destructive: restarts mission-planning).
 """
 
 from __future__ import annotations
 
 import itertools
 import re
+import time
 from collections import Counter
 from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from support import content, kafka, names, planning, simtime
+from support import compose, config, content, kafka, names, planning, simtime
+from support import http as web
 
 pytestmark = [pytest.mark.req("REQ-703")]
 
@@ -163,8 +166,10 @@ def _schedule_problems(rec: kafka.Record, scid: str, sites: dict[str, list[str]]
         if previous is not None and simtime.parse(str(previous["los"])) > aos:
             problems.append(f"{where}: {previous.get('contact_id')} and {cid} overlap")
         previous = c
-    if numbers != sorted(numbers) or len(set(numbers)) != len(numbers):
-        problems.append(f"{where}: contact numbers are not increasing with AOS: {numbers}")
+    if numbers and numbers != list(range(numbers[0], numbers[0] + len(numbers))):
+        problems.append(
+            f"{where}: contact numbers are not consecutive in AOS order (no gaps): {numbers}"
+        )
     return problems
 
 
@@ -259,19 +264,20 @@ def test_spec_first_schedule_is_computed_from_the_visibilities(
             )
     assert not problems, "\n".join(problems)
 
-    end = planning.day_start(start) + timedelta(days=1)
-    compare_before = end - timedelta(hours=1)
+    planned = planning.schedule(
+        planning.visibilities(scenario),
+        planning.sites_of(scenario),
+        float(scenario["planning"]["turnaround_s"]),
+        str(scenario["planning"]["contact_type"]),
+    )
     expected = {
         (p.scid, p.antenna, p.aos, p.los, p.contact_type)
-        for p in planning.schedule(
-            planning.visibilities(scenario),
+        for scid, rec in first.items()
+        for p in planning.in_horizon(
+            [q for q in planned if q.scid == scid],
             start,
-            end,
-            planning.sites_of(scenario),
-            float(scenario["planning"]["turnaround_s"]),
-            str(scenario["planning"]["contact_type"]),
+            simtime.parse(str(rec.data["horizon"]["end"])),
         )
-        if p.aos < compare_before
     }
     got = {
         (
@@ -283,7 +289,6 @@ def test_spec_first_schedule_is_computed_from_the_visibilities(
         )
         for scid, rec in first.items()
         for c in rec.data.get("contacts", [])
-        if simtime.parse(str(c["aos"])) < compare_before
     }
     missing = sorted(expected - got)
     extra = sorted(got - expected)
@@ -346,3 +351,50 @@ def test_spec_mission_planning_activity_ids_and_scenario_activities(
         if len(match) != 1:
             problems.append(f"scenario activity {extra}: {len(match)} matching activity.add events")
     assert not problems, "\n".join(problems[:60])
+
+
+RESTART_QUIET_S = 10.0  # real, watched after mission-planning is ready again
+
+
+@pytest.mark.spec("design §6.1")
+@pytest.mark.destructive
+def test_spec_restart_does_not_publish_the_current_cycle_again(stack_ready: None) -> None:
+    """design.md §6.1: after a restart Mission Planning doesn't publish again what it already
+    published for the current cycle. Restarts mission-planning (stop, start) and then
+    watches its topics for 10 s once it is ready.
+
+    The clock keeps running, so a cycle or scenario activity whose time comes during the
+    restart may be published, and is allowed: a republish is a schedule for a horizon that
+    already had one, or an `activity.add` with an `activity_id` already issued."""
+    published_horizons = {
+        (scid, str((r.data.get("horizon") or {}).get("start")))
+        for scid, recs in planning.schedule_events().items()
+        for r in recs
+    }
+    issued = {
+        str(r.data.get("activity_id"))
+        for r in kafka.read_topic(names.MP_ACTIVITY_TOPIC)
+        if r.type == names.MP_ACTIVITY_ADD
+    }
+    assert published_horizons, "no schedule on the topic before the restart"
+    with kafka.Tap(names.SCHEDULE_TOPIC, names.MP_ACTIVITY_TOPIC) as tap:
+        try:
+            compose.stop(names.MISSION_PLANNING)
+        finally:
+            compose.start(names.MISSION_PLANNING)
+        statuses = web.wait_until_ready([names.MISSION_PLANNING], timeout=config.RECOVERY_S)
+        assert web.all_ready(statuses), f"mission-planning not ready again: {statuses}"
+        time.sleep(RESTART_QUIET_S)
+        again = [
+            r
+            for r in tap.records(lambda r: True)
+            if (
+                r.type == names.SCHEDULE_UPDATE
+                and (r.key, str((r.data.get("horizon") or {}).get("start"))) in published_horizons
+            )
+            or (r.type == names.MP_ACTIVITY_ADD and str(r.data.get("activity_id")) in issued)
+        ]
+    assert not again, "published again after a restart:\n" + "\n".join(
+        f"{r.describe()} {r.data.get('activity_id') or r.data.get('schedule_version')}"
+        for r in again
+    )

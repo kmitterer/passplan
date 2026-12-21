@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
+
+REVISION = re.compile(r"^[0-9a-f]{64}$")  # design.md §5.5: lowercase hex SHA-256
+
+
+def revision_problems(value: Any, where: str) -> list[str]:
+    """A catalog `revision` must be lowercase hex SHA-256, 64 characters (design.md §5.5).
+    How the bytes are combined is internal, so only the format is checked."""
+    if isinstance(value, str) and REVISION.match(value):
+        return []
+    return [f"{where}.revision {value!r} is not lowercase hex SHA-256 (64 characters)"]
 
 
 def subset_problems(expected: Any, got: Any, path: str) -> list[str]:

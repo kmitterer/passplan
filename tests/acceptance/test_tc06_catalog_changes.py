@@ -13,8 +13,8 @@ into the mounted `content/` folder, support/content.py) to the moment the event 
 Kafka consumer on the host. passplan-administrator reads the folders every 2 s (design.md
 §5.1), so up to 2 s of the 5 s are its polling.
 
-What is changed. The test writes its own `zz-test-*` template and procedure (support/content.py
-says why not `_test-*`), so the demo content is never touched in increment 2. Creating them
+What is changed. The test writes its own `zz-test-*` template and procedure (design.md §5.5),
+so the demo content is never touched in increment 2. Creating them
 is also checked, because REQ-101 asks for every addition to be published.
 """
 
@@ -101,7 +101,9 @@ def test_tc06_changed_template_is_published_and_served_within_5s(
         )
         problems += checks.subset_problems(v2, second.data, "template.update v2")
         rev1, rev2 = first.data.get("revision"), second.data.get("revision")
-        if not (isinstance(rev2, str) and rev2) or rev1 == rev2:
+        problems += checks.revision_problems(rev1, "template.update v1")
+        problems += checks.revision_problems(rev2, "template.update v2")
+        if rev1 == rev2:
             problems.append(f"revision did not change with the file: {rev1!r} -> {rev2!r}")
 
         ok, last = _wait_api(
@@ -141,8 +143,7 @@ def test_tc06_retired_procedure_is_published_and_withdrawn_within_5s(
         )
         problems += checks.subset_problems(meta, update.data, "procedure.update")
         revision = update.data.get("revision")
-        if not (isinstance(revision, str) and revision):
-            problems.append(f"procedure.update revision {revision!r} is not a non-empty string")
+        problems += checks.revision_problems(revision, "procedure.update")
 
         ok, last = _wait_api(
             f"/v1/procedures/{pid}", lambda r: r.status_code == 200, time.monotonic() + WITHIN_S

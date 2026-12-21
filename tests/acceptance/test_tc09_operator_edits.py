@@ -43,7 +43,7 @@ from support import http as web
 pytestmark = [pytest.mark.tc("TC-09"), pytest.mark.req("REQ-005", "REQ-103", "REQ-105")]
 
 SCID = "112"
-PUBLISHED_WITHIN_S = 5.0
+PUBLISHED_WITHIN_S = 5.0  # real; design.md §5.5: within 2 s of the cause, tests allow 5 s
 ARGUMENTS = {"state": "on"}  # set-heater's argument (design.md §6.2)
 TOL = timedelta(seconds=simtime.TOLERANCE_SIM_S)
 
@@ -99,8 +99,8 @@ def test_tc09_operator_edits_publish_the_whole_list_and_activity_remove(
     with kafka.Tap(names.DYNAMIC_LIST_TOPIC, names.ACTIVITY_TOPIC) as tap:
         history = lists.ListHistory(tap, SCID, baseline)
         standins.mp_add(SCID, mp_id, "dump-storage", {})
-        assert history.wait_change("add", mp_id, 10.0), (
-            f"Mission Planning's activity {mp_id} was not listed within 10 s"
+        assert history.wait_change("add", mp_id, PUBLISHED_WITHIN_S), (
+            f"Mission Planning's activity {mp_id} was not listed within {PUBLISHED_WITHIN_S} s"
         )
 
         # 1. An operator adds an activity with arguments at the top.

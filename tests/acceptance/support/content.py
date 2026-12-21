@@ -5,13 +5,12 @@ Where they are on the host is read from the running containers' bind mounts, so 
 write into the folder the stack actually mounts, whichever checkout started it. Override
 with PASSPLAN_CONTENT_DIR and PASSPLAN_LOADS_DIR.
 
-Temporary content. Tests write procedures and templates whose IDs start with `zz-test-`.
-Not `_test-` (the git-ignore pattern `content/**/_test-*`): design.md §5.1 says a contact
-type is "lowercase with '-'", so a template called `_test-…` could be refused as invalid, and
-the test would then test the wrong thing. `zz-test-…` is valid under every reading of
-§2.4 and §5.1. Because git doesn't ignore it, removal is made reliable: every writer
-registers what it wrote and removes it in teardown, and `sweep()` (run at the start and end
-of the session) removes any `zz-test-*` left by an interrupted run. A tracked file that a
+Temporary content. Tests write procedures and templates whose IDs start with `zz-test-`
+(design.md §5.5: IDs are lowercase letters, digits and '-', starting with a letter; the
+repository's `.gitignore` ignores `content/**/zz-test-*`). Removal is still made reliable,
+so the mounted folder holds no stray items: every writer removes what it wrote in teardown,
+and `sweep()` (run at the start and end of the session) removes any `zz-test-*` left by an
+interrupted run. A tracked file that a
 test changes (only the TC-06 executive test, which changes `nominal.yaml`) is backed up
 first and put back by `restore_backups()`, also at the start of the next session.
 

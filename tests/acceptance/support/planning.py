@@ -72,23 +72,22 @@ class Planned:
 
 def schedule(
     vis: list[Visibility],
-    start: datetime,
-    end: datetime,
     sites: dict[str, list[str]],
     turnaround_s: float,
     default_type: str,
 ) -> list[Planned]:
     """design.md §6.1: visibilities in order of AOS (then SCID); each gets the first antenna
     at its site that is free with the turnaround time; one that would overlap the same
-    spacecraft's previous contact (LOS1 > AOS2) or finds no antenna is left out. Only
-    visibilities with AOS in [start, end) are taken."""
+    spacecraft's previous contact (LOS1 > AOS2) or finds no antenna is left out.
+
+    The whole file is scheduled in one pass: the rule only looks back, and contacts and
+    their IDs stay the same in every later version, so a schedule's horizon is a window on
+    this one pass (`in_horizon`)."""
     chosen: list[Planned] = []
     antenna_free: dict[str, datetime] = {}
     last_los: dict[str, datetime] = {}
     turnaround = timedelta(seconds=turnaround_s)
     for v in sorted(vis, key=lambda v: (v.aos, v.scid)):
-        if not (start <= v.aos < end):
-            continue
         if v.scid in last_los and last_los[v.scid] > v.aos:
             continue
         for antenna in sites.get(v.site, []):
@@ -101,6 +100,12 @@ def schedule(
                 last_los[v.scid] = v.los
                 break
     return chosen
+
+
+def in_horizon(contacts: list[Planned], start: datetime, end: datetime) -> list[Planned]:
+    """design.md §6.1: a schedule lists every contact whose LOS is after the horizon start
+    and whose AOS is before its end (a contact in progress at the start is included)."""
+    return [c for c in contacts if c.los > start and c.aos < end]
 
 
 def sites_of(scenario: dict[str, Any]) -> dict[str, list[str]]:

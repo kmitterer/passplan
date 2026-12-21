@@ -4,8 +4,9 @@ invalid files, startup), §5.2 (catalog events), §6.2 (demo content) and §2.3 
 Demo content (design.md §6.2): ten procedures and two templates, each published as its latest
 value on the compacted catalog topics (not retired), with the table's scope, expected
 duration, hazardous flag and constraints, and the templates' activities as test-cases.md §1
-(Nominal contact, CONOPS §4.3) and §6.2 (blind-acquisition) give them. Constraints are
-compared with runs of spaces made single.
+(Nominal contact, CONOPS §4.3) and design.md §6.2 (blind-acquisition, which starts with
+gep-check at AOS - 30 s) give them. Revisions are lowercase hex SHA-256 (§5.5).
+Constraints are compared with runs of spaces made single.
 
 Invalid files are written as `zz-test-*` items (support/content.py) and removed afterwards.
 """
@@ -52,6 +53,7 @@ DEMO_TEMPLATES: dict[str, list[tuple[str, str, int]]] = {
         ("archive-telemetry", "los", 0),
     ],
     "blind-acquisition": [
+        ("gep-check", "aos", -30),
         ("tx-on", "aos", 0),
         ("no-operation", "aos", 30),
         ("health-check", "aos", 30),
@@ -81,14 +83,10 @@ def _procedure_problems(pid: str, data: dict[str, Any], where: str) -> list[str]
     )
     if _norm(data.get("constraints")) != constraints:
         problems.append(f"{where}.constraints {data.get('constraints')!r}, expected {constraints}")
-    for field, kind in (
-        ("version", int),
-        ("revision", str),
-        ("description", str),
-        ("arguments", list),
-    ):
+    for field, kind in (("version", int), ("description", str), ("arguments", list)):
         if not isinstance(data.get(field), kind) or isinstance(data.get(field), bool):
             problems.append(f"{where}.{field} missing or not {kind.__name__}")
+    problems += checks.revision_problems(data.get("revision"), where)
     if pid == "set-heater" and "state" not in (data.get("arguments") or []):
         problems.append(f"{where}.arguments {data.get('arguments')!r} lacks 'state' (§6.2)")
     return problems
@@ -96,9 +94,10 @@ def _procedure_problems(pid: str, data: dict[str, Any], where: str) -> list[str]
 
 def _template_problems(ct: str, data: dict[str, Any], where: str) -> list[str]:
     problems = checks.subset_problems({"contact_type": ct, "dynamic_window": WINDOW}, data, where)
-    for field, kind in (("version", int), ("revision", str), ("description", str)):
+    for field, kind in (("version", int), ("description", str)):
         if not isinstance(data.get(field), kind) or isinstance(data.get(field), bool):
             problems.append(f"{where}.{field} missing or not {kind.__name__}")
+    problems += checks.revision_problems(data.get("revision"), where)
     acts = data.get("activities")
     if not isinstance(acts, list):
         return [*problems, f"{where}.activities is not a list"]
@@ -110,10 +109,6 @@ def _template_problems(ct: str, data: dict[str, Any], where: str) -> list[str]:
         )
         for a in acts
     ]
-    if ct == "blind-acquisition" and got and got[0] == ("gep-check", "aos", -30):
-        # design.md §6.2 lists no gep-check for blind-acquisition, while its table says
-        # gep-check is used by "templates" (reported as a spec question); either is accepted.
-        got = got[1:]
     if got != DEMO_TEMPLATES[ct]:
         problems.append(f"{where}.activities {got}, expected {DEMO_TEMPLATES[ct]}")
     activity_ids = [a.get("activity_id") for a in acts]

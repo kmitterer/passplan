@@ -1,11 +1,13 @@
 """passplan-administrator from outside: its HTTP API (design.md §2.3, §5.3) and the shape of
 its dynamic-list events (§5.2).
 
+Settled in design.md §5.5: reads need no role headers; edits need a non-empty `X-Demo-User`
+and an `X-Demo-Role` of operator or ops-lead (else 403); unknown or retired catalog items
+are 404 problem+json.
+
 Assumptions the spec leaves open, kept here so they are easy to find and change:
 - Collection GETs (`/v1/procedures`, `/v1/templates`) may return a JSON array or an object
   holding the array (under the collection's name or `items`); both are accepted.
-- Reads need no role headers (§5.3 puts roles on edits); command-control reads scripts as a
-  service, not as a person.
 - The add response (201) is a JSON object with `activity_id` (§5.3: "201 with the new
   activity_id").
 """

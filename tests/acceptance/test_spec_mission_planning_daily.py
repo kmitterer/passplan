@@ -13,16 +13,17 @@ latest daily cycle is checked from what is on the topics and on disk, without wa
 For the cycle at day D 12:00 (`load_date` = D + 1), for each of the 12 spacecraft:
 - a schedule with horizon 12:00 D to the end of D + 1 and the next `schedule_version`,
   published at 12:00 (± 2 s); contacts that were in the previous version (same AOS and LOS)
-  keep their contact ID, and an ID keeps its AOS and LOS ("same IDs across versions");
+  keep their contact ID, and an ID keeps its AOS and LOS ("same IDs across versions"); every
+  contact of the previous version whose LOS is after 12:00 is in the new one, a contact in
+  progress at 12:00 included (a schedule is a snapshot);
 - `mission-planning.activity.add.v1` with `activity_id` `spc-load-<scid>-<D+1>`, procedure
   `spc-load`, arguments exactly {loadfile, load_date, schedule_version}: `loadfile` the
   absolute path `/data/loads/<scid>/<D+1>.json` (the folder is mounted at the same path in
   mission-planning and command-control), `load_date` "D+1", `schedule_version` that of the
   schedule of the same cycle; published at 12:00 (± 2 s);
 - the load file exists in the host's `data/loads/` (the mount's source) and holds scid,
-  load_date, schedule_version and the day's contacts. The spec doesn't name the contacts
-  field or its entries' fields: this assumes `contacts`, and checks that the AOS and LOS of
-  every schedule contact whose AOS is on D + 1 appear in it;
+  load_date, schedule_version and `contacts[contact_id, antenna, aos, los]`: exactly the
+  schedule's contacts with AOS on D + 1;
 - passplan-administrator lists the `spc-load` at the end of the spacecraft's list, with
   source `mission-planning` and `added_at` the add event's time.
 """
@@ -179,6 +180,30 @@ def test_spec_contact_ids_stay_the_same_across_versions(cycle: Cycle) -> None:
     assert not problems, "\n".join(problems)
 
 
+def test_spec_daily_schedule_keeps_contacts_in_progress_and_to_come(cycle: Cycle) -> None:
+    """A schedule is a snapshot (design.md §6.1, BD-08): every contact whose LOS is after the
+    horizon start and whose AOS is before its end. So each contact of the previous version
+    with LOS after 12:00, one in progress at 12:00 included, is in the new version, and none
+    with LOS at or before 12:00 is."""
+    problems: list[str] = []
+    for scid, rec in cycle.schedules.items():
+        prev = cycle.previous.get(scid)
+        if prev is None:
+            problems.append(f"{scid}: no previous version to compare with")
+            continue
+        new = {str(c["contact_id"]) for c in rec.data.get("contacts", [])}
+        for c in prev.data.get("contacts", []):
+            if simtime.parse(str(c["los"])) > cycle.at and str(c["contact_id"]) not in new:
+                problems.append(
+                    f"{scid}: {c['contact_id']} ({c['aos']}..{c['los']}) is still to end at "
+                    f"{simtime.fmt(cycle.at)} but is not in the new version"
+                )
+        for c in rec.data.get("contacts", []):
+            if simtime.parse(str(c["los"])) <= cycle.at:
+                problems.append(f"{scid}: {c['contact_id']} ended before the horizon start")
+    assert not problems, "\n".join(problems)
+
+
 def test_spec_daily_spc_load_activity_is_added(cycle: Cycle) -> None:
     problems: list[str] = []
     for scid in planning.SCIDS:
@@ -235,14 +260,27 @@ def test_spec_daily_load_file_is_written(cycle: Cycle) -> None:
         if not isinstance(body.get("contacts"), list):
             problems.append(f"{scid}: load file has no contacts list")
             continue
-        text = json.dumps(body["contacts"])
+        fields = ("contact_id", "antenna", "aos", "los")
+        got: set[tuple[str, ...]] = set()
+        for i, c in enumerate(body["contacts"]):
+            if not isinstance(c, dict) or not all(isinstance(c.get(f), str) for f in fields):
+                problems.append(f"{scid}: load file contacts[{i}] lacks {fields}: {c!r}")
+                continue
+            got.add(tuple(c[f] for f in fields))
         day = cycle.load_date
-        for c in schedule.data.get("contacts", []) if schedule else []:
-            if str(c["aos"]).startswith(day) and (c["aos"] not in text or c["los"] not in text):
-                problems.append(
-                    f"{scid}: contact {c.get('contact_id')} ({c['aos']}..{c['los']}) "
-                    f"is not in the load file"
-                )
+        expected = {
+            tuple(str(c.get(f)) for f in fields)
+            for c in (schedule.data.get("contacts", []) if schedule else [])
+            if simtime.parse(str(c["aos"])).date().isoformat() == day
+        }
+        problems += [
+            f"{scid}: schedule contact {m} (AOS on {day}) is not in the load file"
+            for m in sorted(expected - got)
+        ]
+        problems += [
+            f"{scid}: load file contact {x} is not a schedule contact with AOS on {day}"
+            for x in sorted(got - expected)
+        ]
     assert not problems, "\n".join(problems)
 
 
