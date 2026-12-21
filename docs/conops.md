@@ -722,11 +722,11 @@ The full list of decisions and assumptions is in `docs/behavior-decisions.md`.
 
 ## 11. Open questions
 
-- **O-3** Where the contact executor runs: proposed inside passplan-executive, with the procedures running in command-control (BD-97); to be confirmed.
+- **O-3** Closed: the contact executor runs inside passplan-executive, and the procedures in command-control (BD-98).
 - **O-4** Closed: a local folder mounted into the containers (BD-95).
 - **O-5** Closed: dynamic lists are in passplan-administrator's own database (BD-95).
 
-Decided in rev. 7: everything in `docs/behavior-decisions.md` (BD-01 to BD-97),
+Decided in rev. 7: everything in `docs/behavior-decisions.md` (BD-01 to BD-98),
 including the contact execution and task lifecycles, contact windows,
 non-overlap, scope, prompts, holds, forced cancels, grading, skip-ahead
 dynamic lists, ordered template activities (former O-1), predicted AOS/LOS timing,

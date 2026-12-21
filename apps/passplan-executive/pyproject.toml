@@ -1,0 +1,22 @@
+[project]
+name = "passplan-executive"
+version = "0.1.0"
+description = "passplan-executive: builds and executes contacts (runtime)"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "contracts",
+    "simclock",
+    "service-kit[postgres]",
+]
+
+[project.scripts]
+passplan-executive = "passplan_executive.main:run"
+
+[tool.uv.sources]
+contracts = { workspace = true }
+simclock = { workspace = true }
+service-kit = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.14,<0.15"]
+build-backend = "uv_build"

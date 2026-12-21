@@ -1,0 +1,23 @@
+[project]
+name = "sim-clock"
+version = "0.1.0"
+description = "Simulated clock: publishes the clock anchor and runs the scenario"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "contracts",
+    "simclock",
+    "service-kit",
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+sim-clock = "sim_clock.main:run"
+
+[tool.uv.sources]
+contracts = { workspace = true }
+simclock = { workspace = true }
+service-kit = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.14,<0.15"]
+build-backend = "uv_build"

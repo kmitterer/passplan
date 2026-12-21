@@ -35,6 +35,7 @@ application → stdout (ECS JSON) → Filebeat → Elasticsearch → Kibana
 | Field | Type | When |
 |---|---|---|
 | `@timestamp` | date | Always. Real time, UTC |
+| `ecs.version` | keyword | Always |
 | `sim.time` | date | Always, once the clock is known. Simulated time, UTC |
 | `log.level`, `log.logger` | keyword | Always |
 | `message` | text | Always. Constant text; the variables go in fields |

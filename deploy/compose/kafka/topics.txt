@@ -1,0 +1,23 @@
+# Generated from libs/contracts/src/contracts/topics.py. Do not edit.
+# Regenerate: uv run python -m contracts.topics > deploy/compose/kafka/topics.txt
+# <topic> <partitions> <config,...>
+mission-planning.contact-schedule.v1 3 cleanup.policy=compact
+mission-planning.activity.v1 3 cleanup.policy=delete,retention.ms=604800000
+passplan.activity.v1 3 cleanup.policy=delete,retention.ms=604800000
+passplan.dynamic-list.v1 3 cleanup.policy=compact
+passplan.procedure.v1 3 cleanup.policy=compact
+passplan.template.v1 3 cleanup.policy=compact
+command-control.spacecraft-state.v1 3 cleanup.policy=compact
+ground.contact-status.v1 3 cleanup.policy=delete,retention.ms=43200000
+sim-clock.clock.v1 3 cleanup.policy=compact
+passplan.task.v1 3 cleanup.policy=delete,retention.ms=43200000
+command-control.task.v1 3 cleanup.policy=delete,retention.ms=43200000
+passplan.contact.v1 3 cleanup.policy=delete,retention.ms=43200000
+passplan.contact-request.v1 3 cleanup.policy=delete,retention.ms=43200000
+passplan.operator-action.v1 3 cleanup.policy=delete,retention.ms=43200000
+passplan.alert.v1 3 cleanup.policy=delete,retention.ms=43200000
+passplan.forecast.v1 3 cleanup.policy=compact
+command-control.uplink.v1 3 cleanup.policy=delete,retention.ms=43200000
+ground.space-uplink.v1 3 cleanup.policy=delete,retention.ms=43200000
+spacecraft.space-downlink.v1 3 cleanup.policy=delete,retention.ms=43200000
+ground.downlink.v1 3 cleanup.policy=delete,retention.ms=43200000

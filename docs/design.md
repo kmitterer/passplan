@@ -1,48 +1,42 @@
 # passplan: Architecture and Design
 
-- Status: Draft for review
-- Date: 2026-12-13
-- Inputs: [CONOPS](conops.md) (rev. 5), SysML model in `model/` (use cases UC-01 to UC-14, requirements REQ-nnn, structure)
+- Status: approved for the build (2026-12-21). Sections marked *detailed before increment N*
+  get their last details just before that increment starts.
+- Inputs: [CONOPS](conops.md) (rev. 7), the SysML model in `model/`, the
+  [behavior decisions](behavior-decisions.md) (BD-01 to BD-98) and the
+  [event catalog](event-catalog.md)
 - Decisions: ADRs 0001 to 0011 in [docs/adr/](adr/)
 
-> **Partly out of date (2026-12-19).** CONOPS rev. 7 and
-> [behavior-decisions.md](behavior-decisions.md) changed the execution behavior
-> and terminology: "pass" is now *contact execution*, "activity" is now *task*,
-> templates are selected by contact type, procedure runs are started and
-> cancelled by Kafka events (not HTTP), and contacts have prompts, holds and
-> forced cancels. Sections 2 (topics and APIs), 4 (passplan-executive internals) and 5
-> (procedures and templates) still describe the earlier design. They will be
-> revised after the behavior model and event catalog are done; until then, the
-> CONOPS and the model take precedence.
-
-This note describes how the demo is built: the applications, how they talk,
-how simulated time works, passplan-executive's internal design, the emulators, failure
-handling, deployment and the build order. The logical structure (applications,
-ports, items) is the `PassPlanStructure` package in `model/structure.sysml`.
-This document describes the same system and adds the implementation choices.
+This note says how the demo is built: the applications, how they talk, simulated time, the
+inside of passplan-executive and passplan-administrator, the emulators, the UI, failure
+handling, deployment, and the order of the increments. **What** the system does is in the
+model; where this note and the model disagree, the model wins and this note is corrected.
 
 ---
 
 ## 1. Responsibilities and boundaries
 
-Each application owns its own data. No databases are shared.
+Each application owns its data. No database is shared.
 
 | Application | Owns | Does not do |
 |---|---|---|
-| **passplan-executive** | Passes, activities, approvals, waiting SPC load references, execution modes, pause state, a cached copy of the catalog | Scheduling, commanding, telemetry decoding, procedure authoring |
-| **passplan-ui** | Nothing (stateless backend-for-frontend) | Business logic; it only renders the events it consumes and passplan-executive's API (BD-74) |
-| **passplan-administrator** | Sole owner of the list and content of procedures (scripts and metadata) and contact templates (BD-50); content of the dynamic lists (BD-51) | Running procedures or dynamic activities |
-| **mission-planning** (emulator) | Orbits, visibilities, contact schedule, template assignment, SPC loads, the dynamic activities it adds to the lists | Execution; ordering or removing dynamic activities |
-| **command-control** (emulator) | Procedure runs, decoded spacecraft state | Deciding *when* to run procedures |
-| **spacecraft** (emulator) | Vehicle state for *n* spacecraft, on-board SPC loads | Anything on the ground |
-| **ground** (emulator) | Sites, antennas, link state | Scheduling (it follows the schedule) |
-| **sim-clock** | Simulated time; scenario runner (scripted faults) | |
+| **passplan-executive** | Contact executions, their activities and tasks, holds, prompts, approvals, PassplanMode and DynamicListMode per spacecraft, the as-run history, forecasts. Copies of the catalog and the dynamic lists, read from passplan-administrator's events | Scheduling, running procedures, editing lists or content |
+| **passplan-administrator** | Procedures and contact templates (read from `content/`, BD-50), and the dynamic list of every spacecraft (BD-51) | Running anything; deciding when activities run |
+| **passplan-ui** | Nothing that can't be rebuilt; a Redis view of the events | Business rules. It shows events and passes the operator's requests on (BD-74) |
+| **mission-planning** (emulator) | The contact schedule, from the scenario's visibility files; the activities it adds to the lists, such as the daily `spc-load`; load files | Execution; ordering or removing listed activities |
+| **command-control** (emulator) | Task executions: it runs the Python procedures (BD-97); decoded spacecraft state | Deciding what runs and when |
+| **spacecraft** (emulator) | Vehicle state of *n* spacecraft, the on-board load | Anything on the ground |
+| **ground** (emulator) | Antennas and link state; AOS and LOS | Scheduling: it follows the schedule |
+| **sim-clock** | Simulated time; the scenario runner (scripted faults) | |
 
-**Bounded context check.** passplan-executive stays one service: building a pass and
-executing it share the same aggregate (the pass and its activities) and the
-same timing rules. If it grows, the natural split is a *pass builder* (schedule
-→ passes) and a *pass executor* (passes → runs). The split is not needed for
-this prototype.
+**The contact executor runs inside passplan-executive** (BD-98). One executor per
+spacecraft decides what starts and when, and grades each contact. The procedures run in
+command-control.
+
+**Bounded context.** passplan-executive stays one service, because building a contact
+execution and running it share one aggregate and one set of timing rules. If it grows, the
+split would be a *contact builder* (schedule → contact executions) and a *contact executor*
+(contact executions → tasks).
 
 ---
 
@@ -50,444 +44,447 @@ this prototype.
 
 ### 2.1 Styles
 
-- **Events (Kafka)** carry facts that several parties may care about:
-  schedules, SPC loads, dynamic lists, catalog changes, spacecraft state,
-  AOS/LOS, run status, pass status, the clock.
-- **HTTP** is used for commands with a single owner and for queries:
-  - starting a procedure run (command-control);
-  - reading the catalog (passplan-administrator);
-  - the operator API (passplan-executive);
-  - clock control and fault injection (demo).
-- Every event uses a **CloudEvents 1.0** envelope (structured JSON mode):
-  - `id`, `source`, `type`, `time` (simulated), `subject` (usually the SCID);
-  - the `traceparent` extension for tracing (§8);
-  - `data` holds the payload.
-- Payload schemas live in the shared `contracts` package (ADR 0007).
+- **Events (Kafka)** carry facts: schedules, lists, catalog changes, task requests and
+  results, contact states, spacecraft state, AOS and LOS, the clock. The full list is the
+  [event catalog](event-catalog.md).
+- **HTTP** carries queries and the operator's requests (§2.3). Nothing that changes a
+  contact or task goes over HTTP between applications: passplan-executive starts and cancels
+  tasks with `passplan.task.execute` and `passplan.task.cancel`.
+- **Envelope:** CloudEvents 1.0, structured JSON mode, as the Kafka message value:
+  - `specversion` `1.0`; `id` a UUID; `source` the application name, such as
+    `passplan-executive`; `type` from the catalog; `time` simulated (§2.4);
+    `subject` the SCID when the event concerns one spacecraft; `datacontenttype`
+    `application/json`;
+  - extension `traceparent` (W3C), so a trace follows a task through command-control;
+  - `data` holds the payload. Its models are in `libs/contracts`.
+- The Kafka **key** is the SCID, except on reference topics (§2.2).
 
 ### 2.2 Topics
 
-Topic names carry **no producer or domain prefix**, so the demo uses the same
-names as operations. The producer is identified by the CloudEvents `source`
-attribute. Every topic is versioned (`.v1`). Keying by SCID keeps the events for
-one spacecraft in order.
+The topics, keys, producers and consumers are those in the
+[event catalog §3](event-catalog.md#3-topic-allocation), with the decisions E-1 to E-19 applied.
+Every topic has **3 partitions** in the demo, enough to show keyed ordering. The one-shot
+`kafka-init` container creates them all, with their retention and compaction, before any
+application starts. Applications never create topics.
 
-**Retention:** non-compacted topics keep **12 hours** by default (configurable).
-Compacted topics keep the latest value per key.
+The emulated RF path is internal to the emulators: `command-control.uplink.v1`,
+`ground.space-uplink.v1`, `spacecraft.space-downlink.v1` and `ground.downlink.v1`, 12 h.
+ground forwards uplink only while a link is up, and downlink only while it is up and the
+transmitter is on.
 
-| Topic | Producer | Consumers | Key | Retention |
-|---|---|---|---|---|
-| `contact-schedule.v1` | mission-planning | passplan-executive, ground | SCID | compacted: the latest complete schedule for each spacecraft |
-| `spc-load.v1` | mission-planning | passplan-executive | SCID | compacted |
-| `dynamic-list.v1` | mission-planning | passplan-executive | SCID | compacted: the latest list for each spacecraft |
-| `contact-request.v1` | passplan-executive | mission-planning | SCID | 12 h |
-| `procedure-catalog.v1` | passplan-administrator | passplan-executive, mission-planning, command-control | procedure ID | compacted (full definitions) |
-| `template-catalog.v1` | passplan-administrator | passplan-executive, mission-planning | template name | compacted (full definitions) |
-| `procedure-run.v1` | command-control | passplan-executive | SCID | 12 h |
-| `spacecraft-state.v1` | command-control | passplan-executive, mission-planning | SCID | compacted (latest state) |
-| `spacecraft-mode.v1` | command-control | passplan-executive, mission-planning | SCID | 12 h (each mode change) |
-| `contact-status.v1` | ground | passplan-executive | SCID | 12 h |
-| `pass.v1` | passplan-executive | mission-planning (dynamic item completions), archive | SCID | 12 h |
-| `operator-action.v1` | passplan-executive | archive, other consumers | SCID (`global` for pause/resume) | 12 h |
-| `alert.v1` | passplan-executive | operators, other consumers | SCID | 12 h |
-| `sim-clock.v1` | sim-clock | all | `clock` | compacted |
+**Replans** publish a new schedule snapshot for the spacecraft, which replaces the previous
+one (BD-08); an empty snapshot means nothing is scheduled. **Procedures and templates** are
+retired with `procedure.retire` or `template.retire`, followed by a tombstone.
 
-The emulated RF path is internal to the emulators and not part of passplan's
-contract. Its topics also have 12 h retention:
-- `uplink.v1`: command-control → ground
-- `space-uplink.v1`: ground → spacecraft
-- `space-downlink.v1`: spacecraft → ground
-- `downlink.v1`: ground → command-control
+**Consumer groups:** one per application, named after it. Where an application keeps its
+state only in Redis, it saves each partition's offset in the same Redis transaction as the
+state (ADR 0008, [redis-keys.md](redis-keys.md)) and starts from it. Where state is in
+PostgreSQL, the handled event IDs go in an `inbox` table in the same transaction, and the
+Kafka offset is committed after it. Either way an application never reads the history again
+after a restart (REQ-705).
 
-The ground emulator forwards uplink traffic only while a contact is up, and
-downlink traffic only while the contact is up *and* the transmitter is on.
+### 2.3 HTTP APIs
 
-Compacted topics let a restarting application rebuild its view: the latest
-schedules, dynamic lists, catalog, spacecraft state and the clock.
+Each application serves its OpenAPI document at `/openapi.json`. Routes are under `/v1`.
+Errors use RFC 9457 `application/problem+json`. Requests that change something accept an
+`Idempotency-Key` header. Every application also serves `/healthz`, `/readyz`, `/metrics`
+and `GET /v1/clock`.
 
-#### Replans, retraction and retirement
-
-- **Contact schedules and dynamic lists** are snapshots per spacecraft. A replan
-  publishes a new snapshot, which replaces the old one; an empty snapshot means
-  "nothing scheduled" or "nothing queued".
-- **SPC loads** can be withdrawn after a replan. Mission Planning publishes an
-  `spc-load.retracted` event, followed by a tombstone (null value) for the SCID,
-  so compaction drops the load.
-- **Procedures and templates** are retired with a `procedure.retired` or
-  `template.retired` event, followed by a tombstone for the key.
-
-#### Dynamic list ownership
-
-passplan allocates **one dynamic list to each spacecraft, independent of
-contacts**. The list is a ground construct that the spacecraft neither owns nor
-knows of (BD-52):
-- **passplan-administrator owns its content** (BD-51) and is passplan-executive's only source. It
-  publishes the full ordered list (each activity: activity ID, procedure ID,
-  arguments) after every change.
-- **Mission Planning only adds,** at the end of the list (first in, first out).
-  Repeated deliveries of the same activity ID add it once (BD-53).
-- **Operators add, remove and reorder** at any time. The list order is the
-  priority. The execution mode (DynamicListMode) has no effect here (BD-52).
-- **passplan-executive owns execution.** It runs items in list order (skip-ahead) in the dynamic window of
-  the spacecraft's passes. When an item succeeds, passplan-executive removes it locally,
-  publishes the completion on `pass.v1`, and never starts that item ID again.
-- **passplan-administrator reads completions** and drops the activity from the list.
-
-### 2.3 HTTP APIs (summary)
-
-Each FastAPI app publishes its OpenAPI document. All routes are under `/v1`, and
-errors use RFC 9457 `application/problem+json`.
-
-| Service | Main routes |
+| Application | Routes |
 |---|---|
-| **passplan-executive** | `GET /v1/passes?from&to&scid&state`, `GET /v1/passes/{id}`, `GET /v1/spacecraft`, `PUT /v1/spacecraft/{scid}/execution-mode`, `POST /v1/spacecraft/{scid}/dynamic-list/{item_id}/start`, `POST /v1/approvals/{id}/grant`, `POST /v1/approvals/{id}/deny`, `POST /v1/control/pause`, `POST /v1/control/resume`, `GET /v1/stream` (server-sent events) |
-| **command-control** | `POST /v1/procedure-runs` (`procedure_id`, `args`, `scid`, header `Idempotency-Key`) → `202` with run ID; `GET /v1/procedure-runs/{id}`; `GET /v1/procedure-runs?idempotency_key=` |
-| **passplan-administrator** | `GET /v1/procedures`, `GET /v1/procedures/{id}`, `GET /v1/procedures/{id}/script`, `GET /v1/templates`, `GET /v1/templates/{name}`, `GET` and `PUT /v1/spacecraft/{scid}/dynamic-list` |
-| **sim-clock** | `GET /v1/clock`, `PUT /v1/clock` (speed, paused) |
-| **emulators** | `POST /v1/faults` (demo fault injection) |
+| **passplan-executive** (operator API) | `GET /v1/contacts?view=active\|upcoming\|history&scid=&from=&to=`; `GET /v1/contacts/{contact_id}` (activities, tasks, prompts, approvals); `GET /v1/spacecraft` (modes, pause, active `schedule_version`); `GET /v1/spacecraft/{scid}/forecast`; `POST /v1/contacts/{contact_id}/hold` and `/resume`; `POST /v1/contacts/{contact_id}/activities/{activity_id}/start` and `/cancel`; `POST /v1/prompts/{prompt_id}/respond` (`retry` or `cancel`); `POST /v1/approvals/{approval_id}/grant` and `/deny`; `POST /v1/selections/pause` and `/resume`; `PUT /v1/selections/dynamic-list-mode` |
+| **passplan-administrator** | `GET /v1/procedures`, `GET /v1/procedures/{procedure_id}`, `GET /v1/procedures/{procedure_id}/script`; `GET /v1/templates`, `GET /v1/templates/{contact_type}`; `GET /v1/spacecraft/{scid}/dynamic-list`; `POST /v1/spacecraft/{scid}/dynamic-list/activities` (add, with optional position); `DELETE /v1/spacecraft/{scid}/dynamic-list/activities/{activity_id}`; `POST /v1/spacecraft/{scid}/dynamic-list/activities/{activity_id}/move` |
+| **passplan-ui** | The HTML pages and their HTMX fragments (§7); `GET /events` (server-sent events to the browser) |
+| **sim-clock** | `PUT /v1/clock` (`speed` 0 < s ≤ 60, `paused`); `POST /v1/scenario/start` |
+| **command-control** | `GET /v1/executions/{execution_id}` (used when passplan-executive restarts, REQ-062); `POST /v1/faults` |
+| **mission-planning**, **ground**, **spacecraft** | `POST /v1/faults` (on-demand fault injection, REQ-704) |
 
-Every service also exposes `/healthz`, `/readyz` and `/metrics`.
+Operator requests carry `reason` (optional text) and, for a selection, `scids`. Each
+accepted request is published as one `passplan.operator-action.record` per spacecraft
+(REQ-063).
+
+**Roles (demo level, REQ-054).** The operator picks a demo user and role in the UI, and
+passplan-ui sends `X-Demo-User` and `X-Demo-Role` (`operator` or `ops-lead`). Only the Ops
+Lead may grant or deny approvals and pause or resume; anything else is open to both. Other
+roles get 403. passplan-executive trusts the headers only because the Compose network is
+private; production would use OIDC at the edge and check token claims.
+
+### 2.4 Field conventions
+
+- **IDs are strings**, letters, digits, `-`, `_` and `.`, at most 64 characters, everywhere,
+  SCIDs included (`"101"`). IDs a person reads come from the scenario or Mission Planning
+  (`C-101-0003` for a contact). IDs passplan generates (task, execution, prompt, approval,
+  activities an operator adds) are UUIDs.
+- **Times** are RFC 3339 UTC with `Z` and milliseconds. They are **simulated** unless the
+  field name starts with `wall_`.
+- **Durations** are seconds, as numbers, in fields ending `_s`.
+- **Enumerations** are lowercase with `-`: `pass`, `fail`, `cancelled`, `skipped`.
+- **Optional fields** are left out rather than sent as `null`.
+- **Event payloads** refuse unknown fields when they are built, and ignore them when they are
+  read, so a producer can add an optional field without breaking a consumer.
+- **HTTP request bodies** refuse unknown fields with 422, so a mistyped field in an operator's
+  request is never silently dropped.
 
 ---
 
 ## 3. Simulated time (ADR 0005)
 
-Time is never ticked over the network. sim-clock publishes an **anchor** to the
-compacted `sim-clock.v1` topic: `sim_epoch`, `wall_anchor`, `speed` and
-`paused`. Every service computes simulated time locally:
+sim-clock publishes an **anchor** to the compacted `sim-clock.clock.v1` topic
+(`sim-clock.clock.set.v1`): `sim_epoch`, `wall_anchor`, `speed`, `paused` and a
+`clock_version` that goes up by one each time. Every application computes simulated time
+locally:
 
 ```
 sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused)
 ```
 
-A shared `simclock` library provides `now()` and **timers in simulated time**.
-A timer is converted to a wall-clock delay, and all timers are re-armed whenever
-a new anchor arrives (speed change or pause). Event `time` fields, start rules
-and AOS/LOS are all simulated UTC. The UI gets the anchor too, so its countdown
-runs in the browser without polling.
-
-sim-clock also runs the **scenario runner**: it reads the scenario file and
-calls emulator fault APIs at the scripted simulated times. The scenario file is
-mounted read-only into every container, and each one reads its own section.
-
----
-
-## 4. passplan-executive design
-
-### 4.1 Internal structure (ports and adapters)
-
-```
-          ┌────────────────────────── adapters (in) ───────────────────────────┐
-          │ Kafka consumers: schedule, spc-load, dynamic-list, catalog,        │
-          │   spacecraft-state, contact-status, procedure-run, clock           │
-          │ HTTP API + SSE (operators)                                          │
-          └───────────────────────────────┬─────────────────────────────────────┘
-                                          ▼
-   ┌──────────────── application services ────────────────┐
-   │ PassBuilder · DynamicListService · SpcLoadService     │
-   │ ExecutionEngine · ApprovalService · ControlService    │
-   └───────────────┬───────────────────────┬───────────────┘
-                   ▼                       ▼
-   ┌──────── domain (pure, no I/O) ────────┐   ┌──────── adapters (out) ─────────┐
-   │ Pass, Activity, state machines        │   │ PostgreSQL repositories + outbox │
-   │ start-rule resolution, pre-start      │   │ command-control HTTP client      │
-   │ checks, constraint evaluator,         │   │ Kafka producer (outbox relay)    │
-   │ dynamic-list rules                    │   │ simclock                         │
-   └───────────────────────────────────────┘   └──────────────────────────────────┘
-```
-
-The **domain** is pure Python with no I/O and receives time as an argument, so
-it is unit-tested quickly and deterministically. Most requirements are verified
-there.
-
-### 4.2 Pass building (REQ-001 to REQ-008)
-
-On each schedule version, `PassBuilder` diffs the contacts against existing
-passes:
-- new contacts become new passes;
-- changed contacts are updated in place;
-- removed contacts are cancelled, unless the pass is `Active`.
-
-For each pass it expands the template into activities:
-- `AOS + t` and `LOS − t` become absolute planned times;
-- `after P` becomes a dependency edge;
-- the dynamic window becomes `[AOS + a, LOS − b]`.
-
-It runs the static checks (procedure exists, mode, rough fit) and stores
-feasibility flags. Dynamic lists are not part of a pass: they belong to the
-spacecraft (§2.2), and their items are picked at run time (§4.3). The same code runs on catalog changes (REQ-007) and mode
-changes (REQ-046).
-
-### 4.3 Execution engine (REQ-020 to REQ-041)
-
-- **One executor per spacecraft** (an asyncio task) enforces sequential
-  execution (REQ-032). Different spacecraft run concurrently.
-- Each executor wakes on **the next due time**: the earliest of a template
-  start rule, the dynamic window opening, the AOS tolerance or LOS. It also
-  wakes on **any relevant event**: AOS/LOS, run finished, approval, mode change,
-  pause/resume, list edit or execution-mode change.
-- On each wake it picks at most one activity to start:
-  1. a due template procedure (start rule fired, dependencies satisfied);
-  2. otherwise, if the window is open, the execution mode is automated and no
-     template procedure is due, the **head of the spacecraft's dynamic list**, if
-     it fits the remaining window. If it doesn't fit, no more dynamic items run in
-     this window (REQ-035);
-  3. in manual mode, a dynamic item only after an operator `start` request.
-- A dynamic item that succeeds is removed from the list and its completion is
-  published (REQ-037). Items that fail stay in their position.
-- Before every start it runs the **pre-start checks** (§4.4). Any failure means
-  `Skipped` with a reason.
-- **Pause** is a global flag checked before every start (REQ-040). On resume,
-  overdue template activities are skipped; dynamic items just stay in the list (REQ-041).
-- A start calls command-control with `Idempotency-Key = activity ID` (REQ-030).
-  The run is tracked from `procedure-run` events, with a timeout fallback query
-  (REQ-031).
-- **Pass state machine:** `Planned → Ready → Active → Completed | Partial | Failed | Missed`, or `Cancelled`.
-- **Activity state machine:** `Pending → Waiting-approval → Running → Succeeded | Failed | Skipped`.
-- Both state machines are modeled in SysML next (`behavior.sysml`) and become
-  table-driven code with one test per transition.
-
-### 4.4 Pre-start checks and constraint language
-
-- **Mode:** the spacecraft's mode (latest `spacecraft-state`) must be in the
-  procedure's `modes` (REQ-020).
-- **Constraints** (REQ-021): a list of expressions, all of which must hold.
-  - Each expression is `<telemetry-name> <op> <literal>`, where `op` is one of
-    `== != < <= > >=` and a literal is a number, `true`/`false` or a quoted string.
-  - They are parsed by a small grammar, never `eval`.
-  - A value older than the staleness limit counts as false.
-- **Time fit:** `now + expected_duration_s + margin` must be no later than LOS
-  (template) or the window end (dynamic) (REQ-022).
-- **Approval:** hazardous activities need a granted approval (REQ-023).
-
-### 4.5 Persistence (ADR 0006)
-
-passplan-executive uses **PostgreSQL**, with schema migrations versioned by Alembic. The
-main tables are:
-- `contact`, `pass`, `activity` (with planned time, dependencies, status, reason, run ID);
-- `approval`, `spc_load`;
-- `dynamic_item` (per spacecraft: order, item ID, procedure, arguments, source, completed);
-- `spacecraft` (mode, execution mode, latest state values used by constraints);
-- `control` (pause flag);
-- `catalog_procedure`, `catalog_template`;
-- `outbox`, `inbox` (consumed event IDs, for de-duplication).
-
-Every state change and its event go in **one transaction** with an `outbox` row.
-A relay publishes outbox rows to Kafka and marks them sent (REQ-061). Consumers
-record handled event IDs in `inbox`, so redelivery is harmless.
-
-On startup passplan-executive:
-1. loads its state from PostgreSQL;
-2. loads its caches from Redis and continues each topic from its saved position, without
-   replaying it ([ADR 0008](adr/0008-redis-for-restart-state.md), [redis-keys.md](redis-keys.md));
-3. reconciles `Running` activities with `GET /v1/procedure-runs?idempotency_key=` (REQ-062).
-
-### 4.6 Scaling
-
-passplan-executive runs as a **single active instance**, because two instances would run
-the same timers. On Kubernetes this means `replicas: 1` with a `Recreate`
-strategy. Keying by SCID leaves room to shard by spacecraft later, with each
-instance owning a set of Kafka partitions.
-
-### 4.7 Operator API and UI
-
-passplan-executive serves the read models (upcoming, active, history) and a **server-sent
-events** stream of changes (REQ-050 to REQ-053).
-
-**passplan-ui** is a FastAPI app using Jinja2 templates, HTMX and SSE, acting
-as a backend-for-frontend. The browser talks only to passplan-ui, which calls
-passplan-executive. Countdowns are computed in the browser from LOS and the clock anchor.
-
-**Roles (demo level, REQ-054):** the user picks a role in the UI, and passplan-ui
-sends `X-Demo-User` and `X-Demo-Role` headers. passplan-executive trusts them only because
-the Compose network is private. In production this would be OIDC at the edge,
-with passplan-executive checking token claims.
+- The `simclock` library gives `now()` and **timers in simulated time**. A timer becomes a
+  wall-clock delay, and every timer is re-armed when a new anchor arrives. Nothing in the
+  applications calls `datetime.now()` for simulated time; a lint rule enforces it.
+- **Speed:** `PUT /v1/clock` accepts 0 < s ≤ 60 and refuses anything else with 422. Tests
+  use 1x to 60x (BD-94).
+- **Pause:** the pause anchor carries the frozen time as `sim_epoch` and the moment of
+  pausing as `wall_anchor`, so while paused every application shows exactly `sim_epoch`.
+- sim-clock keeps the anchor in Redis and publishes it again when it restarts, so time
+  continues rather than jumping.
+- `GET /v1/clock` on every application returns its own view: `sim_time`, `speed`,
+  `paused`, `clock_version`. TC-50 compares them.
+- **Until an application has an anchor it isn't ready** (`/readyz` 503).
+- **Agreement** (TC-50) means between applications: any two agree within 50 ms (real) once
+  request latency is allowed for. Comparing with the anchor itself also involves the host
+  and Docker VM clocks, so a skew common to all applications is reported, not failed.
+- **Timeouts that protect the software are real time;** timeouts that are part of the
+  operations concept (the 30 s watchdog, the 10 s telemetry staleness limit, the 2 min
+  contact offsets) are simulated, as the CONOPS defines them.
+- The **scenario** (`content/scenarios/<name>.yaml`, chosen by `SCENARIO`) fixes the start
+  time, the spacecraft, antennas, visibilities, the initial speed and the faults with their
+  simulated times. sim-clock's scenario runner calls the emulators' fault APIs at those times.
+  The default scenario starts at `2027-01-04T00:00:00.000Z`.
 
 ---
 
-## 5. Procedures and templates
+## 4. passplan-executive
 
-Procedures live in the passplan-administrator catalog directory, one folder per
-procedure:
+### 4.1 Structure (ports and adapters)
 
 ```
-procedures/tx-on/
-  procedure.yaml     # id, version, description, args schema, constraints,
-                     # expected_duration_s, hazardous, modes
-  tx-on.py           # async def run(ctx, args): ...
-templates/nominal.yaml   # procedures (id, args, start rule, blocking), dynamic window
+  adapters in:  Kafka consumers (schedule, procedures, templates, dynamic lists,
+                command-control tasks, spacecraft state, ground signals, clock)
+                operator HTTP API
+                        │
+  application:  ContactBuilder · ContactExecutor (one per spacecraft) · Watchdog
+                Approvals · Forecaster · Operator commands
+                        │
+  domain (pure, no I/O, `now` passed in): contact execution, activity, task and
+                task execution state machines; start rules; pre-start checks;
+                constraint parser; dynamic-list selection; grading
+                        │
+  adapters out: PostgreSQL repositories + outbox · Kafka producer (outbox relay)
+                Redis cache · simclock
 ```
 
-A procedure script uses only the small `ctx` API that command-control
-provides:
-- `await ctx.send("TX_ON", **params)`: sends a command and waits for its
-  command verification in telemetry, or fails;
-- `await ctx.wait_for("tx_on == true", timeout_s=10)`: waits for a telemetry
-  condition;
-- `ctx.log(...)`.
+The **state machines in `behavior.sysml`** (contact execution, template activity, dynamic
+activity, task, task execution, PassplanMode, DynamicListMode, SpacecraftCommanding) become
+table-driven code: one table per machine, one unit test per transition, refused transitions
+included. Names of states and events are those of the model.
 
-Because the script only ever sees `ctx` and `args`, it is spacecraft-agnostic:
-command-control binds `ctx` to the target SCID.
+### 4.2 Building contact executions (REQ-001 to REQ-009)
 
-**Trust model (demo):** scripts are trusted code reviewed in git. command-control
-runs them in its own process as asyncio tasks. Production would need a sandbox,
-such as a subprocess per run with resource limits.
+On each `contact-schedule.update`, ContactBuilder compares the contacts with the existing
+contact executions of that spacecraft (BD-08):
+- a new contact becomes a `scheduled` contact execution, with its template's activities and
+  their absolute times;
+- a changed contact is updated in place;
+- a contact left out is cancelled internally (`contact.cancel`, never published, BD-82),
+  unless it is active, in which case it finishes as it started (REQ-003);
+- a contact that overlaps the previous contact of the same spacecraft is rejected with
+  `contact.reject` and an alert (BD-09: LOS₁ ≤ AOS₂ is accepted);
+- a contact type with no template is rejected with an alert (REQ-004).
+
+A catalog change (template or procedure) rebuilds the upcoming, not active, contact
+executions that use it (REQ-007). 1,000 contacts must build within 5 s (REQ-008).
+
+### 4.3 Executing contacts (REQ-020 to REQ-047)
+
+- **One executor per spacecraft,** an asyncio task. It wakes at the next due time (a start
+  rule, `contact.start`, the dynamic window, a bound, `contact.stop`) and on every event
+  that concerns its spacecraft.
+- `contact.start` is published at AOS − 2 min and `contact.stop` at LOS + 2 min (BD-11).
+  Times follow the schedule; ground AOS and LOS are informational (BD-30).
+- **One task at a time per contact** (REQ-032); contacts of one spacecraft on different
+  antennas may overlap in their setup and teardown (BD-15), but only one contact commands the
+  spacecraft (REQ-028).
+- Before every start, the **pre-start checks** run (§4.4). A failed check cancels a template
+  activity, or leaves a dynamic one on the list, with the reason (REQ-024).
+- A start publishes `passplan.task.execute` with a new `execution_id`, which command-control
+  uses as its idempotency key (REQ-030). A retry is a new execution of the same task
+  (BD-56).
+- **Bounds:** a running task is sent `task.cancel` at its bound (LOS for spacecraft tasks,
+  the end of the dynamic window for dynamic ones, `contact.stop` for ground tasks, BD-18),
+  and completes as cancelled once command-control confirms (REQ-039).
+- **Watchdog:** 30 s simulated without `task.begin`, progress or a cancel confirmation
+  publishes `task.stall`; progress publishes `task.recover` (BD-43, REQ-031).
+- **Grading** at `contact.stop` publishes `contact.complete` with every template activity's
+  result (BD-71, REQ-047).
+
+### 4.4 Pre-start checks
+
+- **Scope** (REQ-026): a spacecraft task starts only between AOS and LOS, a ground task only
+  between `contact.start` and `contact.stop`.
+- **Constraints** (REQ-021): every expression must hold. An expression is
+  `<telemetry-name> <op> <literal>`, `op` one of `== != < <= > >=`, a literal a number,
+  `true`/`false` or a quoted string. They are parsed by a small grammar, never `eval`. A
+  value older than 10 s (simulated) counts as false.
+- **Time fit** (REQ-022): `now + expected_duration_s` must be no later than the task's bound.
+- **Approval** (REQ-023): a hazardous activity needs a granted approval.
+- **Expired load** (REQ-027): an `spc-load` whose day has started is never started.
+
+### 4.5 Approvals and alerts
+
+- **Approvals.** For a hazardous activity, passplan-executive publishes `approval.request`
+  15 min (simulated) before `contact.start`, or at once if the contact is built later. The
+  deadline is the activity's earliest start. Without a grant by then, the activity is
+  cancelled with reason `approval-missing`. A deny cancels it with `approval-denied`.
+- **Alerts** (`passplan.alert.raise`) have a code from this list, a severity (`info`,
+  `warning`, `critical`) and the IDs concerned:
+
+| Code | Severity | When |
+|---|---|---|
+| `contact-rejected` | warning | A contact overlaps the previous one (REQ-009) |
+| `template-missing` | warning | A contact's type has no template (REQ-004) |
+| `activity-invalid` | warning | A listed or template activity names a procedure that doesn't exist or was retired (REQ-005, REQ-007) |
+| `load-at-risk` | critical | An `spc-load` is listed and no contact is left before its day (REQ-012); a contact request is sent too (REQ-045) |
+| `contact-held-up` | warning | A contact's spacecraft tasks wait for an earlier contact's task to confirm its cancel (BD-90, REQ-028) |
+| `approval-missing` | warning | A hazardous activity reached its deadline without a grant |
+
+### 4.6 Persistence (ADR 0006) — *tables detailed before increment 4*
+
+PostgreSQL database `passplan_executive`, migrations with Alembic. Each state change and its
+events are written in **one transaction** with `outbox` rows; a relay publishes them and
+marks them sent (REQ-061). Handled event IDs go in `inbox`, so a repeated event changes
+nothing (TC-48). Main tables: contact execution, activity, task, task execution, prompt,
+approval, spacecraft (modes, pause, latest state used by constraints), catalog copies,
+dynamic list copies, outbox, inbox.
+
+On startup passplan-executive loads its state from PostgreSQL and Redis, continues each
+topic from its saved position (REQ-705), applies contact times that passed while it was down,
+and asks command-control about running executions with `GET /v1/executions/{id}` (REQ-062).
+
+### 4.7 Scaling
+
+One active instance, because two would run the same timers. On Kubernetes: `replicas: 1`,
+strategy `Recreate`. Keying by SCID leaves room to shard by spacecraft later.
 
 ---
 
-## 6. Emulators
+## 5. passplan-administrator — *tables detailed before increment 2*
+
+- **Content** (ADR 0010): `content/procedures/<procedure_id>/procedure.yaml` and
+  `<procedure_id>.py`, and `content/templates/<contact_type>.yaml`, mounted read-only. The
+  folder is checked every 2 s (real). A new or changed file publishes `procedure.update` or
+  `template.update`; a removed one publishes `retire` and a tombstone (REQ-101).
+- `procedure.yaml` holds the ID, version, description, scope (spacecraft or ground),
+  argument names, constraints, `expected_duration_s` and `hazardous`.
+- A template holds the contact type, version, its activities (procedure, arguments,
+  earliest start relative to AOS or LOS, phase) and the dynamic window.
+- **Dynamic lists** are in database `passplan_administrator`. Each edit (add, remove, move)
+  is applied in one transaction to the list as it is, and publishes the whole list as
+  `dynamic-list.update` through an outbox (REQ-102, REQ-103). An `activity.add` from Mission
+  Planning whose activity ID is already listed or completed is ignored (BD-53). An
+  `activity.complete` drops the activity (REQ-104). An operator's removal publishes
+  `activity.remove` (REQ-105).
+
+---
+
+## 6. Emulators — *details before increments 2 and 3*
+
+They trade fidelity for simplicity: they only need to exercise passplan.
 
 | Emulator | Design |
 |---|---|
-| **mission-planning** | Builds TLEs for *n* spacecraft from the scenario, and uses Skyfield (SGP4) to find rise/set times above each antenna's elevation mask (default 5°). It assigns antennas greedily (earliest AOS first, one spacecraft per antenna, turnaround gap), and picks a template from each spacecraft's last known mode (LEOP / Nominal / Contingency; blind-acquisition for ad-hoc contacts). It publishes one schedule per spacecraft, one SPC load per spacecraft (transmitter on/off at AOS/LOS), and one dynamic list per spacecraft drawn from a scenario-defined pool. It drops items that `pass.v1` reports completed. Contact requests trigger a rescheduled version |
-| **command-control** | `POST /v1/procedure-runs` loads the script (cached by version) and runs it as an asyncio task bound to the SCID. It publishes run status (started, step progress, succeeded or failed with the step). It decodes downlink telemetry into `spacecraft-state` |
-| **spacecraft** | One state machine per vehicle: mode, battery (charge and discharge), storage, transmitter, the on-board SPC load and a command counter. It executes commands from a small command dictionary (`NOOP`, `TX_ON`, `TX_OFF`, `LOAD_SPC`, `SET_MODE`, `DUMP`, …), runs SPC timed actions, and emits SOH plus command verification (`cmd_seq`, `accepted`, `executed`) every few simulated seconds while transmitting |
-| **ground** | Follows the latest contact schedule: emits AOS/LOS at the scheduled times (or not, or early, if a fault is injected) and gates the RF topics as in §2.2 |
-| **sim-clock** | Publishes the clock anchor; `PUT /v1/clock` changes speed or pauses; runs the scenario runner |
+| **mission-planning** | Reads the scenario's visibility file (per spacecraft: antenna, AOS, LOS, contact type). Publishes one schedule per spacecraft at the start and again for each replan in the scenario, leaving the turnaround time on each antenna (BD-91). Adds the daily `spc-load` activity, with the path of a load file it writes in `data/loads/` (BD-37). Ignores activity IDs it didn't issue (BD-83) |
+| **command-control** | On `task.execute`, fetches the script from passplan-administrator and runs it as an asyncio task bound to the SCID, publishing `task.begin`, `task.advance` per step, `task.prompt` and `task.finish`. On `task.cancel` it cancels the run and confirms with `task.finish` (cancelled, or pass if it passed first). The procedure API is `ctx.send(command, **params)`, `ctx.wait_for(condition, timeout_s)`, `ctx.prompt(text)` and `ctx.log(...)`; commands and their verification are mocked against the spacecraft emulator (BD-97). Decodes downlink telemetry into `spacecraft-state.report` |
+| **spacecraft** | One small state machine per vehicle: transmitter, battery, storage, the on-board load and its `schedule_version`, a command counter. Executes `NOOP`, `TX_ON`, `TX_OFF`, `LOAD_SPC`, `DUMP` and a few more, and sends state and command verification every few simulated seconds while transmitting |
+| **ground** | Follows the latest schedule: publishes `signal.acquire` and `signal.lose` at AOS and LOS (or not, or early, if a fault says so) and gates the RF topics |
+| **sim-clock** | Publishes the anchor; `PUT /v1/clock`; runs the scenario |
 
-The emulators deliberately trade fidelity for simplicity. They only need to
-exercise passplan-executive's behavior.
+**Faults** (REQ-704), from the scenario or `POST /v1/faults`: a procedure fails at step *k*,
+prompts, stalls for *t* seconds, overruns by *t* seconds or never confirms a cancel
+(command-control); the link never comes up, drops early or comes up late (ground); a command
+is rejected (spacecraft).
 
 ---
 
-## 7. Failure modes
+## 7. passplan-ui (ADR 0011) — *details before increment 5*
+
+FastAPI, Jinja2 templates and HTMX (vendored in the repository), one CSS file and a few lines
+of JavaScript for countdowns, which run in the browser from LOS and the clock anchor. It
+reads events from Kafka into Redis and pushes changes to the browser with server-sent
+events. It reads passplan-executive's and passplan-administrator's APIs to load what it
+doesn't have, and sends the operator's requests to them.
+
+Four screens: **active contacts** (all, without selection, with prompts, approvals and
+alerts), **upcoming contacts** (forecast on opening one, marked as predicted), **one
+spacecraft's dynamic list** (edit, modes), and **history**.
+
+---
+
+## 8. Failure modes
 
 | Failure | Detection | Handling |
 |---|---|---|
-| command-control unreachable on start | HTTP error or timeout (2 s connect, 5 s total) | Retry the same idempotency key with backoff while it still fits (REQ-022); otherwise `Failed` with the reason |
-| Run outcome never reported | No terminal event by expected duration + timeout | Query the run; mark `Failed` if unresolved (REQ-031) |
-| Duplicate or replayed events | Event ID already in `inbox` | Ignore |
-| No AOS | AOS tolerance timer | Pass `Missed`; dynamic items stay in the list (OS-11) |
-| Early LOS | LOS before the scheduled end | Pass closes `Partial`; the running activity stays tracked to its result |
-| Unknown template / procedure | Lookup at build time | Pass or activity flagged invalid and an alert raised (REQ-004) |
-| Stale telemetry | Value age > staleness limit | Constraint counts as false → `Skipped` (REQ-021) |
-| passplan-executive restart | Startup | Reload, replay, reconcile (REQ-062) |
-| Kafka or PostgreSQL down | Readiness check | `/readyz` returns 503; clients reconnect with backoff. Degraded operations are otherwise out of scope (CONOPS §1.3) |
+| command-control doesn't begin, progress or confirm a cancel | Watchdog, 30 s simulated | `task.stall`; the task doesn't fail; the bound still applies (REQ-031) |
+| A result for an execution that a retry replaced | Execution ID isn't current | Ignored, logged as `warn` (BD-56) |
+| Repeated or replayed events | Event ID in `inbox` or offset already applied | Ignored |
+| No AOS, or an early LOS | Ground events, and the spacecraft tasks fail | Contact times don't move; tasks fail or are cancelled; graded fail; dynamic activities stay listed (TC-31, TC-32) |
+| Unknown template or procedure | At build time and on catalog changes | Contact rejected or activity invalid, with an alert |
+| Stale telemetry | Value older than 10 s simulated | The constraint is false |
+| An application restarts | Startup | Reload from PostgreSQL or Redis, continue from saved offsets, reconcile (REQ-062, REQ-705) |
+| Kafka, PostgreSQL or Redis down | Readiness check | `/readyz` 503, `/healthz` stays 200; clients reconnect with backoff and jitter |
+| Outbound HTTP | Timeouts: 2 s connect, 5 s total (real) | Retry only idempotent calls, with backoff and jitter |
 
 ---
 
-## 8. Observability
+## 9. Observability
 
-- **Logs:** ECS JSON on stdout ([logging.md](logging.md)), ready for Elasticsearch and
-  Kibana, which are deferred ([ADR 0009](adr/0009-elk-for-container-logs.md)).
-- **Metrics:** Prometheus at `/metrics`.
-  - RED metrics for HTTP;
-  - plus domain metrics: passes by state, activities by result, start lateness,
-    skips by reason, consumer lag.
-- **Tracing:** OpenTelemetry. W3C `traceparent` goes in HTTP headers and in the
-  CloudEvents `traceparent` extension, so a pass's trace follows a procedure run
-  through command-control.
-- An optional Compose profile `observability` adds Prometheus, Grafana and
-  Jaeger, so the default demo stays within the laptop budget.
+- **Logs:** ECS JSON on stdout ([logging.md](logging.md)). Elasticsearch and Kibana are
+  deferred (ADR 0009, BD-93).
+- **Metrics:** Prometheus at `/metrics`: RED metrics for HTTP by route
+  (`http_requests_total`, `http_request_duration_seconds`), events consumed and published by
+  type, consumer lag, `log_records_dropped_total`, and domain metrics (contacts by state,
+  tasks by result, start lateness, cancels by reason).
+- **Tracing:** OpenTelemetry API and SDK. W3C `traceparent` goes in HTTP headers and in the
+  CloudEvents extension. No exporter runs by default; an optional Compose profile can add a
+  collector later.
 
 ---
 
-## 9. Deployment
+## 10. Deployment
 
-**Compose** (`deploy/compose/docker-compose.yml`):
-- containers:
-  - the eight applications;
-  - `kafka` (official `apache/kafka` image, single KRaft node);
-  - `postgres` (one database each for passplan-executive and passplan-administrator, with
-    separate users, ADR 0010);
-  - `redis` (state read back after a restart, ADR 0008);
-  - a one-shot `kafka-init` that creates the topics;
-- every container has CPU and memory limits within the laptop budget (REQ-701);
-- **small images:** the Python applications share one slim base image, so its layers are
-  stored once. Build tools stay out of the final image. The emulators use only the packages
-  they need;
-- **memory targets**, to be measured (TC-49): at most 128 MB for each emulator and 3 GB for
-  the whole demo;
-- `depends_on` with health conditions sets the start order;
-- one command brings everything up:
-  ```
-  docker compose up
-  ```
+### 10.1 Compose (`deploy/compose/docker-compose.yml`)
 
-**Images:** multi-stage builds on `python:3.13-slim`, pinned by digest. Each
-runs as a non-root user with a read-only root filesystem (plus a tmpfs for
-`/tmp`). Dependencies are installed from the lockfile with uv in the build stage.
+| Container | Image | Host port (127.0.0.1 only) |
+|---|---|---|
+| passplan-ui | ours | 8100 |
+| passplan-executive | ours | 8101 |
+| passplan-administrator | ours | 8102 |
+| sim-clock | ours | 8103 |
+| mission-planning | ours | 8104 |
+| command-control | ours | 8105 |
+| ground | ours | 8106 |
+| spacecraft | ours | 8107 |
+| kafka | `apache/kafka`, single KRaft node, heap capped | 19092 (external listener) |
+| kafka-init | `apache/kafka`, one-shot, creates the topics | none |
+| postgres | `postgres` (slim), databases `passplan_executive` and `passplan_administrator`, one user each | 15432 |
+| redis | `redis` (alpine), append-only file, one ACL user per application, limited to its own prefix | 16379 |
 
-**Kubernetes (passplan-executive only):** Kustomize base plus `dev` and `prod` overlays,
-covering the REQ-9xx platform requirements:
-- Deployment (replicas 1, Recreate) with probes and securityContext;
-- Service, ConfigMap, Secret reference, NetworkPolicy, ServiceAccount.
+- Inside the network every application listens on 8080.
+- The host ports are for tests and the browser, bound to `127.0.0.1` only, and chosen to
+  stay clear of other local tools.
+- Passwords come from a local `.env` that git ignores; `.env.example` has placeholders.
+- Every container has CPU and memory limits, `depends_on` with health conditions, runs as
+  non-root with a read-only root filesystem (plus a tmpfs for `/tmp`), and drops all
+  capabilities.
+- **Mounts:** `content/` read-only into passplan-administrator, mission-planning and
+  sim-clock (scenarios); `data/loads/` read-write into mission-planning and read-only into
+  command-control, at the same path (ADR 0010).
+- **Memory targets** (measured in TC-49): at most 128 MB per emulator and 3 GB for the
+  whole demo. Total use within 4 cores and 8 GB (REQ-701).
+- **Small images:** one `Dockerfile` for all eight applications, with a build argument
+  naming the application. The final stage is `python:3.13-slim`, pinned by digest, and
+  holds only that application's virtual environment, installed from the lockfile with uv in
+  the build stage. So the base layers are stored once, and the emulators carry only the
+  packages they import.
+- One command brings everything up: `make up` (or `./scripts/dev.ps1 up`).
+- Sizes are binary: 128 MB means 128 MiB, 3 GB means 3 GiB. sim-clock counts as an
+  emulator. TC-49 checks the measured use; the sum of the limits is reported. Image sizes
+  are reported; there is no target for them.
+- **Shutdown** (REQ-903): on SIGTERM an application turns `/readyz` to 503 at once, keeps
+  serving for a drain period (`SHUTDOWN_DRAIN_S`, default 3 s real) so that callers see it
+  is going, then stops accepting connections, finishes the requests in flight and exits 0,
+  all within `stop_grace_period` (20 s).
 
-The emulators are Compose-only.
+### 10.2 Kubernetes (passplan-executive only)
+
+Kustomize base plus `dev` and `prod` overlays under `deploy/k8s/`: Deployment (replicas 1,
+`Recreate`) with probes, resources and securityContext; Service; ConfigMap; Secret reference;
+PodDisruptionBudget; NetworkPolicy (default deny); ServiceAccount without RBAC; standard
+labels. Checked on a local kind cluster (TC-61). The emulators are Compose-only.
 
 ---
 
-## 10. Repository layout and tooling (ADR 0004)
+## 11. Repository layout and tooling (ADR 0004)
 
 ```
-apps/
-  passplan-executive/  src/passplan_executive/{domain,app,adapters,api}/, tests/, Dockerfile
-  passplan-administrator/
-  passplan-ui/
-  mission-planning/
-  command-control/
-  spacecraft/
-  ground/
-  sim-clock/
-libs/
-  contracts/           CloudEvents envelope, event and API payload models, topic names
-  simclock/            simulated time and timers
-  service-kit/         logging, metrics, tracing, health, Kafka helpers
-catalog/               procedures/ and templates/ served by passplan-administrator
-scenarios/             default.yaml, fault scenarios
-deploy/compose/        docker-compose.yml
-deploy/k8s/            passplan-executive Kustomize base and overlays
+apps/<application>/     src/<package>/, tests/unit/, pyproject.toml
+libs/contracts/         envelope, payload models, topic and event names
+libs/simclock/          simulated time and timers
+libs/service-kit/       settings, logging, metrics, tracing, health, shutdown,
+                        Kafka, PostgreSQL and Redis helpers, redis_keys.py
+content/                procedures/, templates/, scenarios/  (mounted)
+data/loads/             load files (git-ignored)
+deploy/compose/         docker-compose.yml, init scripts
+deploy/k8s/             passplan-executive base and overlays
+tests/acceptance/       TC-nn tests, written by the verifier
+tests/tools/            the requirement coverage check
+Dockerfile  .dockerignore  Makefile  scripts/dev.ps1
 model/  docs/  tools/sysml/
 ```
 
-**Tooling:**
-- one **uv workspace** with a single lockfile;
-- Python 3.13;
-- ruff (lint and format) and mypy (strict for `passplan-executive`, `contracts`, `simclock`);
-- pytest with pytest-asyncio, and Testcontainers for Kafka and PostgreSQL;
-- main libraries: FastAPI, Pydantic v2, aiokafka, SQLAlchemy 2 (async) with asyncpg, Alembic, httpx, Skyfield, prometheus-client, OpenTelemetry.
-
-The Makefile and `scripts/dev.ps1` gain `build`, `test`, `lint`, `run`,
-`image`, `up`/`down` (Compose) and `deploy-local` (kind).
+- **One uv workspace** with one lockfile; Python 3.13. On this laptop uv and Python 3.13
+  live in the git-ignored `.tools/` folder; nothing is installed system-wide.
+- **ruff** (lint and format) and **mypy** (strict for `libs/*` and passplan-executive).
+- **pytest** with pytest-asyncio. Unit tests need nothing running. Integration and
+  acceptance tests run against the Compose stack.
+- **Main libraries:** FastAPI, uvicorn, Pydantic v2, aiokafka, SQLAlchemy 2 (async) with
+  asyncpg, Alembic, redis-py, httpx, Jinja2, ecs-logging, prometheus-client, OpenTelemetry,
+  PyYAML. Playwright with the installed Edge for the UI tests (no browser download).
+- **Make targets** (same in `scripts/dev.ps1`): `setup`, `lint`, `typecheck`, `test`
+  (unit), `build` (images), `up`, `down`, `logs`, `acceptance`, `coverage-check`,
+  `model-validate`, later `deploy-local` (kind).
 
 ---
 
-## 11. Testing and traceability
+## 12. Testing and traceability
 
-The acceptance test cases are in [test-cases.md](test-cases.md); who writes and runs them is
-in [ways-of-working.md](ways-of-working.md).
+The acceptance cases are in [test-cases.md](test-cases.md); who writes and runs them is in
+[ways-of-working.md](ways-of-working.md).
 
 | Level | What | Where |
 |---|---|---|
-| Unit | Domain rules (start rules, checks, state machines, dynamic-list rules). Most REQ-0xx | `apps/*/tests/unit` |
-| Integration | Repositories and outbox against PostgreSQL; consumers and producers against Kafka (Testcontainers) | `apps/*/tests/integration` |
-| Contract | Event payloads against `contracts` JSON Schemas; HTTP against OpenAPI | `libs/contracts/tests`, per app |
-| System | Scenario runs in Compose at high clock speed, checking pass results (OS-04 to OS-11) | `tests/system` |
-| Smoke | passplan-executive on kind: probes, `/metrics`, one API call | `tests/smoke` |
+| Unit | Domain rules; one test per state-machine transition | `apps/*/tests/unit`, `libs/*/tests` |
+| Contract | Payload models against the catalog; HTTP against the OpenAPI documents | `libs/contracts/tests`, per app |
+| Acceptance | TC-nn on the Compose stack, from events, APIs and the UI only | `tests/acceptance` |
+| Smoke | passplan-executive on kind | `tests/acceptance` (TC-61) |
 
-Tests carry the IDs they verify (pytest marker `@pytest.mark.req("REQ-022")`).
-A script lists requirements with no test, and verification cases in the model
-map to these tests.
-
----
-
-## 12. Build order
-
-Each step ends with something runnable and tested:
-
-1. **Walking skeleton:** uv workspace, `contracts`, `simclock`, `service-kit`; passplan-executive with health, metrics and Kafka + PostgreSQL connectivity; sim-clock; Compose with kafka, postgres, sim-clock and passplan-executive.
-2. **Catalog:** passplan-administrator plus the first procedures and the Nominal template.
-3. **Planning input:** mission-planning visibilities, schedule, SPC loads, dynamic lists.
-4. **RF path and execution:** ground, spacecraft and command-control with the procedure runner.
-5. **passplan-executive core:** pass building, sequential execution engine in automated mode, outbox.
-6. **UI:** upcoming, active and history views with live updates.
-7. **Remaining behavior:** manual mode, approvals, pause/resume, SPC handling and retraction, dynamic-list completion, failure handling.
-8. **Demo hardening:** scenarios, fault injection, system tests, passplan-executive Kubernetes manifests and smoke test on kind.
+Every acceptance test is marked with its case and requirements,
+`@pytest.mark.tc("TC-50")` and `@pytest.mark.req("REQ-702")`. `make coverage-check` fails if
+a requirement has no test case or a test case has no test.
 
 ---
 
-## 13. Open items
+## 13. Increments
 
-- **Verification cases:** REQ-0xx and REQ-7xx have no verification cases in the model yet. They are added as each increment lands.
-- **Behavior model:** the pass and activity state machines (`behavior.sysml`) come before step 5.
-- **Contracts:** event payload field lists are drafted in `contracts` during step 1, then reviewed.
-- **Topics:** to be revisited in a dedicated session. Open points include the dynamic-list ownership handshake (§2.2), keys for operator actions, and whether `spacecraft-mode.v1` should be compacted.
+Each increment has a branch and a pull request into `development`, and ends with its test
+cases and all earlier ones passing ([ways-of-working.md](ways-of-working.md)).
+
+| # | Increment | Test cases |
+|---|---|---|
+| 1 | **Walking skeleton.** Workspace, `contracts`, `simclock`, `service-kit`; all eight applications with health, metrics, ECS logs, graceful shutdown and the shared clock; sim-clock's `PUT /v1/clock`; Compose with Kafka, topics, PostgreSQL, Redis with ACLs; one Dockerfile; Make targets; coverage check | TC-50, TC-53, TC-54, TC-55; TC-49 and TC-56 for what exists |
+| 2 | **Reference data and planning input.** passplan-administrator: content, catalog events, dynamic lists. mission-planning: scenario, schedules, `activity.add`, load files | TC-08, TC-09, TC-10; TC-06 for the catalog side |
+| 3 | **Emulated execution.** command-control's procedure runner, spacecraft, ground and the RF path; the demo procedures and Nominal template | Driven by `task.execute` directly: begin, advance, prompt, finish, cancel |
+| 4 | **passplan-executive core.** Contact building, overlap rejection, contact window, template and dynamic tasks, bounds, grading, outbox, inbox, Redis cache | TC-01 to TC-05, TC-11 to TC-17, TC-21, TC-45, TC-48 |
+| 5 | **UI.** The four screens with live updates and the operator's requests | TC-41, TC-42, TC-43 |
+| 6 | **The rest of the behavior.** Prompts and retry, watchdog, hold, manual mode, pause, approvals and roles, `spc-load` and contact requests, alerts, forecasts, operator-action records | TC-06, TC-07, TC-18 to TC-20, TC-22 to TC-40 |
+| 7 | **Hardening.** Restarts and Redis, scenarios and faults, clock-speed changes, memory, Kubernetes on kind | TC-44, TC-46, TC-47, TC-49, TC-51, TC-52, TC-56, TC-59, TC-61, TC-62 |
+
+TC-57, TC-58 and TC-60 are deferred (BD-93, BD-94).
+
+---
+
+## 14. Open items
+
+- Database tables (§4.6, §5), demo content and emulator details (§6), and UI details (§7)
+  are written before the increment that needs them.
+- Verification cases in `model/verification.sysml` are added for each requirement as its
+  test lands.

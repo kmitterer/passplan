@@ -1,0 +1,15 @@
+# The build context needs only the workspace definition and the Python sources.
+*
+!pyproject.toml
+!uv.lock
+!libs/
+!apps/
+**/__pycache__
+**/*.py[cod]
+**/tests/
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.venv
+**/.env
+**/.env.*

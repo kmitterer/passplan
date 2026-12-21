@@ -1,0 +1,240 @@
+from __future__ import annotations
+
+import asyncio
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from contracts import ClockSet, CloudEvent, events
+from fastapi.testclient import TestClient
+from service_kit.problem import ProblemError
+from service_kit.testing import offline_settings, smoke_check
+from sim_clock.main import SERVICE, create_app
+from sim_clock.scenario import ScenarioClock, load_scenario
+from sim_clock.service import ClockService
+from simclock import Anchor, ManualWallClock, SimClock
+
+pytestmark = pytest.mark.req("REQ-702")
+
+REPO = Path(__file__).resolve().parents[4]
+WALL0 = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+START = datetime(2027, 1, 4, tzinfo=UTC)
+
+
+class MemoryStore:
+    def __init__(self, anchor: Anchor | None = None, *, fail: bool = False) -> None:
+        self.anchor = anchor
+        self.fail = fail
+        self.saves: list[Anchor] = []
+
+    async def load(self) -> Anchor | None:
+        return self.anchor
+
+    async def save(self, anchor: Anchor) -> None:
+        if self.fail:
+            raise ConnectionError("redis down")
+        self.anchor = anchor
+        self.saves.append(anchor)
+
+
+class MemoryPublisher:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.sent: list[tuple[str, str, CloudEvent]] = []
+
+    async def publish(self, topic: str, key: str, event: CloudEvent) -> None:
+        if self.fail:
+            raise ConnectionError("kafka down")
+        self.sent.append((topic, key, event))
+
+
+def scenario() -> ScenarioClock:
+    return ScenarioClock(start_time=START, speed=10, paused=False)
+
+
+def make_service(
+    store: MemoryStore, publisher: MemoryPublisher
+) -> tuple[ClockService, ManualWallClock]:
+    wall = ManualWallClock(WALL0)
+    return ClockService(SimClock(wall), store, publisher, scenario), wall
+
+
+def test_default_scenario_file() -> None:
+    clock = load_scenario(REPO / "content", "default").clock
+    assert clock == ScenarioClock(start_time=START, speed=10, paused=False)
+
+
+@pytest.mark.parametrize("name", ["../etc", "a/b", ""])
+def test_scenario_name_must_be_an_id(name: str) -> None:
+    with pytest.raises(ValueError, match="scenario"):
+        load_scenario(REPO / "content", name)
+
+
+async def test_starts_from_scenario_saves_then_publishes() -> None:
+    store, publisher = MemoryStore(), MemoryPublisher()
+    service, _ = make_service(store, publisher)
+    await service.initialise()
+    assert store.saves == [Anchor(START, WALL0, 10, False, 1)]
+    topic, key, event = publisher.sent[0]
+    assert (topic, key, event.type, event.source) == (
+        "sim-clock.clock.v1",
+        "clock",
+        events.CLOCK_SET,
+        "sim-clock",
+    )
+    assert event.time == START
+    assert event.data_as(ClockSet).clock_version == 1
+    assert service.clock.now() == START
+    assert await service.check()
+
+
+async def test_restores_anchor_from_store_and_republishes() -> None:
+    saved = Anchor(START + timedelta(hours=1), WALL0 - timedelta(minutes=1), 30, False, 5)
+    store, publisher = MemoryStore(saved), MemoryPublisher()
+    service, _ = make_service(store, publisher)
+    await service.initialise()
+    assert store.saves == []  # nothing new to save
+    assert publisher.sent[0][2].data_as(ClockSet).clock_version == 5
+    # Time continued while sim-clock was down: one real minute at 30x.
+    assert service.clock.now() == START + timedelta(hours=1, minutes=30)
+
+
+async def test_speed_change_reanchors_at_current_time() -> None:
+    store, publisher = MemoryStore(), MemoryPublisher()
+    service, wall = make_service(store, publisher)
+    await service.initialise()
+    wall.advance(6)  # 60 s simulated at 10x
+    new = await service.change(speed=60, paused=None)
+    assert new == Anchor(START + timedelta(seconds=60), wall.now(), 60, False, 2)
+    assert store.anchor == new
+    assert publisher.sent[-1][2].data_as(ClockSet).clock_version == 2
+    wall.advance(1)
+    assert service.clock.now() == START + timedelta(seconds=120)
+
+
+async def test_pause_freezes_at_sim_epoch_and_resume_continues() -> None:
+    store, publisher = MemoryStore(), MemoryPublisher()
+    service, wall = make_service(store, publisher)
+    await service.initialise()
+    wall.advance(1)
+    paused = await service.change(speed=None, paused=True)
+    assert paused.paused
+    assert paused.sim_epoch == START + timedelta(seconds=10)
+    assert paused.wall_anchor == wall.now()
+    wall.advance(100)
+    assert service.clock.now() == paused.sim_epoch
+    resumed = await service.change(speed=None, paused=False)
+    assert resumed.clock_version == 3
+    wall.advance(1)
+    assert service.clock.now() == START + timedelta(seconds=20)
+
+
+async def test_change_refused_when_redis_down() -> None:
+    store, publisher = MemoryStore(), MemoryPublisher()
+    service, _ = make_service(store, publisher)
+    await service.initialise()
+    store.fail = True
+    with pytest.raises(ProblemError) as raised:
+        await service.change(speed=20, paused=None)
+    assert raised.value.status == 503
+    assert service.current is not None
+    assert service.current.clock_version == 1  # unchanged
+    assert len(publisher.sent) == 1
+
+
+async def test_change_kept_and_republished_when_kafka_down() -> None:
+    store, publisher = MemoryStore(), MemoryPublisher()
+    service, _ = make_service(store, publisher)
+    await service.initialise()
+    publisher.fail = True
+    with pytest.raises(ProblemError) as raised:
+        await service.change(speed=20, paused=None)
+    assert raised.value.code == "clock-not-published"
+    assert not await service.check()
+    publisher.fail = False
+    for _ in range(100):
+        if await service.check():
+            break
+        await asyncio.sleep(0.05)
+    assert await service.check()
+    assert publisher.sent[-1][2].data_as(ClockSet).clock_version == 2
+    await service.stop()
+
+
+async def test_change_before_start_is_refused() -> None:
+    service, _ = make_service(MemoryStore(), MemoryPublisher())
+    with pytest.raises(ProblemError) as raised:
+        await service.change(speed=20, paused=None)
+    assert raised.value.code == "clock-unknown"
+
+
+def test_standard_endpoints() -> None:
+    smoke_check(lambda settings: create_app(settings, content_dir=REPO / "content"), SERVICE)
+
+
+class TestPutClock:
+    @pytest.fixture
+    def client(self) -> TestClient:
+        app = create_app(
+            offline_settings(SERVICE),
+            store=MemoryStore(),
+            publisher=MemoryPublisher(),
+            content_dir=REPO / "content",
+        )
+        return TestClient(app)
+
+    def wait_for_clock(self, client: TestClient) -> None:
+        for _ in range(100):
+            if client.get("/v1/clock").status_code == 200:
+                return
+            time.sleep(0.01)
+        raise AssertionError("clock never started")
+
+    def test_put_speed_and_pause(self, client: TestClient) -> None:
+        with client:
+            self.wait_for_clock(client)
+            body = client.put("/v1/clock", json={"speed": 60}).json()
+            assert body["speed"] == 60
+            assert body["clock_version"] == 2
+            assert body["paused"] is False
+            paused = client.put("/v1/clock", json={"paused": True}).json()
+            assert paused["paused"] is True
+            assert paused["clock_version"] == 3
+            assert client.get("/v1/clock").json() == paused
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"speed": 0},
+            {"speed": -1},
+            {"speed": 60.5},
+            {"speed": 61},
+            {},
+            {"speed": "fast"},
+            {"x": 1},
+        ],
+    )
+    def test_invalid_change_is_422_problem(
+        self, client: TestClient, body: dict[str, object]
+    ) -> None:
+        with client:
+            self.wait_for_clock(client)
+            response = client.put("/v1/clock", json=body)
+            assert response.status_code == 422
+            assert response.headers["content-type"] == "application/problem+json"
+            problem = response.json()
+            assert problem["status"] == 422
+            assert problem["type"] == "urn:passplan:problem:validation-error"
+            assert client.get("/v1/clock").json()["clock_version"] == 1
+
+    def test_idempotency_key_replays(self, client: TestClient) -> None:
+        with client:
+            self.wait_for_clock(client)
+            headers = {"Idempotency-Key": "k-1"}
+            first = client.put("/v1/clock", json={"speed": 20}, headers=headers).json()
+            second = client.put("/v1/clock", json={"speed": 20}, headers=headers).json()
+            assert first == second
+            assert client.get("/v1/clock").json()["clock_version"] == 2
+            reused = client.put("/v1/clock", json={"speed": 30}, headers=headers)
+            assert reused.status_code == 422
