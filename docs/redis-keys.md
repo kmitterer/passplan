@@ -82,7 +82,7 @@ restarted, except where stated.
 
 | Pattern | Type | TTL | Written by | If lost |
 |---|---|---|---|---|
-| `command-control:execution:{execution_id}` | hash: task, SCID, step k of N, state | 1 h once finished | procedure runner | Execution can't be reported; the watchdog flags it |
+| `command-control:execution:{execution_id}` | hash: task, SCID, step k of N, state | 24 h once finished | procedure runner | Execution can't be reported; the watchdog flags it |
 | `command-control:executions:active` | set: execution IDs | None | procedure runner | As above |
 | `command-control:spacecraft:{scid}:state` | hash: decoded telemetry | None | telemetry decoder | Rebuilt from the next telemetry |
 | `mission-planning:spacecraft:{scid}:schedule` | string (JSON): latest schedule, its version and the daily-cycle step that published it | None | scheduler | Rebuilt from the visibility files; the cycle starts again |
@@ -94,6 +94,6 @@ restarted, except where stated.
 | `{service}:offset:{topic}:{partition}` | string: last event applied | None | every consumer | Read compacted topics again; continue others from now |
 
 A Python procedure can't resume halfway through. When command-control restarts, it
-publishes `task.finish` with result fail and message "command-control restarted" for every
+publishes `task.finish` with result fail and message "interrupted by restart" for every
 execution in `executions:active`. That also confirms any cancel passplan-executive is
 waiting for.
