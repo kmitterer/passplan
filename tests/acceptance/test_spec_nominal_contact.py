@@ -75,8 +75,9 @@ def test_spec_nominal_contact_end_to_end(
     c = rf.next_contact(now + timedelta(seconds=90), pred=lambda c: c.scid in off)
     storage = rf.vehicle(c.scid).get("storage_used_pct")
     if isinstance(storage, (int, float)) and storage >= STORAGE_LIMIT - 5:
-        # Nothing in the demo dumps storage, so after ~3 h (simulated) every vehicle
-        # reaches 95 % and health-check fails [spec question, reported].
+        # Nothing in the demo dumps storage; at 0.0005 % per second (§6.4) a vehicle reaches
+        # 95 % about 30 h (simulated) after the start, and health-check then fails. Runs
+        # that move the clock far can get there, so this is reset and reported.
         rf.set_telemetry(c.scid, {"storage_used_pct": 40})
         report.append(
             f"nominal contact ({speed}): storage of {c.scid} was {storage:.1f} %, reset to 40 "

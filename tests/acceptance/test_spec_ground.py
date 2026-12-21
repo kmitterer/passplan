@@ -191,8 +191,9 @@ def test_spec_uplink_gating_follows_aos_and_los(
 ) -> None:
     """At 1x, a contact of 20 s: an uplink before AOS is dropped; one sent as soon as the
     clock reads AOS gets through (the link follows time, not the signal events); one in the
-    middle gets through, unchanged; one sent once the clock reads LOS is dropped. Drops are
-    logged at info with `uplink-dropped`."""
+    middle gets through with its data unchanged (type `ground.space-uplink.send.v1`, §6.6);
+    one sent once the clock reads LOS is dropped. Drops are logged at info with
+    `uplink-dropped`."""
     simtime.set_speed(1)
     s = rf.StandIn("upl")
     standins.append(s)
@@ -222,8 +223,10 @@ def test_spec_uplink_gating_follows_aos_and_los(
                 problems.append(f"{label}: forwarded {len(fwd)} times, expected once")
             if not through and fwd:
                 problems.append(f"{label}: forwarded with no link")
-            if fwd and fwd[0].value != ups[0].value:
-                problems.append(f"{label}: forwarded changed: {fwd[0].value} vs {ups[0].value}")
+            if fwd and fwd[0].data != ups[0].data:
+                problems.append(f"{label}: forwarded changed: {fwd[0].data} vs {ups[0].data}")
+            if fwd and fwd[0].type != names.SPACE_UPLINK_SEND:
+                problems.append(f"{label}: forwarded as {fwd[0].type!r}")
             if fwd and fwd[0].key != s.scid:
                 problems.append(f"{label}: forwarded with key {fwd[0].key!r}")
         for exe in sent.values():  # end the executions: no frames come for a test SCID
@@ -327,6 +330,17 @@ def test_spec_downlink_gating_in_a_real_contact(
                 problems.append(f"frames: {len(inside)} in the contact, {len(outside)} after LOS")
             missed = [f.data.get("frame_seq") for f in inside if f.data.get("frame_seq") not in fwd]
             leaked = [f.data.get("frame_seq") for f in outside if f.data.get("frame_seq") in fwd]
+            types = {
+                r.type
+                for r in t.records(
+                    lambda r: (
+                        r.key == c.scid
+                        and r.topic in (names.SPACE_DOWNLINK_TOPIC, names.DOWNLINK_TOPIC)
+                    )
+                )
+            }
+            if not types <= {names.SPACE_DOWNLINK_SEND, names.DOWNLINK_SEND}:
+                problems.append(f"frame event types {sorted(map(str, types))}")
             # frames near LOS are judged by ground's clock: leave out the tolerance band
             leaked = [
                 f.data.get("frame_seq")

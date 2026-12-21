@@ -81,6 +81,21 @@ SCRIPTS: dict[str, str] = {
             ctx.log("step 2 was allowed to run")
         """
     ),
+    # Step 2 fails and is caught, then run returns: fail, "ended after step 2 of 3" (k is the
+    # last step started, §6.6), step 1 (the last verified), no failed_step.
+    "ends-after-caught": _s(
+        """
+        STEPS = 3
+
+
+        async def run(ctx, args):
+            await ctx.send("GEP_CHECK")
+            try:
+                await ctx.wait_for("archive_done == true", timeout_s=2)
+            except ctx.StepFailed:
+                pass
+        """
+    ),
     # fail at step 2: failed_step 2, step 1, "condition not met within 3 s".
     "uncaught-fail": _s(
         """
@@ -345,6 +360,7 @@ STEPS: dict[str, int] = {
     "pass-ground": 2,
     "archive": 2,
     "ends-early": 3,
+    "ends-after-caught": 3,
     "no-steps": 1,
     "too-many": 1,
     "uncaught-fail": 3,

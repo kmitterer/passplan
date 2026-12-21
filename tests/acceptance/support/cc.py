@@ -5,16 +5,14 @@ they publish `passplan.task.execute.v1` and `passplan.task.cancel.v1` on `passpl
 (key SCID, source `passplan-executive`) and read command-control's `task.begin`, `advance`,
 `prompt` and `finish` from `command-control.task.v1`. Every test that does says so.
 
-Readings of the spec used here (reported to the lead as spec questions where marked):
+Readings of the spec used here (design.md §6.6 settles the rest):
 - `traceparent` is "copied from the task.execute": the trace ID must be the same; the span ID
-  may differ (a child span is ordinary tracing). [spec question]
+  may differ (a child span is ordinary tracing).
 - `step` in `task.finish` is the last verified step (0 if none) for every result, cancelled
   included.
 - A finish that isn't `fail` carries no `failed_step` (BD-78: "only for result fail").
-- In `condition not met within <t> s`, `<t>` is the timeout as given; `3` and `3.0` are both
-  accepted for a timeout of 3. [spec question: number format]
-- The execution record's `log[]` entries may be strings or objects holding the text in
-  `text` or `message`. [spec question: entry format]
+- Numbers in messages use `{:g}` (`within 3 s`, `within 2.5 s`), and `log[]` entries are
+  `{time, text}` (§6.6).
 """
 
 from __future__ import annotations
@@ -177,8 +175,8 @@ def gap_s(a: kafka.Record, b: kafka.Record) -> float:
 
 
 def not_met(timeout: float) -> re.Pattern[str]:
-    """`condition not met within <t> s` (§6.3) for a timeout given as a whole number."""
-    return re.compile(rf"^condition not met within {int(timeout)}(\.0+)? s$")
+    """`condition not met within <t> s` (§6.3), the number in `{:g}` format (§6.6)."""
+    return re.compile(rf"^{re.escape(f'condition not met within {timeout:g} s')}$")
 
 
 def _is_int(v: Any) -> bool:
@@ -314,13 +312,18 @@ def get_execution(execution_id: str) -> httpx.Response:
 
 
 def log_texts(body: dict[str, Any]) -> list[str]:
-    out: list[str] = []
-    for entry in body.get("log") or []:
-        if isinstance(entry, str):
-            out.append(entry)
-        elif isinstance(entry, dict):
-            out.append(str(entry.get("text", entry.get("message", ""))))
-    return out
+    """The texts of the record's `log[]`; each entry is `{time, text}` (§6.6)."""
+    return [str(e.get("text")) for e in body.get("log") or [] if isinstance(e, dict)]
+
+
+def log_entry_problems(body: dict[str, Any]) -> list[str]:
+    p: list[str] = []
+    for i, e in enumerate(body.get("log") or []):
+        if not isinstance(e, dict) or set(e) != {"time", "text"}:
+            p.append(f"log[{i}] {e!r}: expected {{time, text}}")
+        elif not simtime_ok(e["time"]) or not isinstance(e["text"], str):
+            p.append(f"log[{i}]: time {e['time']!r}, text {e['text']!r}")
+    return p
 
 
 def record_problems(
@@ -355,6 +358,8 @@ def record_problems(
     p += [f"{k} is null (§2.4: left out)" for k, v in body.items() if v is None]
     if not isinstance(body.get("log", []), list):
         p.append("log is not a list")
+    else:
+        p += log_entry_problems(body)
     for k in ("requested_at", "finished_at"):
         if k in body and not simtime_ok(body[k]):
             p.append(f"{k} {body[k]!r} is not RFC 3339 UTC with Z and ms")

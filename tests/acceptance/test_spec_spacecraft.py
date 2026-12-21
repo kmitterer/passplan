@@ -5,7 +5,7 @@ command-control's telemetry reports (§6.3 "Telemetry").
   every telemetry value; the initial values of a vehicle never commanded; 404 if unknown.
 - `POST /v1/faults` `set-telemetry` sets the four settable values and returns them; other
   kinds get 422.
-- Storage grows 0.005 per second (simulated) up to 100.
+- Storage grows 0.0005 per second (simulated) up to 100.
 - No frames while the transmitter is off.
 - In a real contact, through command-control and ground: a command with the transmitter off
   is not verified; then the command table (TX_ON, NOOP, SET_HEATER, DUMP, THRUSTER_BURN,
@@ -34,6 +34,7 @@ pytestmark = [pytest.mark.spec("design §6.4")]
 
 TOL = cc.TOL_SIM_S
 REJECTED = re.compile(r"^command rejected: \S.*$")
+UNKNOWN_COMMAND = re.compile(r"^command rejected: unknown command$")
 NOT_VERIFIED = "command not verified within 30 s"
 UNKNOWN_SCID = "zz-test-no-such-vehicle"
 
@@ -117,7 +118,7 @@ def test_spec_set_telemetry_sets_and_returns_the_values(stack_ready: None) -> No
         got = rf.set_telemetry(scid, new)
         shown = rf.vehicle(scid)
         for k, v in new.items():
-            if k == "storage_used_pct":  # grows while we look: 0.005 per second
+            if k == "storage_used_pct":  # grows while we look: 0.0005 per second
                 ok = all(
                     isinstance(x.get(k), (int, float)) and v <= x[k] < v + 1 for x in (got, shown)
                 )
@@ -154,29 +155,28 @@ def test_spec_other_fault_kinds_are_422(body: dict[str, Any], stack_ready: None)
 
 @pytest.mark.req("REQ-701", "REQ-704")
 def test_spec_set_telemetry_rejects_what_it_cannot_set(stack_ready: None) -> None:
-    """`set-telemetry` sets only the four settable values: asked for `tx_state` or for an
-    unknown vehicle it answers 4xx and changes nothing. [spec question, reported: §6.4
-    doesn't say what status these get]"""
+    """`set-telemetry` sets only the four settable values: asked for `tx_state` it answers
+    422, for an unknown vehicle 404 (§6.6), and changes nothing."""
     scid = rf.quiet_scid(60)
     before = rf.vehicle(scid)
     problems: list[str] = []
     resp = rf.post_fault({"kind": "set-telemetry", "scid": scid, "values": {"tx_state": "on"}})
-    if not 400 <= resp.status_code < 500:
-        problems.append(f"set-telemetry tx_state: HTTP {resp.status_code}, expected 4xx")
+    if resp.status_code != 422:
+        problems.append(f"set-telemetry tx_state: HTTP {resp.status_code}, expected 422")
     if rf.vehicle(scid).get("tx_state") != before.get("tx_state"):
         problems.append("set-telemetry changed tx_state")
         rf.post_fault({"kind": "set-telemetry", "scid": scid, "values": {"tx_state": "off"}})
     resp = rf.post_fault(
         {"kind": "set-telemetry", "scid": UNKNOWN_SCID, "values": {"battery_soc": 50}}
     )
-    if not 400 <= resp.status_code < 500:
+    if resp.status_code != 404:
         problems.append(f"set-telemetry for an unknown vehicle: HTTP {resp.status_code}")
     assert not problems, "\n".join(problems)
 
 
 @pytest.mark.req("REQ-701", "REQ-702")
 def test_spec_storage_grows_and_stops_at_100(restore_clock: tuple[float, bool]) -> None:
-    """Storage grows 0.005 per simulated second (checked over about 300 s at 60x) and stops
+    """Storage grows 0.0005 per simulated second (checked over about 300 s at 60x) and stops
     at 100."""
     simtime.set_speed(60)
     scid = rf.quiet_scid(600)
@@ -184,24 +184,25 @@ def test_spec_storage_grows_and_stops_at_100(restore_clock: tuple[float, bool]) 
     t_orig = simtime.now()
     problems: list[str] = []
     try:
+        t0a = simtime.now()
         rf.set_telemetry(scid, {"storage_used_pct": 50})
-        t0 = simtime.now()
+        t0b = simtime.now()
         time.sleep(5)
         t1a = simtime.now()
         got = rf.vehicle(scid)["storage_used_pct"]
         t1b = simtime.now()
-        lo = 50 + rf.STORAGE_GROWTH_PER_S * ((t1a - t0).total_seconds() - TOL - 1)
-        hi = 50 + rf.STORAGE_GROWTH_PER_S * ((t1b - t0).total_seconds() + TOL + 1)
+        lo = 50 + rf.STORAGE_GROWTH_PER_S * ((t1a - t0b).total_seconds() - TOL)
+        hi = 50 + rf.STORAGE_GROWTH_PER_S * ((t1b - t0a).total_seconds() + TOL)
         if not lo <= got <= hi:
             problems.append(
-                f"storage {got!r} after ~{(t1a - t0).total_seconds():.0f} s, "
+                f"storage {got!r} after ~{(t1a - t0b).total_seconds():.0f} s, "
                 f"expected {lo:.3f} to {hi:.3f}"
             )
-        rf.set_telemetry(scid, {"storage_used_pct": 99.95})
-        time.sleep(1.5)  # 90 s simulated: 0.45 more than needed to fill it
+        rf.set_telemetry(scid, {"storage_used_pct": 99.98})
+        time.sleep(1.5)  # 90 s simulated: 0.045 more than fills it from 99.98
         full = rf.vehicle(scid)["storage_used_pct"]
         if full != 100:
-            problems.append(f"storage {full!r} after 90 s from 99.95, expected 100")
+            problems.append(f"storage {full!r} after 90 s from 99.98, expected 100")
     finally:
         elapsed = (simtime.now() - t_orig).total_seconds()
         rf.set_telemetry(
@@ -227,7 +228,7 @@ def test_spec_no_frames_while_the_transmitter_is_off(restore_clock: tuple[float,
 
 # ---- the command table, in a real contact ----
 
-CONTACT_NEEDED_S = 260.0  # simulated: what the sequence below takes, with margin
+CONTACT_NEEDED_S = 280.0  # simulated: what the sequence below takes, with margin
 
 
 class Pass:
@@ -309,7 +310,7 @@ def _wait_sim(seconds: float) -> None:
 def test_spec_command_table_in_a_real_contact(
     cc_procs: procs.Procedures, load_files: rf.LoadFiles, restore_clock: tuple[float, bool]
 ) -> None:
-    """In the next real contact of at least 260 s, of a vehicle with its transmitter off, at
+    """In the next real contact of at least 280 s, of a vehicle with its transmitter off, at
     10x (each check is in the docstring of the step below)."""
     now = simtime.now()
     off = {s for s, v in rf.vehicles().items() if v.get("tx_state") == "off"}
@@ -402,7 +403,8 @@ def _sequence(p: Pass, c: rf.Contact, start: dict[str, Any], load_files: rf.Load
                 f"expected {count}"
             )
 
-    # 4. Rejections: wrong params, missing params, an unknown command. Each step fails
+    # 4. Rejections: wrong params, missing params, a well-formed command the spacecraft
+    # doesn't know (uplinked, `command rejected: unknown command`, §6.6). Each step fails
     # `command rejected: <reason>`; the ack says rejected with a reason; command_count unchanged.
     for command, params in (
         ("SET_HEATER", {"state": "warm"}),
@@ -411,7 +413,8 @@ def _sequence(p: Pass, c: rf.Contact, start: dict[str, Any], load_files: rf.Load
     ):
         cid, frame, recs = p.send(command, params)
         msg = recs[-1].data.get("message") if recs else None
-        if not isinstance(msg, str) or not REJECTED.match(msg):
+        want = UNKNOWN_COMMAND if command == "ZZ_TEST_BOGUS" else REJECTED
+        if not isinstance(msg, str) or not want.match(msg):
             p.problems.append(f"{command} {params}: message {msg!r}")
         ack = p.ack(cid)
         if ack and (ack.get("result") != "rejected" or not ack.get("reason")):
@@ -442,15 +445,22 @@ def _sequence(p: Pass, c: rf.Contact, start: dict[str, Any], load_files: rf.Load
                     p.problems.append(f"DUMP: storage {v} at {dt:.1f} s, expected about {want:.1f}")
         p.value_change("storage_used_pct", 0, t0, 10, "DUMP")
 
-    # 7. THRUSTER_BURN with LOAD_SPC alongside: burn_complete false at once, true after 60 s
-    # with battery_soc 10 lower; the load's schedule_version and load_date after 30 s.
+    # 7. THRUSTER_BURN twice, 20 s apart, with LOAD_SPC alongside: burn_complete false at
+    # once; the second burn restarts the timer, so true 60 s after it, with battery_soc 10
+    # lower, once (§6.6); the load's schedule_version and load_date after 30 s.
     rf.set_telemetry(scid, {"battery_soc": 80})
-    cid, frame, recs = p.send("THRUSTER_BURN")
-    p.check_pass(recs, "THRUSTER_BURN")
-    count += 1
-    burn_at = cc.sim_time(frame) if frame is not None else None
-    if frame is not None and rf.frame_values(frame).get("burn_complete") is not False:
-        p.problems.append("THRUSTER_BURN: burn_complete not false in its ack frame")
+    burn_at = None
+    for n in (1, 2):
+        cid, frame, recs = p.send("THRUSTER_BURN")
+        p.check_pass(recs, f"THRUSTER_BURN {n}")
+        count += 1
+        if frame is None:
+            break
+        burn_at = cc.sim_time(frame)
+        if rf.frame_values(frame).get("burn_complete") is not False:
+            p.problems.append(f"THRUSTER_BURN {n}: burn_complete not false in its ack frame")
+        if n == 1:
+            simtime.wait_until(burn_at + timedelta(seconds=20), simtime.real_s(25))
     version = max(1, int(start.get("schedule_version") or 0)) + 1
     load_date = simtime.fmt(simtime.now())[:10]
     path = load_files.write(f"{load_date}.json", rf.load_file(scid, load_date, version, [c]))
@@ -467,6 +477,18 @@ def _sequence(p: Pass, c: rf.Contact, start: dict[str, Any], load_files: rf.Load
         simtime.wait_until(burn_at + timedelta(seconds=66), simtime.real_s(70))
         p.value_change("burn_complete", True, burn_at, 60, "THRUSTER_BURN")
         p.value_change("battery_soc", 70, burn_at, 60, "THRUSTER_BURN battery")
+        lowest = min(
+            (
+                rf.frame_values(f).get("battery_soc", 80)
+                for f in p.frames()
+                if cc.sim_time(f) >= burn_at
+            ),
+            default=None,
+        )
+        if lowest is not None and lowest < 70:
+            p.problems.append(
+                f"repeated THRUSTER_BURN: battery_soc fell to {lowest}, not once to 70"
+            )
 
     # 8. SET_HEATER off, then TX_OFF: acknowledged at once; after 3 s one last frame with
     # tx_state off; then no frames.
@@ -558,8 +580,8 @@ def _frame_and_report_problems(t: kafka.Tap, c: rf.Contact) -> list[str]:
             )
         if {k: v for k, v in g.data.items() if k not in ("contact_id", "antenna")} != f.data:
             p.append(f"frame {f.data.get('frame_seq')}: forwarded with other changes")
-        if (g.value or {}).get("time") != (f.value or {}).get("time"):
-            p.append(f"frame {f.data.get('frame_seq')}: envelope time changed by ground")
+        if f.type != names.SPACE_DOWNLINK_SEND or g.type != names.DOWNLINK_SEND:
+            p.append(f"frame {f.data.get('frame_seq')}: types {f.type!r}, {g.type!r}")
         mine = [r for r in reports if r.data.get("sampled_at") == (f.value or {}).get("time")]
         if len(mine) != 1:
             p.append(f"frame {f.data.get('frame_seq')}: {len(mine)} spacecraft-state reports")

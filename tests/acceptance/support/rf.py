@@ -15,11 +15,9 @@
 - `LoadFiles`: load files the tests write into `data/loads/zz-test-…/` (the folder is
   mounted at `/data/loads` in command-control, §6.1, §10.1).
 
-Shapes the spec leaves open, accepted here [spec questions, reported]:
-- `GET /v1/spacecraft` may return a list, or an object holding it under `spacecraft` or
-  `items`; each vehicle has `scid` and its values at the top level or under `values`. The
-  same for `GET /v1/spacecraft/{scid}` and the `set-telemetry` response.
-- `GET /v1/links` may return a list, or an object holding it under `links` or `items`.
+Response shapes (design.md §6.6): `GET /v1/spacecraft` is `{"spacecraft": [{scid,
+values{}}]}`; `GET /v1/spacecraft/{scid}` and the `set-telemetry` response are `{scid,
+values{}}`; `GET /v1/links` is `{"links": [...]}`.
 """
 
 from __future__ import annotations
@@ -59,7 +57,7 @@ INITIAL: dict[str, Any] = {
     "command_count": 0,
     "burn_complete": False,
 }
-STORAGE_GROWTH_PER_S = 0.005  # §6.4
+STORAGE_GROWTH_PER_S = 0.0005  # §6.4 (about 43 a day)
 FRAME_PERIOD_S = 2.0  # §6.4: a frame every 2 s while transmitting
 CONTAINER_LOADS_DIR = "/data/loads"  # §6.1
 
@@ -69,22 +67,19 @@ def _client(app: str) -> httpx.Client:
 
 
 def _items(body: Any, name: str) -> list[Any]:
-    if isinstance(body, list):
-        return body
-    if isinstance(body, dict):
-        for key in (name, "items"):
-            if isinstance(body.get(key), list):
-                return body[key]
-    raise AssertionError(f"response is neither a list nor holds {name!r}/'items': {body!r}")
+    """The list under `name` of an object holding only it (§6.6)."""
+    if not isinstance(body, dict) or set(body) != {name} or not isinstance(body[name], list):
+        raise AssertionError(f"response is not {{{name!r}: [...]}}: {body!r}")
+    return body[name]
 
 
 def values_of(entry: Any) -> dict[str, Any]:
-    """A vehicle's values, at the top level or under `values`."""
-    if not isinstance(entry, dict):
-        raise AssertionError(f"vehicle is not a JSON object: {entry!r}")
-    if isinstance(entry.get("values"), dict):
-        return dict(entry["values"])
-    return {k: v for k, v in entry.items() if k != "scid"}
+    """A vehicle's `values` from `{scid, values{}}` (§6.6)."""
+    if not isinstance(entry, dict) or set(entry) != {"scid", "values"}:
+        raise AssertionError(f"vehicle is not {{scid, values}}: {entry!r}")
+    if not isinstance(entry["values"], dict):
+        raise AssertionError(f"vehicle values is not an object: {entry!r}")
+    return dict(entry["values"])
 
 
 # ---- spacecraft ----

@@ -101,6 +101,8 @@ def _uplink_problems(rec: kafka.Record, exe: cc.Execution, command: str, params:
     problems: list[str] = []
     if rec.key != exe.scid:
         problems.append(f"uplink key {rec.key!r}, expected {exe.scid!r}")
+    if rec.type != names.UPLINK_SEND:
+        problems.append(f"uplink type {rec.type!r}, expected {names.UPLINK_SEND}")
     if (rec.value or {}).get("source") != names.COMMAND_CONTROL:
         problems.append(f"uplink source {(rec.value or {}).get('source')!r}")
     expected = {"scid": exe.scid, "command": command, "params": params}
@@ -174,6 +176,36 @@ def test_spec_uplink_without_a_link_is_not_verified_within_30_s(
         x.get("log.level") == "info" and x.get("labels.scid", scid) == scid for x in dropped
     ):
         problems.append("ground logged no info line with uplink-dropped for the spacecraft")
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.req("REQ-031")
+@pytest.mark.parametrize("command", ["noop", "ZZ-TEST", "9ZZ", "Z" * 33, ""])
+def test_spec_malformed_command_name_is_not_uplinked(
+    command: str, cc_procs: procs.Procedures, restore_clock: tuple[float, bool]
+) -> None:
+    """A command name that doesn't match `[A-Z][A-Z0-9_]{0,31}` fails the step with
+    `invalid command` (failed_step 1, step 0) and nothing is uplinked (§6.6)."""
+    simtime.set_speed(10)
+    exe = cc.Execution(rf.quiet_scid(120), cc_procs["send-one"], arguments={"command": command})
+    with cc.tap() as t:
+        cc.execute(exe)
+        assert cc.wait_finish(t, exe, simtime.real_s(40)), "no task.finish"
+        time.sleep(QUIET_REAL_S)
+        recs = cc.events(t, exe)
+        ups = cc.uplinks(t, exe)
+    problems = cc.lifecycle_problems(
+        recs,
+        exe,
+        result="fail",
+        message="invalid command",
+        step=0,
+        failed_step=1,
+        step_count=1,
+        advances=[],
+    )
+    if ups:
+        problems.append(f"uplinked: {[u.data.get('command') for u in ups]}")
     assert not problems, "\n".join(problems)
 
 

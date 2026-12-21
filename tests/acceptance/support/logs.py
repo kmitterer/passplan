@@ -172,14 +172,11 @@ def entries(service: str) -> list[dict[str, Any]]:
 
 
 def with_code(lines: list[dict[str, Any]], code: str, **labels: str) -> list[dict[str, Any]]:
-    """Lines that name `code` and carry the given labels (`labels.<name>`).
-
-    The spec says an event is "logged at info with `execution-duplicate`" without saying
-    in which field (design.md §6.3, §6.5), so the code is looked for in `event.action` and
-    in `event.reason` (logging.md §2)."""
+    """Lines with `event.action` = `code` (design.md §6.6) that carry the given labels
+    (`labels.<name>`)."""
     found = []
     for f in lines:
-        if code not in (f.get("event.action"), f.get("event.reason")):
+        if f.get("event.action") != code:
             continue
         if all(f.get(f"labels.{k}") == v for k, v in labels.items()):
             found.append(f)

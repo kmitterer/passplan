@@ -28,7 +28,6 @@ scenario spacecraft at any time. Unless a test says otherwise the clock runs at 
 from __future__ import annotations
 
 import json
-import re
 import time
 import uuid
 from typing import Any
@@ -44,7 +43,7 @@ QUIET_REAL_S = 2.0  # real: how long to watch for events that must not come
 FINISH_SIM_S = 60.0  # simulated: a bound on waiting for a short script to finish
 TOL = cc.TOL_SIM_S
 CANCEL_WITHIN_REAL_S = cc.UNWIND_REAL_S + cc.MESSAGE_ALLOWANCE_REAL_S
-CAUGHT = re.compile(r"^caught step 2: condition not met within 2(\.0+)? s$")  # `recover`
+CAUGHT = "caught step 2: condition not met within 2 s"  # `recover`, numbers as {:g} (§6.6)
 
 
 @pytest.fixture
@@ -153,6 +152,9 @@ ENDINGS: dict[str, dict[str, Any]] = {
     "no-steps": dict(
         result="fail", message="ended after step 0 of 1", step=0, step_count=1, advances=[]
     ),
+    "ends-after-caught": dict(
+        result="fail", message="ended after step 2 of 3", step=1, step_count=3, advances=[1]
+    ),
     "too-many": dict(
         result="fail", message="more steps than STEPS", step=1, step_count=1, advances=[1]
     ),
@@ -208,7 +210,7 @@ def test_spec_how_an_execution_ends(
     texts = cc.log_texts(body) if isinstance(body, dict) else []
     if case == "too-many" and any("step 2 was allowed to run" in x for x in texts):
         problems.append("the script carried on after a step past STEPS started")
-    if case == "recover" and not any(CAUGHT.match(x) for x in texts):
+    if case == "recover" and CAUGHT not in texts:
         problems.append(f"StepFailed.step/.message not as expected; log: {texts}")
     if case == "uncaught-fail" and len(recs) >= 2:
         adv1 = next((r for r in recs if r.type == names.TASK_ADVANCE), None)
@@ -319,17 +321,21 @@ def test_spec_prompt_then_cancel(
 def test_spec_prompt_text_is_at_most_500_characters(
     scid: str, cc_procs: procs.Procedures, speed10: None
 ) -> None:
-    """`task.prompt` text is at most 500 characters, also when the script asks for more."""
-    exe = cc.Execution(scid, cc_procs["prompt-plain"], arguments={"text": "zz" + "p" * 598})
+    """A prompt text over 500 characters is cut to 500 (§6.6), in `task.prompt` and in the
+    record."""
+    asked = "zz" + "".join(f"{i:04d}" for i in range(150))  # 602 characters
+    exe = cc.Execution(scid, cc_procs["prompt-plain"], arguments={"text": asked})
     with cc.tap() as t:
         cc.execute(exe)
         prompt = cc.wait_type(t, exe, names.TASK_PROMPT, simtime.real_s(30))
+        shown = (_record(exe).get("prompt") or {}).get("text") if prompt else None
         cc.cancel(exe)
         cc.wait_finish(t, exe, 10)
     assert prompt is not None, "no task.prompt"
+    want = asked[: cc.PROMPT_TEXT_MAX]
     text = prompt.data.get("text")
-    assert isinstance(text, str), f"prompt text {text!r}"
-    assert 0 < len(text) <= cc.PROMPT_TEXT_MAX, f"prompt text of {len(text)} characters"
+    assert text == want, f"task.prompt text of {len(str(text))} characters, not the first 500"
+    assert shown == want, f"record prompt.text of {len(str(shown))} characters, not the first 500"
 
 
 # ---- cancels ----
@@ -462,9 +468,9 @@ def test_spec_cancel_before_execute_then_late_execute(
 ) -> None:
     """A cancel for an unknown execution finishes it as cancelled, `cancelled before
     execute`, step 0, with no begin; the ID is recorded, so the `task.execute` that comes
-    later is ignored (logged at info with `execution-duplicate`) and nothing runs.
-    [assumption, reported: the recorded ID is "known", so its record is served as complete
-    and cancelled]"""
+    later is ignored (logged at info with `execution-duplicate`) and nothing runs. Its record
+    (§6.6): complete, cancelled, with the scid and task_id of the cancel and no procedure_id
+    or arguments."""
     exe = cc.Execution(scid, cc_procs["pass-ground"])
     with cc.tap() as t:
         exe.event = exe.execute_event()
@@ -487,8 +493,11 @@ def test_spec_cancel_before_execute_then_late_execute(
         problems.append(f"GET /v1/executions/{{id}}: HTTP {resp.status_code}, expected 200")
     else:
         body = resp.json()
-        if body.get("state") != "complete" or body.get("result") != "cancelled":
-            problems.append(f"record: state {body.get('state')!r}, result {body.get('result')!r}")
+        want = {"state": "complete", "result": "cancelled", "scid": scid, "task_id": exe.task_id}
+        for k, v in want.items():
+            if body.get(k) != v:
+                problems.append(f"record {k} {body.get(k)!r}, expected {v!r}")
+        problems += [f"record has {k}" for k in ("procedure_id", "arguments") if k in body]
     lines = logs.with_code(
         logs.entries(names.COMMAND_CONTROL), "execution-duplicate", execution_id=exe.execution_id
     )
@@ -611,15 +620,23 @@ def test_spec_ctx_ids_arguments_and_log(
 def test_spec_execution_log_is_bounded(
     scid: str, cc_procs: procs.Procedures, speed10: None
 ) -> None:
-    """The record keeps at most 50 log entries of at most 200 characters."""
+    """60 log texts of 309 characters: the record keeps the first 50 (§6.6), each cut to
+    200, as `{time, text}` entries."""
     exe = cc.Execution(scid, cc_procs["log-flood"])
     with cc.tap() as t:
         _run(t, exe)
-    texts = cc.log_texts(_record(exe))
-    assert texts, "the record has no log entries"
-    assert len(texts) <= cc.LOG_ENTRIES_MAX, f"{len(texts)} log entries"
-    long = [len(x) for x in texts if len(x) > cc.LOG_TEXT_MAX]
-    assert not long, f"log entries longer than {cc.LOG_TEXT_MAX}: {long[:5]}"
+    body = _record(exe)
+    problems = cc.log_entry_problems(body)
+    texts = cc.log_texts(body)
+    want = [(f"entry {i:02d} " + "x" * 300)[: cc.LOG_TEXT_MAX] for i in range(cc.LOG_ENTRIES_MAX)]
+    if texts != want:
+        problems.append(
+            f"{len(texts)} log entries of {sorted({len(x) for x in texts})} characters, "
+            f"first {texts[0][:12] if texts else None!r}, "
+            f"last {texts[-1][:12] if texts else None!r}"
+            f"; expected entries 00 to 49 of 200 characters"
+        )
+    assert not problems, "\n".join(problems)
 
 
 # ---- destructive: passplan-administrator down, command-control restarted ----
@@ -678,9 +695,7 @@ def test_spec_restart_interrupts_executions_and_continues_the_topic(
     """command-control restarts with one execution running and one prompting: both finish
     as fail, `interrupted by restart`, with no `failed_step`. One that finished before
     publishes nothing again. A `task.execute` published while command-control was down is
-    run once it is back (topics continue from the saved offsets, ADR 0008).
-    [spec question, reported: redis-keys.md §6 says the message is "command-control
-    restarted"; design.md §6.3, the increment's spec, is used]"""
+    run once it is back (topics continue from the saved offsets, ADR 0008)."""
     done = cc.Execution(scid, cc_procs["pass-ground"])
     running = cc.Execution(scid, cc_procs["sleeper"], arguments={"sleep_s": 3600})
     prompting = cc.Execution(scid, cc_procs["prompt-plain"])

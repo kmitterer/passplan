@@ -62,3 +62,8 @@ UPLINK_TOPIC = "command-control.uplink.v1"
 SPACE_UPLINK_TOPIC = "ground.space-uplink.v1"
 SPACE_DOWNLINK_TOPIC = "spacecraft.space-downlink.v1"
 DOWNLINK_TOPIC = "ground.downlink.v1"
+# design.md §6.6: one event type per RF topic.
+UPLINK_SEND = "command-control.uplink.send.v1"
+SPACE_UPLINK_SEND = "ground.space-uplink.send.v1"
+SPACE_DOWNLINK_SEND = "spacecraft.space-downlink.send.v1"
+DOWNLINK_SEND = "ground.downlink.send.v1"
