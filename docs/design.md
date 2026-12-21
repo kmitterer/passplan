@@ -3,7 +3,7 @@
 - Status: Draft for review
 - Date: 2026-12-13
 - Inputs: [CONOPS](conops.md) (rev. 5), SysML model in `model/` (use cases UC-01 to UC-14, requirements REQ-nnn, structure)
-- Decisions: ADRs 0001 to 0007 in [docs/adr/](adr/)
+- Decisions: ADRs 0001 to 0011 in [docs/adr/](adr/)
 
 > **Partly out of date (2026-12-19).** CONOPS rev. 7 and
 > [behavior-decisions.md](behavior-decisions.md) changed the execution behavior
@@ -277,7 +277,8 @@ record handled event IDs in `inbox`, so redelivery is harmless.
 
 On startup passplan-executive:
 1. loads its state from PostgreSQL;
-2. replays compacted topics (catalog, spacecraft state, clock) to refresh its caches;
+2. loads its caches from Redis and continues each topic from its saved position, without
+   replaying it ([ADR 0008](adr/0008-redis-for-restart-state.md), [redis-keys.md](redis-keys.md));
 3. reconciles `Running` activities with `GET /v1/procedure-runs?idempotency_key=` (REQ-062).
 
 ### 4.6 Scaling
@@ -366,8 +367,8 @@ exercise passplan-executive's behavior.
 
 ## 8. Observability
 
-- **Logs:** structured JSON on stdout, carrying `trace_id`, `scid`, `pass_id`
-  and `activity_id` where relevant.
+- **Logs:** ECS JSON on stdout ([logging.md](logging.md)), ready for Elasticsearch and
+  Kibana, which are deferred ([ADR 0009](adr/0009-elk-for-container-logs.md)).
 - **Metrics:** Prometheus at `/metrics`.
   - RED metrics for HTTP;
   - plus domain metrics: passes by state, activities by result, start lateness,
@@ -386,9 +387,16 @@ exercise passplan-executive's behavior.
 - containers:
   - the eight applications;
   - `kafka` (official `apache/kafka` image, single KRaft node);
-  - `postgres` (passplan-executive's database only);
+  - `postgres` (one database each for passplan-executive and passplan-administrator, with
+    separate users, ADR 0010);
+  - `redis` (state read back after a restart, ADR 0008);
   - a one-shot `kafka-init` that creates the topics;
 - every container has CPU and memory limits within the laptop budget (REQ-701);
+- **small images:** the Python applications share one slim base image, so its layers are
+  stored once. Build tools stay out of the final image. The emulators use only the packages
+  they need;
+- **memory targets**, to be measured (TC-49): at most 128 MB for each emulator and 3 GB for
+  the whole demo;
 - `depends_on` with health conditions sets the start order;
 - one command brings everything up:
   ```
@@ -444,6 +452,9 @@ The Makefile and `scripts/dev.ps1` gain `build`, `test`, `lint`, `run`,
 ---
 
 ## 11. Testing and traceability
+
+The acceptance test cases are in [test-cases.md](test-cases.md); who writes and runs them is
+in [ways-of-working.md](ways-of-working.md).
 
 | Level | What | Where |
 |---|---|---|

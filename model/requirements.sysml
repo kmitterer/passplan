@@ -96,7 +96,8 @@ package PassPlanRequirements {
     requirement <'REQ-009'> rejectOverlap : ServiceRequirement {
         doc /* passplan-executive shall reject the second contact of any pair of contacts of the
              * same spacecraft where AOS of the second minus LOS of the first is less
-             * than the minimum gap (default 0 s), moving its contact execution to
+             * than the minimum gap (default 0 s; a gap equal to the minimum is accepted,
+             * so one contact can start at the exact moment the previous one ends), moving its contact execution to
              * rejected and publishing an event with both contact IDs. */
         @ConopsTrace { refs = "CAP-01"; }
     }
@@ -447,7 +448,9 @@ package PassPlanRequirements {
         doc /* After a restart passplan-executive shall keep the passplan (scheduled, active and
              * complete contact executions), holds, open prompts, and each
              * spacecraft's DynamicListMode and PassplanMode, and shall reconcile task executions that were in progress
-             * with command-control by execution ID. */
+             * with command-control by execution ID. It
+             * shall restore them from its database, without reading again events it has
+             * already handled (ADR 0008). */
         @ConopsTrace { refs = "CAP-11"; }
     }
 
@@ -511,7 +514,7 @@ package PassPlanRequirements {
 
     requirement <'REQ-702'> simulatedTime : DemoRequirement {
         doc /* Every component shall take time from the shared simulated clock, which
-             * supports speeds from 1x to 600x and pause. */
+             * supports speeds from 1x to 60x and pause (BD-94). */
         @ConopsTrace { refs = "CAP-13"; }
     }
 
@@ -526,6 +529,24 @@ package PassPlanRequirements {
         doc /* The emulators shall support injecting procedure failures, procedure
              * prompts, stalled procedures, command rejections, missed
              * contacts and early LOS, both scripted and on demand. */
+        @ConopsTrace { refs = "CAP-13"; }
+    }
+
+    requirement <'REQ-705'> resumeWithoutReplay : DemoRequirement {
+        doc /* After a restart, every application shall restore its state from its own
+             * store (a database or Redis) and continue each topic after the last event it
+             * applied, without reading earlier events again. If its Redis data is lost,
+             * it shall rebuild it from the source named in docs/redis-keys.md. No
+             * application shall read or write another's Redis keys (ADR 0008). */
+        @ConopsTrace { refs = ("CAP-11", "CAP-13"); }
+    }
+
+    requirement <'REQ-706'> centralLogs : DemoRequirement {
+        doc /* Deferred: not part of the initial development (BD-93).
+             * The logs of every application shall be collected from stdout into one local
+             * Elasticsearch, searchable in Kibana by application, trace ID, SCID, contact
+             * ID and task ID, in the one format of docs/logging.md. An outage of the
+             * logging stack shall not affect any application (ADR 0009). */
         @ConopsTrace { refs = "CAP-13"; }
     }
 
@@ -554,6 +575,8 @@ package PassPlanRequirements {
 
     requirement <'REQ-905'> structuredLogs : ServiceRequirement {
         doc /* The service shall write structured JSON logs to stdout, each line
-             * carrying the request's trace ID when one exists. */
+             * in the format of docs/logging.md (Elastic Common Schema field names),
+             * carrying the trace ID when one exists, and never a secret, a
+             * procedure argument's value or an event body (ADR 0009). */
     }
 }

@@ -4,7 +4,7 @@ A drop-in pass orchestrator for an event-driven satellite operations center that
 in `model/` is the source of truth. Code, API contracts and tests are derived
 from it. Status: CONOPS, model (use cases, requirements, structure, behavior), architecture (`docs/design.md`) and toolchain; no service code yet.
 
-Stack (ADRs 0002 to 0007): every app is Python 3.13 + FastAPI, containerized, in one uv workspace; events use a CloudEvents envelope on Apache Kafka (single KRaft node in the demo); passplan-executive stores state in PostgreSQL with a transactional outbox; all components use the shared simulated clock (never `datetime.now()` for sim time); contracts are Pydantic models in `libs/contracts`.
+Stack (ADRs 0002 to 0011): every app is Python 3.13 + FastAPI, containerized, in one uv workspace; events use a CloudEvents envelope on Apache Kafka (single KRaft node in the demo); passplan-executive stores state in PostgreSQL with a transactional outbox; all components use the shared simulated clock (never `datetime.now()` for sim time); contracts are Pydantic models in `libs/contracts`; Redis holds restart state; the UI is server-rendered HTML with HTMX; content files are mounted from the repository. Elasticsearch and Kibana are deferred, but logs already use their format.
 
 ## Commands
 
@@ -29,6 +29,9 @@ Docker must be running. No local Java or Jupyter is needed.
 - `docs/conops.md`: Concept of Operations. Scenarios `OS-nn` and capabilities `CAP-nn` are the root of traceability: use cases trace to OS IDs, requirements to CAP IDs.
 - `docs/sequences.md`: the fifteen key sequences of `behavior.sysml` drawn in Mermaid; NominalContact has three views (automation, operator, combined). Update it when a sequence in the model changes.
 - `docs/design.md`: architecture and design (topics, APIs, simulated time, passplan-executive internals, emulators, failure modes, build order).
+- `docs/test-cases.md`: acceptance test cases `TC-nn`, each traced to requirements. Changing one needs the owner's approval.
+- `docs/ways-of-working.md`: builder and verifier roles, the loop, branches and issues. Increments merge into `development`; `main` needs the owner's explicit approval.
+- `docs/redis-keys.md`: Redis key catalog. `docs/logging.md`: log fields and the logging stack.
 - `docs/adr/`: architecture decision records (`NNNN-title.md`).
 
 ## Conventions
