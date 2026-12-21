@@ -147,6 +147,7 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD_MISSION_PLANNING:?set in deploy/compose/.env}
       CONTENT_DIR: /content
       SCENARIO: default
+      LOADS_DIR: /data/loads
     volumes:
       - ../../content:/content:ro
       - ../../data/loads:/data/loads:rw
@@ -168,6 +169,7 @@ services:
     environment:
       <<: *app-env
       REDIS_PASSWORD: ${REDIS_PASSWORD_COMMAND_CONTROL:?set in deploy/compose/.env}
+      LOADS_DIR: /data/loads
     volumes:
       - ../../data/loads:/data/loads:ro
     depends_on:

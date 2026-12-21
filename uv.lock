@@ -384,6 +384,7 @@ version = "0.1.0"
 source = { editable = "apps/mission-planning" }
 dependencies = [
     { name = "contracts" },
+    { name = "pyyaml" },
     { name = "service-kit" },
     { name = "simclock" },
 ]
@@ -391,6 +392,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "contracts", editable = "libs/contracts" },
+    { name = "pyyaml", specifier = ">=6.0" },
     { name = "service-kit", editable = "libs/service-kit" },
     { name = "simclock", editable = "libs/simclock" },
 ]
@@ -480,6 +482,7 @@ version = "0.1.0"
 source = { editable = "apps/passplan-administrator" }
 dependencies = [
     { name = "contracts" },
+    { name = "pyyaml" },
     { name = "service-kit", extra = ["postgres"] },
     { name = "simclock" },
 ]
@@ -487,6 +490,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "contracts", editable = "libs/contracts" },
+    { name = "pyyaml", specifier = ">=6.0" },
     { name = "service-kit", extras = ["postgres"], editable = "libs/service-kit" },
     { name = "simclock", editable = "libs/simclock" },
 ]

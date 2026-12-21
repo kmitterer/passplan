@@ -5,10 +5,7 @@ The scenario runner comes in a later increment.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
-from collections import OrderedDict
 from pathlib import Path
 from typing import Annotated
 
@@ -19,15 +16,15 @@ from pydantic import Field, model_validator
 from service_kit import ServiceRuntime, Settings, build_app, component, serve
 from service_kit.bodies import RequestBody
 from service_kit.clock import ClockView, clock_view
+from service_kit.idempotency import KEY_MAX_LENGTH, IdempotencyCache, fingerprint
 from service_kit.kafka import EventProducer, KafkaProbe
-from service_kit.problem import Problem, ProblemError
+from service_kit.problem import Problem
 from service_kit.redis_store import RedisStore
 
 from sim_clock.scenario import ScenarioClock, load_scenario
 from sim_clock.service import AnchorStore, ClockService, EventPublisher, RedisAnchorStore
 
 SERVICE = "sim-clock"
-IDEMPOTENCY_CACHE_SIZE = 1024
 
 
 class ClockChange(RequestBody):
@@ -41,30 +38,6 @@ class ClockChange(RequestBody):
         if self.speed is None and self.paused is None:
             raise ValueError("give speed, paused or both")
         return self
-
-
-class IdempotencyCache:
-    """Replays the response to a repeated ``Idempotency-Key`` (in memory, bounded)."""
-
-    def __init__(self, size: int = IDEMPOTENCY_CACHE_SIZE) -> None:
-        self._size = size
-        self._entries: OrderedDict[str, tuple[str, dict[str, object]]] = OrderedDict()
-
-    def get(self, key: str, fingerprint: str) -> dict[str, object] | None:
-        entry = self._entries.get(key)
-        if entry is None:
-            return None
-        if entry[0] != fingerprint:
-            raise ProblemError(
-                422, "idempotency-key-reused", "This Idempotency-Key was used with another body"
-            )
-        return entry[1]
-
-    def put(self, key: str, fingerprint: str, body: dict[str, object]) -> None:
-        self._entries[key] = (fingerprint, body)
-        self._entries.move_to_end(key)
-        while len(self._entries) > self._size:
-            self._entries.popitem(last=False)
 
 
 router = APIRouter(tags=["clock"])
@@ -82,21 +55,19 @@ router = APIRouter(tags=["clock"])
 async def put_clock(
     change: ClockChange,
     request: Request,
-    idempotency_key: Annotated[str | None, Header(max_length=128)] = None,
+    idempotency_key: Annotated[str | None, Header(max_length=KEY_MAX_LENGTH)] = None,
 ) -> JSONResponse:
     service: ClockService = request.app.state.clock_service
     cache: IdempotencyCache = request.app.state.idempotency
-    fingerprint = hashlib.sha256(
-        json.dumps(change.model_dump(exclude_none=True), sort_keys=True).encode()
-    ).hexdigest()
+    request_fingerprint = fingerprint(change.model_dump(exclude_none=True))
     if idempotency_key is not None:
-        replay = cache.get(idempotency_key, fingerprint)
+        replay = cache.get(idempotency_key, request_fingerprint)
         if replay is not None:
-            return JSONResponse(replay)
+            return JSONResponse(replay[1], status_code=replay[0])
     await service.change(speed=change.speed, paused=change.paused)
     body = clock_view(service.clock).model_dump(mode="json")
     if idempotency_key is not None:
-        cache.put(idempotency_key, fingerprint, body)
+        cache.put(idempotency_key, request_fingerprint, 200, body)
     return JSONResponse(body)
 
 
