@@ -1,0 +1,8 @@
+procedure_id: gep-check
+version: 1
+description: Check the ground equipment before AOS
+scope: ground
+arguments: []
+constraints: []
+expected_duration_s: 10
+hazardous: false

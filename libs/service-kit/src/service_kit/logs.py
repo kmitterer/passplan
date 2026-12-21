@@ -104,7 +104,7 @@ class EcsFormatter(ecs_logging.StdlibFormatter):
             "ecs.version": ECS_VERSION,
             "log.level": LEVELS.get(record.levelno, "info"),
             "log.logger": record.name,
-            "message": record.getMessage(),
+            "message": _safe_message(record),
             **self._service,
         }
         constant = _constant_message(record)
@@ -149,9 +149,31 @@ class EcsFormatter(ecs_logging.StdlibFormatter):
             return None
 
 
-# uvicorn formats variables into its messages; logging.md §2 wants constant text. Its
-# lifecycle templates map to fixed messages, with the useful variables in ``details``.
-_UVICORN_MESSAGES: dict[str, tuple[str, tuple[str | None, ...]]] = {
+# Libraries format variables into their messages; logging.md §2 wants constant text. Records
+# from loggers that aren't ours get a constant message: known templates map to fixed
+# messages with their variables in ``details``; for other templates the placeholders are
+# removed and the formatted text goes to ``details.text``. Messages formatted before they
+# were logged (no arguments) are cut at a known constant prefix. Our own loggers already log
+# constant text (issue #7).
+OWN_PACKAGES = frozenset(
+    {
+        "service_kit",
+        "contracts",
+        "simclock",
+        "passplan_executive",
+        "passplan_administrator",
+        "passplan_ui",
+        "sim_clock",
+        "mission_planning",
+        "command_control",
+        "ground",
+        "spacecraft",
+    }
+)
+"""Top-level packages whose loggers write constant messages themselves."""
+
+_KNOWN_TEMPLATES: dict[str, tuple[str, tuple[str | None, ...]]] = {
+    # uvicorn
     "Started server process [%d]": ("Server process started", (None,)),
     "Finished server process [%d]": ("Server process finished", (None,)),
     "Uvicorn running on %s://%s:%d (Press CTRL+C to quit)": (
@@ -167,25 +189,57 @@ _UVICORN_MESSAGES: dict[str, tuple[str, tuple[str | None, ...]]] = {
         "Cancelling running tasks: graceful shutdown timed out",
         ("tasks",),
     ),
+    "Error loading ASGI app factory: %s": ("Error loading ASGI app factory", ("error",)),
+    # alembic (alembic/runtime/migration.py)
+    "Context impl %s.": ("Migration context ready", ("impl",)),
+    "Will assume %s DDL.": ("Migration DDL mode chosen", ("ddl",)),
+    "Running %s": ("Migration step running", ("step",)),
 }
+_KNOWN_PREFIXES: tuple[tuple[str, str], ...] = (
+    # uvicorn/config.py logs these already formatted: "Error loading ASGI app. %s" % exc
+    ("Error loading ASGI app.", "Error loading ASGI app"),
+    ("Error loading custom loop setup function.", "Error loading custom loop setup function"),
+)
 _PLACEHOLDER = re.compile(r"\s*\[?%[-#0 +]*\d*(?:\.\d+)?[sdrifxa]\]?")
 
 
+def _is_own(logger_name: str) -> bool:
+    return logger_name.split(".", 1)[0] in OWN_PACKAGES
+
+
 def _constant_message(record: logging.LogRecord) -> tuple[str, dict[str, Any]] | None:
-    """For uvicorn's records with arguments: a constant message and its details."""
-    if not record.name.startswith("uvicorn") or not record.args:
+    """For a library's record: a constant message and its details; None to keep it."""
+    if _is_own(record.name):
         return None
-    template = str(record.msg)
-    args = record.args if isinstance(record.args, tuple) else (record.args,)
-    known = _UVICORN_MESSAGES.get(template)
-    if known is None:
-        # An unknown template: keep its constant text, drop the variables.
-        return _PLACEHOLDER.sub("", template).strip(), {}
-    message, names = known
-    details = {
-        name: _plain(value) for name, value in zip(names, args, strict=False) if name is not None
-    }
-    return message, details
+    if not isinstance(record.msg, str):
+        # e.g. logger.error(exc): the text is all variable.
+        return "Library error" if record.levelno >= logging.ERROR else "Library message", {
+            "text": _safe_message(record)
+        }
+    template = record.msg
+    if record.args:
+        known = _KNOWN_TEMPLATES.get(template)
+        if known is None:
+            return _PLACEHOLDER.sub("", template).strip(), {"text": _safe_message(record)}
+        message, names = known
+        args = record.args if isinstance(record.args, tuple) else (record.args,)
+        details = {
+            name: _plain(value)
+            for name, value in zip(names, args, strict=False)
+            if name is not None
+        }
+        return message, details
+    for prefix, message in _KNOWN_PREFIXES:
+        if template.startswith(prefix) and template != prefix:
+            return message, {"text": template}
+    return None
+
+
+def _safe_message(record: logging.LogRecord) -> str:
+    try:
+        return record.getMessage()
+    except Exception:
+        return str(record.msg)
 
 
 def _field_value(field: str, value: Any) -> Any:

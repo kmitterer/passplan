@@ -11,9 +11,11 @@ Compose.
 The system is developed model-first: the SysML v2 model in `model/` is the source of truth,
 `docs/design.md` is the architecture, and `docs/test-cases.md` lists the acceptance tests.
 
-**Status:** increment 1, the walking skeleton. All eight applications run with health,
-readiness, metrics, JSON logs, graceful shutdown and the shared simulated clock; no domain
-behaviour yet.
+**Status:** increment 2, reference data and planning input. All eight applications run with
+health, readiness, metrics, JSON logs, graceful shutdown and the shared simulated clock.
+passplan-administrator publishes the procedure and template catalog from `content/` and
+keeps the dynamic lists; mission-planning schedules the scenario's contacts and runs the
+daily planning cycle. passplan-executive does not run contacts yet.
 
 ## Prerequisites
 
@@ -45,6 +47,7 @@ On Windows: `./scripts/dev.ps1 setup`, `./scripts/dev.ps1 up`, and so on.
 | `format` | Format and auto-fix with ruff |
 | `typecheck` | `mypy` (strict) over the libraries and applications |
 | `test` | Unit tests and a smoke test per application (`pytest`) |
+| `openapi` | Write `api/<app>.openapi.json` from the code; a test fails when they are stale |
 | `coverage-check` | Every `REQ-nnn` in the model has a test case; lists test cases without a test |
 | `acceptance` | Acceptance tests in `tests/acceptance` against the running demo |
 | `build` | Build the eight application images (`passplan/<app>:dev`) |
@@ -82,6 +85,21 @@ listens on 8080.
 | `GET /v1/clock` | The shared simulated time: `sim_time`, `speed`, `paused`, `clock_version` |
 | `PUT /v1/clock` | sim-clock only: change `speed` (0 < speed ≤ 60) and/or `paused`. Accepts an `Idempotency-Key` header |
 
+Each application's full HTTP contract is in `api/<app>.openapi.json`. passplan-administrator
+adds (design.md §2.3):
+
+| Endpoint | Meaning |
+|---|---|
+| `GET /v1/procedures`, `GET /v1/procedures/{id}`, `GET /v1/procedures/{id}/script` | The published procedures, one, and its script (`X-Procedure-Revision` header) |
+| `GET /v1/templates`, `GET /v1/templates/{contact_type}` | The published templates |
+| `GET /v1/spacecraft/{scid}/dynamic-list` | A spacecraft's dynamic list (empty, version 0, before its first change) |
+| `POST /v1/spacecraft/{scid}/dynamic-list/activities` | Add `{procedure_id, arguments, position, reason}`; 201 with the new `activity_id`. Accepts an `Idempotency-Key` header |
+| `POST .../activities/{activity_id}/move` | Move to `{position, reason}` |
+| `DELETE .../activities/{activity_id}` | Remove (publishes `activity.remove`) |
+
+Edits need the headers `X-Demo-User` (any non-empty name) and `X-Demo-Role` (`operator` or
+`ops-lead`), else 403. Unknown or retired names give 404.
+
 Errors are RFC 9457 `application/problem+json`. Logs are one ECS JSON object per line on
 stdout (`docs/logging.md`).
 
@@ -106,12 +124,34 @@ the host against the Compose stack's host ports.
 | `READINESS_INTERVAL_S` | `2` | all | How often dependencies are checked |
 | `SHUTDOWN_DRAIN_S` | `3` | all | After SIGTERM, keep serving this long with `/readyz` 503 |
 | `SHUTDOWN_TIMEOUT_S` | `12` | all | Then wait this long for requests in flight |
-| `CONTENT_DIR` | `content` | sim-clock | Content directory (mounted read-only at `/content`) |
-| `SCENARIO` | `default` | sim-clock | Scenario file `content/scenarios/<name>.yaml` |
+| `CONTENT_DIR` | `content` | sim-clock, administrator, mission-planning | Content directory (mounted read-only at `/content`) |
+| `SCENARIO` | `default` | sim-clock, mission-planning | Scenario file `content/scenarios/<name>.yaml` |
+| `LOADS_DIR` | `data/loads` | mission-planning (writes), command-control (reads) | Load files `<scid>/<date>.json`; `/data/loads` in Compose |
 
 Compose reads its secrets from `deploy/compose/.env`, which git ignores. `make up` creates
 it from `deploy/compose/.env.example` (placeholders only) when it is missing; change the
 values there. Never commit real credentials.
+
+## Content and the scenario
+
+Content files are mounted from the repository and read while the demo runs:
+
+- `content/procedures/<procedure_id>/procedure.yaml` and `<procedure_id>.py`, and
+  `content/templates/<contact_type>.yaml`. passplan-administrator scans them every 2 s and
+  publishes a new version when a file changes, and a retire when it is removed. A file that
+  is not valid is logged once (`content-rejected`) and treated as absent. Names are
+  lowercase letters, digits and `-`, starting with a letter.
+- `content/scenarios/default.yaml`: the clock start, 12 spacecraft (`101` to `112`), two
+  ground sites with three antennas each, the planning settings (schedule at `daily_at`,
+  antenna turnaround) and the visibilities file. mission-planning publishes every
+  spacecraft's schedule at the start, and every day at `daily_at` the schedule to the end of
+  the next day, that day's load file in `data/loads/` and its `spc-load` activity.
+- `content/scenarios/default/visibilities.csv` is generated:
+  `python tools/scenario/make_visibilities.py > content/scenarios/default/visibilities.csv`
+  (fixed seed, so the same file every time; a test checks it).
+
+To reach the daily cycle quickly, speed the clock up:
+`curl -X PUT -H "Content-Type: application/json" -d '{"speed":60}' http://127.0.0.1:8103/v1/clock`.
 
 ## Layout
 
@@ -120,11 +160,13 @@ apps/<application>/   src/<package>/, tests/unit/, pyproject.toml
 libs/contracts/       CloudEvents envelope, topics, event types, payloads
 libs/simclock/        simulated time and timers
 libs/service-kit/     settings, logging, metrics, tracing, probes, shutdown, clients
-content/              scenarios (mounted read-only)
+content/              procedures, templates, scenarios (mounted read-only)
+api/                  OpenAPI document of every application (generated: `openapi` target)
+tools/                visibility generator, OpenAPI export, SysML validator image
 deploy/compose/       docker-compose.yml, init scripts, .env.example
 model/                SysML v2 model (source of truth)
 docs/                 CONOPS, design, ADRs, test cases, logging, Redis keys
-tests/tools/          coverage check
+tests/tools/          coverage check, generator and OpenAPI staleness tests
 tests/acceptance/     acceptance tests (verifier)
 Dockerfile            one image recipe for every application (--build-arg APP=<name>)
 ```

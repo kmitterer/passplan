@@ -85,8 +85,9 @@ restarted, except where stated.
 | `command-control:execution:{execution_id}` | hash: task, SCID, step k of N, state | 1 h once finished | procedure runner | Execution can't be reported; the watchdog flags it |
 | `command-control:executions:active` | set: execution IDs | None | procedure runner | As above |
 | `command-control:spacecraft:{scid}:state` | hash: decoded telemetry | None | telemetry decoder | Rebuilt from the next telemetry |
-| `mission-planning:spacecraft:{scid}:schedule` | string (JSON): latest schedule and version | None | scheduler | Rebuilt from the visibility files |
+| `mission-planning:spacecraft:{scid}:schedule` | string (JSON): latest schedule, its version and the daily-cycle step that published it | None | scheduler | Rebuilt from the visibility files; the cycle starts again |
 | `mission-planning:spacecraft:{scid}:activities` | set: activity IDs it issued (BD-83) | None | scheduler | Restart the scenario |
+| `mission-planning:spacecraft:{scid}:outcomes` | hash: activity ID → what became of it (`completed` or `removed`, JSON with time and IDs) | None | activity consumer | Lost; later outcomes are still recorded |
 | `spacecraft:vehicle:{scid}` | hash: transmitter, battery, storage, on-board load | None | vehicle model | Restart the scenario |
 | `ground:contact:{contact_id}` | hash: link state | 1 h once over | link model | Rebuilt from the schedule |
 | `sim-clock:clock:anchor` | hash: epoch, wall-clock anchor, speed, paused | None | clock | Restart the scenario |

@@ -1,12 +1,14 @@
 """Event type names and the topic each one goes on (event-catalog.md §2).
 
 Types are ``producer.item.verb.version``; every event on a topic shares its version.
-Payload models are added with the increment that first needs them.
+Payload models are added with the increment that first needs them (:data:`PAYLOAD_MODELS`).
 """
 
 from __future__ import annotations
 
-from contracts import topics
+from contracts import catalog, lists, schedule, topics
+from contracts.clock import ClockSet
+from contracts.payload import Payload
 
 # 2.1 Planning and reference data
 CONTACT_SCHEDULE_UPDATE = "mission-planning.contact-schedule.update.v1"
@@ -89,3 +91,18 @@ EVENT_TOPICS: dict[str, str] = {
 def topic_for(event_type: str) -> str:
     """The topic an event type is published on. Raises ``KeyError`` for an unknown type."""
     return EVENT_TOPICS[event_type]
+
+
+PAYLOAD_MODELS: dict[str, type[Payload]] = {
+    CONTACT_SCHEDULE_UPDATE: schedule.ContactScheduleUpdate,
+    ACTIVITY_ADD: lists.ActivityAdd,
+    ACTIVITY_COMPLETE: lists.ActivityComplete,
+    ACTIVITY_REMOVE: lists.ActivityRemove,
+    DYNAMIC_LIST_UPDATE: lists.DynamicListUpdate,
+    PROCEDURE_UPDATE: catalog.ProcedureUpdate,
+    PROCEDURE_RETIRE: catalog.ProcedureRetire,
+    TEMPLATE_UPDATE: catalog.TemplateUpdate,
+    TEMPLATE_RETIRE: catalog.TemplateRetire,
+    CLOCK_SET: ClockSet,
+}
+"""The payload model of each event type that has one so far."""
