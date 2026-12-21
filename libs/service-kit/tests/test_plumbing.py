@@ -1,0 +1,136 @@
+"""Settings, backoff, Redis keys, the clock follower and the Kafka consumer handler."""
+
+from __future__ import annotations
+
+import random
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+from contracts import ClockSet, CloudEvent, events
+from service_kit import redis_keys
+from service_kit.backoff import backoff_delays, retry_with_backoff
+from service_kit.clock import clock_follower
+from service_kit.settings import Settings
+from simclock import ManualWallClock, SimClock
+
+
+class TestSettings:
+    def test_defaults_and_env(self) -> None:
+        settings = Settings.from_env(
+            "passplan-executive",
+            use_postgres=True,
+            environ={
+                "KAFKA_BOOTSTRAP_SERVERS": "kafka:9092",
+                "REDIS_HOST": "redis",
+                "REDIS_PASSWORD": "s3cret",
+                "POSTGRES_PASSWORD": "pg-s3cret",
+                "SHUTDOWN_DRAIN_S": "3",
+                "LOG_LEVEL": "debug",
+            },
+        )
+        assert settings.kafka_bootstrap_servers == "kafka:9092"
+        assert settings.http_port == 8080
+        assert settings.shutdown_drain_s == 3
+        assert settings.redis is not None
+        assert settings.redis.username == "passplan-executive"
+        assert settings.postgres is not None
+        assert settings.postgres.database == "passplan_executive"
+        assert settings.postgres.user == "passplan_executive"
+        assert "s3cret" not in repr(settings)
+
+    def test_no_redis_or_postgres_unless_asked(self) -> None:
+        settings = Settings.from_env("ground", use_redis=False, environ={})
+        assert settings.redis is None
+        assert settings.postgres is None
+
+
+def test_backoff_has_full_jitter_and_a_ceiling() -> None:
+    delays = backoff_delays(initial_s=0.5, maximum_s=4, rng=random.Random(1))
+    values = [next(delays) for _ in range(20)]
+    ceilings = [0.5, 1, 2, 4] + [4] * 16
+    assert all(0 <= d <= c for d, c in zip(values, ceilings, strict=True))
+    assert len(set(values)) == len(values)
+
+
+async def test_retry_with_backoff_retries_until_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def no_sleep(_: float) -> None:
+        return None
+
+    monkeypatch.setattr("service_kit.backoff.asyncio.sleep", no_sleep)
+    attempts: list[int] = []
+
+    async def flaky() -> str:
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise ConnectionError
+        return "ok"
+
+    assert await retry_with_backoff("x", flaky) == "ok"
+    assert len(attempts) == 3
+
+
+class TestRedisKeys:
+    def test_patterns(self) -> None:
+        assert redis_keys.SimClock.CLOCK_ANCHOR == "sim-clock:clock:anchor"
+        assert redis_keys.Executive.contact("C-101-0003") == "passplan-executive:contact:C-101-0003"
+        assert redis_keys.Executive.contact_tasks("C-1") == "passplan-executive:contact:C-1:tasks"
+        assert redis_keys.Executive.CONTACTS_ACTIVE == "passplan-executive:contacts:active"
+        assert (
+            redis_keys.Executive.forecast_cache("101") == "passplan-executive:cache:v1:forecast:101"
+        )
+        assert redis_keys.Ui.spacecraft_status("101") == "passplan-ui:spacecraft:101:status"
+        assert redis_keys.Ui.ALERTS_RECENT == "passplan-ui:alerts:recent"
+        assert redis_keys.CommandControl.EXECUTIONS_ACTIVE == "command-control:executions:active"
+        assert redis_keys.MissionPlanning.spacecraft_activities("7") == (
+            "mission-planning:spacecraft:7:activities"
+        )
+        assert redis_keys.Spacecraft.vehicle("7") == "spacecraft:vehicle:7"
+        assert redis_keys.Ground.contact("C-1") == "ground:contact:C-1"
+        assert (
+            redis_keys.offset("ground", "sim-clock.clock.v1", 2)
+            == "ground:offset:sim-clock.clock.v1:2"
+        )
+
+    @pytest.mark.parametrize("bad", ["", "a:b", "a*", "a b", "x" * 65, "a\nb", "{1}"])
+    def test_ids_are_checked(self, bad: str) -> None:
+        with pytest.raises(redis_keys.InvalidKeyPartError):
+            redis_keys.Executive.contact(bad)
+
+    def test_unknown_service_and_bad_partition(self) -> None:
+        with pytest.raises(redis_keys.InvalidKeyPartError):
+            redis_keys.offset("someone-else", "t", 0)
+        with pytest.raises(redis_keys.InvalidKeyPartError):
+            redis_keys.offset("ground", "t", -1)
+
+
+@pytest.mark.req("REQ-702")
+async def test_clock_follower_applies_anchors_in_order() -> None:
+    clock = SimClock(ManualWallClock(datetime(2026, 12, 21, tzinfo=UTC)))
+    follower = clock_follower(clock, "127.0.0.1:1", "ground")
+    for version, speed in ((1, 10.0), (2, 60.0)):
+        payload = ClockSet(
+            sim_epoch=datetime(2027, 1, 4, tzinfo=UTC),
+            wall_anchor=datetime(2026, 12, 21, tzinfo=UTC),
+            speed=speed,
+            paused=False,
+            clock_version=version,
+        )
+        event = CloudEvent.build(
+            type=events.CLOCK_SET, source="sim-clock", time=payload.sim_epoch, data=payload
+        )
+        record = SimpleNamespace(
+            topic="sim-clock.clock.v1", partition=0, offset=version, value=event.to_bytes()
+        )
+        await follower._handle(record)
+    assert clock.anchor is not None
+    assert (clock.anchor.speed, clock.anchor.clock_version) == (60.0, 2)
+
+
+async def test_consumer_ignores_bad_messages() -> None:
+    clock = SimClock(ManualWallClock(datetime(2026, 12, 21, tzinfo=UTC)))
+    follower = clock_follower(clock, "127.0.0.1:1", "ground")
+    for value in (None, b"not json", b'{"specversion": "1.0"}'):
+        record = SimpleNamespace(topic="sim-clock.clock.v1", partition=0, offset=1, value=value)
+        await follower._handle(record)
+    assert clock.anchor is None

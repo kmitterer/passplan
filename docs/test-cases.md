@@ -115,7 +115,7 @@ The **Nominal contact** has the template in CONOPS §4.3: `gep-check` at AOS −
 
 | ID | Given and when | Then | Requirements |
 |---|---|---|---|
-| TC-49 | One `docker compose up` on a clean laptop | All containers healthy, contacts running. Total use stays within 4 cores and 8 GB. Memory and image size of each container are reported against the targets in `design.md` §9 | REQ-701 |
+| TC-49 | One `docker compose up` on a clean laptop | All containers healthy, contacts running. Total use stays within 4 cores and 8 GB. Memory and image size of each container are reported against the targets in `design.md` §10.1 | REQ-701 |
 | TC-50 | The clock is set to 1x, 10x and 60x, then paused | Every application agrees on the simulated time to within 50 ms (real). Nothing starts while the clock is paused | REQ-702 |
 | TC-51 | The same scenario is run twice | Same contacts, tasks, results and grades | REQ-703 |
 | TC-52 | Each fault is injected from a scenario and on demand | Each has the effect described in TC-22 to TC-32 | REQ-704 |

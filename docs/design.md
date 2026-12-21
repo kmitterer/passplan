@@ -139,12 +139,18 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
 - The `simclock` library gives `now()` and **timers in simulated time**. A timer becomes a
   wall-clock delay, and every timer is re-armed when a new anchor arrives. Nothing in the
   applications calls `datetime.now()` for simulated time; a lint rule enforces it.
-- **Speed** is between 1x and 60x in tests (BD-94); `PUT /v1/clock` refuses more than 60.
+- **Speed:** `PUT /v1/clock` accepts 0 < s ≤ 60 and refuses anything else with 422. Tests
+  use 1x to 60x (BD-94).
+- **Pause:** the pause anchor carries the frozen time as `sim_epoch` and the moment of
+  pausing as `wall_anchor`, so while paused every application shows exactly `sim_epoch`.
 - sim-clock keeps the anchor in Redis and publishes it again when it restarts, so time
   continues rather than jumping.
 - `GET /v1/clock` on every application returns its own view: `sim_time`, `speed`,
   `paused`, `clock_version`. TC-50 compares them.
 - **Until an application has an anchor it isn't ready** (`/readyz` 503).
+- **Agreement** (TC-50) means between applications: any two agree within 50 ms (real) once
+  request latency is allowed for. Comparing with the anchor itself also involves the host
+  and Docker VM clocks, so a skew common to all applications is reported, not failed.
 - **Timeouts that protect the software are real time;** timeouts that are part of the
   operations concept (the 30 s watchdog, the 10 s telemetry staleness limit, the 2 min
   contact offsets) are simulated, as the CONOPS defines them.
@@ -388,6 +394,13 @@ spacecraft's dynamic list** (edit, modes), and **history**.
   the build stage. So the base layers are stored once, and the emulators carry only the
   packages they import.
 - One command brings everything up: `make up` (or `./scripts/dev.ps1 up`).
+- Sizes are binary: 128 MB means 128 MiB, 3 GB means 3 GiB. sim-clock counts as an
+  emulator. TC-49 checks the measured use; the sum of the limits is reported. Image sizes
+  are reported; there is no target for them.
+- **Shutdown** (REQ-903): on SIGTERM an application turns `/readyz` to 503 at once, keeps
+  serving for a drain period (`SHUTDOWN_DRAIN_S`, default 3 s real) so that callers see it
+  is going, then stops accepting connections, finishes the requests in flight and exits 0,
+  all within `stop_grace_period` (20 s).
 
 ### 10.2 Kubernetes (passplan-executive only)
 

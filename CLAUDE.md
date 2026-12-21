@@ -2,7 +2,7 @@
 
 A drop-in pass orchestrator for an event-driven satellite operations center that flies a constellation of n spacecraft (see `docs/conops.md`). It has two applications: `passplan-administrator` (administers templates, procedures and dynamic lists) and `passplan-executive` (runtime execution); "passplan" alone means the system, and "the passplan" the schedule (BD-55). It runs as microservices on Kubernetes, and locally with emulators under Docker Compose. It is developed model-first. The SysML v2 model
 in `model/` is the source of truth. Code, API contracts and tests are derived
-from it. Status: CONOPS, model (use cases, requirements, structure, behavior), architecture (`docs/design.md`) and toolchain; no service code yet.
+from it. Status: CONOPS, model, architecture (`docs/design.md`) and increment 1 (walking skeleton): the uv workspace, `libs/` (contracts, simclock, service-kit), eight applications with the standard endpoints and the shared clock, and the Compose demo; no domain behaviour yet.
 
 Stack (ADRs 0002 to 0011): every app is Python 3.13 + FastAPI, containerized, in one uv workspace; events use a CloudEvents envelope on Apache Kafka (single KRaft node in the demo); passplan-executive stores state in PostgreSQL with a transactional outbox; all components use the shared simulated clock (never `datetime.now()` for sim time); contracts are Pydantic models in `libs/contracts`; Redis holds restart state; the UI is server-rendered HTML with HTMX; content files are mounted from the repository. Elasticsearch and Kibana are deferred, but logs already use their format.
 
@@ -12,9 +12,14 @@ On Windows without `make`, run `./scripts/dev.ps1 <target>`. It has the same tar
 
 - `make model-validate`: build the validator image (first run only) and check every `model/**/*.sysml`. Run it after any model change. Problems are printed as `file:line:col: ERROR: message`. Exit codes: 1 = model errors, 2 = no model files, 3 = the Pilot crashed.
 - `make model-validate-verbose`: same check, but prints the Pilot's full output (element tree, warnings).
+- `make setup`: install Python 3.13 and the locked dependencies into `.venv` with uv (state in the main checkout's `.tools/`, or `PASSPLAN_TOOLS_DIR`).
+- `make lint`, `make typecheck`, `make test`: ruff, strict mypy, pytest (unit and per-app smoke tests; no Docker needed).
+- `make coverage-check`: every `REQ-nnn` of the model must appear in a TC row of `docs/test-cases.md`; lists TCs without a `@pytest.mark.tc` test.
+- `make up` / `make down` / `make clean`: start the Compose demo and wait until all containers are healthy (creates `deploy/compose/.env` from `.env.example` if missing) / stop it / stop it and delete its volumes. `make logs`, `make ps`, `make build`.
+- `make acceptance`: run `tests/acceptance` (the verifier's) against the running demo.
 - `make help`: list targets.
 
-Docker must be running. No local Java or Jupyter is needed.
+Docker must be running. No local Java or Jupyter is needed. Host ports (127.0.0.1 only): apps 8100 to 8107, Kafka 19092, PostgreSQL 15432, Redis 16379 (see `README.md`).
 
 ## Layout
 
