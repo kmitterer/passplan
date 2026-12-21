@@ -2,6 +2,10 @@ contact_type: blind-acquisition
 version: 1
 description: Blind acquisition, transmitter on at AOS
 activities:
+  - activity_id: gep-check
+    procedure_id: gep-check
+    arguments: {}
+    earliest_start: {ref: aos, offset_s: -30}
   - activity_id: tx-on
     procedure_id: tx-on
     arguments: {}

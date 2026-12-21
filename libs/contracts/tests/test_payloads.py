@@ -13,6 +13,7 @@ from contracts import (
     CloudEvent,
     ContactScheduleUpdate,
     DynamicListUpdate,
+    LoadContact,
     LoadFile,
     ProcedureRetire,
     ProcedureUpdate,
@@ -166,6 +167,7 @@ def test_argument_values_are_scalars_with_id_keys(bad: dict[str, Any]) -> None:
         ("version", 0),
         ("expected_duration_s", -1),
         ("procedure_id", "has space"),
+        ("procedure_id", "Tx-On"),
     ],
 )
 def test_procedure_fields_are_checked(field: str, value: Any) -> None:
@@ -173,7 +175,9 @@ def test_procedure_fields_are_checked(field: str, value: Any) -> None:
         ProcedureUpdate.model_validate(PROCEDURE | {field: value})
 
 
-@pytest.mark.parametrize("contact_type", ["Nominal", "has space", "x" * 65])
+@pytest.mark.parametrize(
+    "contact_type", ["Nominal", "has space", "x" * 65, "under_score", "dot.ted", "9x", "-x"]
+)
 def test_contact_type_is_lowercase(contact_type: str) -> None:
     with pytest.raises(ValidationError):
         TemplateUpdate.model_validate(TEMPLATE | {"contact_type": contact_type})
@@ -222,8 +226,14 @@ def test_load_file() -> None:
         scid="101",
         load_date=date(2027, 1, 5),
         schedule_version=2,
-        contacts=[],
-        commands=[],
+        contacts=[
+            LoadContact(
+                contact_id="C-101-0003",
+                antenna="SVB-1",
+                aos=T0,
+                los=T0.replace(minute=8),
+            )
+        ],
     )
     assert load.to_wire()["load_date"] == "2027-01-05"
 

@@ -26,7 +26,7 @@ from contracts.payload import Payload
 from contracts.schedule import (
     ContactScheduleUpdate,
     Horizon,
-    LoadCommand,
+    LoadContact,
     LoadFile,
     ScheduledContact,
 )
@@ -48,7 +48,7 @@ __all__ = [
     "Id",
     "ListChange",
     "ListedActivity",
-    "LoadCommand",
+    "LoadContact",
     "LoadFile",
     "Payload",
     "ProcedureRetire",

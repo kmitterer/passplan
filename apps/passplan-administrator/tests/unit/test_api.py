@@ -15,8 +15,13 @@ from fastapi.testclient import TestClient
 from passplan_administrator import lists
 from passplan_administrator.api import router
 from passplan_administrator.content import scan_content
+from passplan_administrator.dynamic_lists import (
+    Answer,
+    Idempotency,
+    KeyReusedError,
+    ReplayedError,
+)
 from service_kit.bodies import lenient_body_models
-from service_kit.idempotency import IdempotencyCache
 from service_kit.problem import install_problem_handlers
 from simclock import Anchor, ManualWallClock, SimClock
 
@@ -35,6 +40,7 @@ class MemoryLists:
         self.last: dict[str, DynamicListUpdate] = {}
         self.removed: list[tuple[str, str, str, str | None]] = []
         self.counter = 0
+        self.keys: dict[str, tuple[str, Answer]] = {}
 
     async def current(self, scid: str) -> DynamicListUpdate:
         return self.last.get(scid) or DynamicListUpdate(scid=scid, list_version=0, activities=[])
@@ -54,6 +60,20 @@ class MemoryLists:
         self.last[scid] = body
         return body
 
+    def _check_key(self, idempotency: Idempotency | None) -> None:
+        if idempotency is None:
+            return
+        seen = self.keys.get(idempotency.key)
+        if seen is not None:
+            if seen[0] != idempotency.fingerprint:
+                raise KeyReusedError(idempotency.key)
+            raise ReplayedError(seen[1])
+
+    def _keep(self, idempotency: Idempotency | None, answer: Answer) -> Answer:
+        if idempotency is not None:
+            self.keys[idempotency.key] = (idempotency.fingerprint, answer)
+        return answer
+
     async def add_by_operator(
         self,
         scid: str,
@@ -63,7 +83,9 @@ class MemoryLists:
         position: int | None,
         actor: str,
         reason: str | None,
-    ) -> tuple[str, DynamicListUpdate]:
+        idempotency: Idempotency | None = None,
+    ) -> Answer:
+        self._check_key(idempotency)
         self.counter += 1
         activity_id = f"op-{self.counter}"
         self.items.setdefault(scid, {})[activity_id] = ListedActivity(
@@ -74,18 +96,40 @@ class MemoryLists:
             source="operator",
         )
         self.order[scid] = lists.insert(self.order.get(scid, []), activity_id, position)
-        return activity_id, self._bump(scid, "add", activity_id, actor, reason)
+        body = self._bump(scid, "add", activity_id, actor, reason)
+        return self._keep(
+            idempotency, Answer(201, {"activity_id": activity_id, "list": body.to_wire()})
+        )
 
     async def move(
-        self, scid: str, activity_id: str, position: int, actor: str, reason: str | None
-    ) -> DynamicListUpdate:
+        self,
+        scid: str,
+        activity_id: str,
+        *,
+        position: int,
+        actor: str,
+        reason: str | None,
+        idempotency: Idempotency | None = None,
+    ) -> Answer:
+        self._check_key(idempotency)
         self.order[scid] = lists.move(self.order.get(scid, []), activity_id, position)
-        return self._bump(scid, "move", activity_id, actor, reason)
+        body = self._bump(scid, "move", activity_id, actor, reason)
+        return self._keep(idempotency, Answer(200, body.to_wire()))
 
-    async def remove(self, scid: str, activity_id: str, actor: str, reason: str | None) -> None:
+    async def remove(
+        self,
+        scid: str,
+        activity_id: str,
+        *,
+        actor: str,
+        reason: str | None,
+        idempotency: Idempotency | None = None,
+    ) -> Answer:
+        self._check_key(idempotency)
         self.order[scid] = lists.drop(self.order.get(scid, []), activity_id)
         self.removed.append((scid, activity_id, actor, reason))
         self._bump(scid, "remove", activity_id, actor, reason)
+        return self._keep(idempotency, Answer(204, None))
 
 
 @pytest.fixture
@@ -104,7 +148,6 @@ def state() -> SimpleNamespace:
             procedures=scan.procedures, templates=scan.templates, synced=synced
         ),
         lists=MemoryLists(),
-        idempotency=IdempotencyCache(),
     )
 
 
@@ -117,7 +160,6 @@ def client(state: SimpleNamespace) -> TestClient:
     app.state.database = state.database
     app.state.catalog = state.catalog
     app.state.lists = state.lists
-    app.state.idempotency = state.idempotency
     return TestClient(app)
 
 
@@ -297,6 +339,26 @@ def test_idempotency_key_replays_the_first_response(
     assert len(state.lists.order["101"]) == 1
     other = client.post(url, json={"procedure_id": "tx-on"}, headers=headers)
     assert other.status_code == 422
+    assert other.json()["type"] == "urn:passplan:problem:idempotency-key-reused"
+
+
+def test_idempotency_key_on_remove(client: TestClient, state: SimpleNamespace) -> None:
+    a = add(client).json()["activity_id"]
+    headers = {**OPERATOR, "Idempotency-Key": "k-2"}
+    url = f"/v1/spacecraft/101/dynamic-list/activities/{a}"
+    assert client.delete(url, headers=headers).status_code == 204
+    assert client.delete(url, headers=headers).status_code == 204
+    assert len(state.lists.removed) == 1
+
+
+def test_reads_need_no_role(client: TestClient) -> None:
+    assert client.get("/v1/spacecraft/101/dynamic-list").status_code == 200
+    assert client.get("/v1/procedures").status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/v1/procedures/Bad_ID", "/v1/templates/Nominal"])
+def test_names_outside_the_convention_are_404(client: TestClient, path: str) -> None:
+    assert client.get(path).status_code == 404
 
 
 def test_clock_unknown_is_503(client: TestClient, state: SimpleNamespace) -> None:

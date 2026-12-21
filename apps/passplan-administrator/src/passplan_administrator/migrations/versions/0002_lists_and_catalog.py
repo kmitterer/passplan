@@ -5,6 +5,8 @@
   position. An ID is added once (BD-53).
 - ``list_edit``: the history of changes, one row per ``list_version``.
 - ``catalog_item``: the revision of each procedure and template last published.
+- ``idempotency_key``: the answer to each operator edit that carried an ``Idempotency-Key``,
+  kept 24 h of simulated time (design.md §5.5).
 - ``outbox.payload`` may be null: a tombstone.
 
 Revision ID: 0002
@@ -77,12 +79,22 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("kind", "key"),
         sa.CheckConstraint("kind IN ('procedure', 'template')", name="ck_kind"),
     )
+    op.create_table(
+        "idempotency_key",
+        sa.Column("key", sa.Text, primary_key=True),
+        sa.Column("fingerprint", sa.Text, nullable=False),
+        sa.Column("status", sa.Integer, nullable=False),
+        sa.Column("body", postgresql.JSONB, nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    )
+    op.create_index("ix_idempotency_key_created_at", "idempotency_key", ["created_at"])
     op.alter_column("outbox", "payload", nullable=True)
 
 
 def downgrade() -> None:
     op.execute("DELETE FROM outbox WHERE payload IS NULL")
     op.alter_column("outbox", "payload", nullable=False)
+    op.drop_table("idempotency_key")
     op.drop_table("catalog_item")
     op.drop_table("list_edit")
     op.drop_index("ix_dynamic_activity_listed", table_name="dynamic_activity")

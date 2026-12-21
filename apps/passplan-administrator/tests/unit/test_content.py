@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 from pathlib import Path
 
@@ -88,8 +89,16 @@ def test_demo_content_is_valid() -> None:
     ]
     assert nominal.activities[0].earliest_start.offset_s == -30
     blind = scan.templates["blind-acquisition"].payload
-    assert blind.activities[0].earliest_start.ref == "aos"
-    assert blind.activities[0].earliest_start.offset_s == 0
+    assert [
+        (a.activity_id, a.earliest_start.ref, a.earliest_start.offset_s) for a in blind.activities
+    ] == [
+        ("gep-check", "aos", -30),
+        ("tx-on", "aos", 0),
+        ("no-operation", "aos", 30),
+        ("health-check", "aos", 30),
+        ("tx-off", "los", -30),
+        ("archive-telemetry", "los", 0),
+    ]
     used = {a.procedure_id for t in scan.templates.values() for a in t.payload.activities}
     assert used <= set(scan.procedures)
 
@@ -116,8 +125,19 @@ def test_revision_covers_yaml_and_script(tmp_path: Path) -> None:
     assert scan_content(tmp_path).procedures["p1"].payload.revision == second.payload.revision
 
 
-def test_revision_is_not_ambiguous_between_files() -> None:
-    assert revision(b"ab", b"c") != revision(b"a", b"bc")
+def test_revision_is_sha256_of_yaml_then_script() -> None:
+    """design.md §5.5."""
+    assert revision(b"a: 1\n", b"x") == hashlib.sha256(b"a: 1\nx").hexdigest()
+    assert revision(b"a: 1\n") == hashlib.sha256(b"a: 1\n").hexdigest()
+
+
+@pytest.mark.parametrize("name", ["Upper", "under_score", "dot.ted", "9lives", "-dash"])
+def test_names_outside_the_catalog_id_convention_are_rejected(tmp_path: Path, name: str) -> None:
+    write_procedure(tmp_path, name)
+    write_template(tmp_path, name)
+    scan = scan_content(tmp_path)
+    assert (scan.procedures, scan.templates) == ({}, {})
+    assert {r.reason for r in scan.rejections} == {"invalid-name"}
 
 
 @pytest.mark.parametrize(

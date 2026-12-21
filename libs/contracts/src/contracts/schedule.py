@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Literal
 
 from pydantic import Field, model_validator
 
@@ -56,23 +55,23 @@ class ContactScheduleUpdate(Payload):
     contacts: list[ScheduledContact]
 
 
-class LoadCommand(Payload):
-    """One timed on-board command of a load."""
+class LoadContact(Payload):
+    """A contact in a load file: the spacecraft turns its transmitter on at AOS, off at LOS."""
 
-    at: Timestamp
-    command: Literal["TX_ON", "TX_OFF"]
     contact_id: Id
+    antenna: Id
+    aos: Timestamp
+    los: Timestamp
 
 
 class LoadFile(Payload):
     """An SPC load file: the on-board schedule of one spacecraft for one day (BD-36, BD-37).
 
-    The day runs 00:00:00Z to 23:59:59Z; ``contacts`` are those whose AOS falls in it, and
-    ``commands`` turn the transmitter on at each AOS and off at each LOS, in time order.
+    The day runs 00:00:00Z to 23:59:59Z; ``contacts`` are those whose AOS falls in it, in
+    order of AOS (design.md §6.1). Written to ``/data/loads/<scid>/<yyyy-mm-dd>.json``.
     """
 
     scid: Id
     load_date: date
     schedule_version: int = Field(ge=1)
-    contacts: list[ScheduledContact]
-    commands: list[LoadCommand]
+    contacts: list[LoadContact]

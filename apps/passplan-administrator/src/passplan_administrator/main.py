@@ -12,7 +12,6 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from service_kit import ServiceRuntime, Settings, build_app, serve, standard_components
-from service_kit.idempotency import IdempotencyCache
 from service_kit.kafka import EventProducer
 from service_kit.outbox import OutboxRelay
 from service_kit.postgres import Database
@@ -48,7 +47,6 @@ def create_app(settings: Settings | None = None, *, content_dir: Path | None = N
     app.state.database = database
     app.state.catalog = catalog
     app.state.lists = lists
-    app.state.idempotency = IdempotencyCache()
     return app
 
 

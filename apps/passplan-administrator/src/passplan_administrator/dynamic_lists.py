@@ -11,9 +11,9 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from contracts import (
@@ -43,6 +43,38 @@ log = logging.getLogger(__name__)
 SERVICE = "passplan-administrator"
 MISSION_PLANNING = "mission-planning"
 EXECUTIVE = "passplan-executive"
+
+
+IDEMPOTENCY_KEEP = timedelta(hours=24)
+"""Idempotency keys are kept 24 h of simulated time (design.md §5.5)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Answer:
+    """The HTTP answer to an operator edit: status and JSON body (``None``: no body)."""
+
+    status: int
+    body: Any
+
+
+@dataclass(frozen=True, slots=True)
+class Idempotency:
+    """An ``Idempotency-Key`` and the fingerprint of the request that carried it."""
+
+    key: str
+    fingerprint: str
+
+
+class ReplayedError(Exception):
+    """The key was seen with this request: answer as the first time, change nothing."""
+
+    def __init__(self, answer: Answer) -> None:
+        super().__init__("replayed")
+        self.answer = answer
+
+
+class KeyReusedError(Exception):
+    """The key was seen with another request (422)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,8 +140,9 @@ class DynamicLists:
         position: int | None,
         actor: str,
         reason: str | None,
-    ) -> tuple[str, DynamicListUpdate]:
-        """Add a new activity; its ID is a UUID."""
+        idempotency: Idempotency | None = None,
+    ) -> Answer:
+        """Add a new activity; its ID is a UUID. Answers 201 ``{activity_id, list}``."""
         activity_id = str(uuid.uuid4())
         now = self._clock.now()
 
@@ -127,14 +160,23 @@ class DynamicLists:
             order[:] = lists.insert(order, activity_id, position)
             return _Edit("add", activity_id, actor, reason)
 
-        body = await self._change(scid, now, change)
-        assert body is not None
+        def answer(body: DynamicListUpdate) -> Answer:
+            return Answer(201, {"activity_id": activity_id, "list": body.to_wire()})
+
+        result = await self._operator_change(scid, now, change, answer, idempotency)
         LIST_EDITS.labels("add", "operator").inc()
-        return activity_id, body
+        return result
 
     async def move(
-        self, scid: str, activity_id: str, position: int, actor: str, reason: str | None
-    ) -> DynamicListUpdate:
+        self,
+        scid: str,
+        activity_id: str,
+        *,
+        position: int,
+        actor: str,
+        reason: str | None,
+        idempotency: Idempotency | None = None,
+    ) -> Answer:
         """Move a listed activity; :class:`lists.NotListedError` if it isn't listed."""
         now = self._clock.now()
 
@@ -142,13 +184,23 @@ class DynamicLists:
             order[:] = lists.move(order, activity_id, position)
             return _Edit("move", activity_id, actor, reason)
 
-        body = await self._change(scid, now, change)
-        assert body is not None
-        LIST_EDITS.labels("move", "operator").inc()
-        return body
+        def answer(body: DynamicListUpdate) -> Answer:
+            return Answer(200, body.to_wire())
 
-    async def remove(self, scid: str, activity_id: str, actor: str, reason: str | None) -> None:
-        """Remove a listed activity and announce it with ``activity.remove``."""
+        result = await self._operator_change(scid, now, change, answer, idempotency)
+        LIST_EDITS.labels("move", "operator").inc()
+        return result
+
+    async def remove(
+        self,
+        scid: str,
+        activity_id: str,
+        *,
+        actor: str,
+        reason: str | None,
+        idempotency: Idempotency | None = None,
+    ) -> Answer:
+        """Remove a listed activity and announce it with ``activity.remove``. Answers 204."""
         now = self._clock.now()
 
         async def change(connection: AsyncConnection, order: list[str]) -> _Edit | None:
@@ -166,8 +218,12 @@ class DynamicLists:
             await _stage(connection, events.ACTIVITY_REMOVE, scid, now, removed)
             return _Edit("remove", activity_id, actor, reason)
 
-        await self._change(scid, now, change)
+        def answer(_: DynamicListUpdate) -> Answer:
+            return Answer(204, None)
+
+        result = await self._operator_change(scid, now, change, answer, idempotency)
         LIST_EDITS.labels("remove", "operator").inc()
+        return result
 
     # ------------------------------------------------------------------ consumed events
 
@@ -246,11 +302,38 @@ class DynamicLists:
 
     # ------------------------------------------------------------------ the transaction
 
+    async def _operator_change(
+        self,
+        scid: str,
+        now: datetime,
+        apply: Callable[[AsyncConnection, list[str]], Any],
+        answer: Callable[[DynamicListUpdate], Answer],
+        idempotency: Idempotency | None,
+    ) -> Answer:
+        result: Answer | None = None
+
+        async def before(connection: AsyncConnection) -> None:
+            if idempotency is not None:
+                await _replay_if_known(connection, idempotency, now)
+
+        async def after(connection: AsyncConnection, body: DynamicListUpdate) -> None:
+            nonlocal result
+            result = answer(body)
+            if idempotency is not None:
+                await _remember(connection, idempotency, now, result)
+
+        await self._change(scid, now, apply, before=before, after=after)
+        assert result is not None
+        return result
+
     async def _change(
         self,
         scid: str,
         now: datetime,
         apply: Callable[[AsyncConnection, list[str]], Any],
+        *,
+        before: Callable[[AsyncConnection], Awaitable[None]] | None = None,
+        after: Callable[[AsyncConnection, DynamicListUpdate], Awaitable[None]] | None = None,
     ) -> DynamicListUpdate | None:
         """Lock the list, let ``apply`` change ``order`` and say what it did, then save."""
         async with self._database.engine.begin() as connection:
@@ -267,13 +350,15 @@ class DynamicLists:
                     {"scid": scid},
                 )
             ).scalar_one()
-            before = [row.activity_id for row in await _listed(connection, scid)]
-            order = list(before)
+            if before is not None:
+                await before(connection)
+            listed_before = [row.activity_id for row in await _listed(connection, scid)]
+            order = list(listed_before)
             edit: _Edit | None = await apply(connection, order)
             if edit is None:
                 return None
             version += 1
-            await _save_order(connection, scid, before, order)
+            await _save_order(connection, scid, listed_before, order)
             await connection.execute(
                 text("UPDATE dynamic_list SET list_version = :version WHERE scid = :scid"),
                 {"scid": scid, "version": version},
@@ -296,6 +381,8 @@ class DynamicLists:
             )
             body = _body(scid, version, await _listed(connection, scid), edit)
             await _stage(connection, events.DYNAMIC_LIST_UPDATE, scid, now, body)
+            if after is not None:
+                await after(connection, body)
         self._relay.wake()
         log.info(
             "Dynamic list changed",
@@ -428,6 +515,50 @@ async def _close(
         )
     ).scalar_one()
     return str(procedure_id)
+
+
+async def _replay_if_known(
+    connection: AsyncConnection, idempotency: Idempotency, now: datetime
+) -> None:
+    row = (
+        await connection.execute(
+            text(
+                "SELECT fingerprint, status, body FROM idempotency_key "
+                "WHERE key = :key AND created_at > :cutoff"
+            ),
+            {"key": idempotency.key, "cutoff": now - IDEMPOTENCY_KEEP},
+        )
+    ).first()
+    if row is None:
+        return
+    if row.fingerprint != idempotency.fingerprint:
+        raise KeyReusedError(idempotency.key)
+    body = json.loads(row.body) if isinstance(row.body, str) else row.body
+    raise ReplayedError(Answer(row.status, body))
+
+
+async def _remember(
+    connection: AsyncConnection, idempotency: Idempotency, now: datetime, answer: Answer
+) -> None:
+    cutoff = now - IDEMPOTENCY_KEEP
+    await connection.execute(
+        text("DELETE FROM idempotency_key WHERE created_at <= :cutoff"), {"cutoff": cutoff}
+    )
+    await connection.execute(
+        text(
+            "INSERT INTO idempotency_key (key, fingerprint, status, body, created_at) "
+            "VALUES (:key, :fingerprint, :status, CAST(:body AS jsonb), :now) "
+            "ON CONFLICT (key) DO UPDATE SET fingerprint = EXCLUDED.fingerprint, "
+            "status = EXCLUDED.status, body = EXCLUDED.body, created_at = EXCLUDED.created_at"
+        ),
+        {
+            "key": idempotency.key,
+            "fingerprint": idempotency.fingerprint,
+            "status": answer.status,
+            "body": json.dumps(answer.body),
+            "now": now,
+        },
+    )
 
 
 async def _save_order(

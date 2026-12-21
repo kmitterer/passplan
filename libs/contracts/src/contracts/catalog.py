@@ -29,9 +29,12 @@ REVISION_PATTERN = r"^[0-9a-f]{64}$"
 Revision = Annotated[str, StringConstraints(pattern=REVISION_PATTERN)]
 """SHA-256 (hex) of an item's YAML and, for a procedure, its script."""
 
-CONTACT_TYPE_PATTERN = r"^[a-z0-9._-]{1,64}$"
-ContactType = Annotated[str, StringConstraints(pattern=CONTACT_TYPE_PATTERN)]
-"""A contact type: lowercase letters, digits, ``-``, ``_`` and ``.``."""
+CATALOG_ID_PATTERN = r"^[a-z][a-z0-9-]{0,63}$"
+CatalogId = Annotated[str, StringConstraints(pattern=CATALOG_ID_PATTERN)]
+"""A procedure ID or contact type: lowercase letters, digits and ``-``, starting with a
+letter, at most 64 characters (design.md §5.5)."""
+CONTACT_TYPE_PATTERN = CATALOG_ID_PATTERN
+ContactType = CatalogId
 
 Version = Annotated[int, Field(ge=1)]
 
@@ -39,7 +42,7 @@ Version = Annotated[int, Field(ge=1)]
 class ProcedureUpdate(Payload):
     """``passplan.procedure.update.v1``: a procedure was added or changed."""
 
-    procedure_id: Id
+    procedure_id: CatalogId
     version: Version
     revision: Revision
     description: str
@@ -55,7 +58,7 @@ class ProcedureUpdate(Payload):
 class ProcedureRetire(Payload):
     """``passplan.procedure.retire.v1``: a procedure was removed; a tombstone follows."""
 
-    procedure_id: Id
+    procedure_id: CatalogId
     version: Version
     revision: Revision
 

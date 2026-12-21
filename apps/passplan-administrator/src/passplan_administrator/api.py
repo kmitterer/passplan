@@ -6,14 +6,13 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
 from contracts import Arguments, DynamicListUpdate, ProcedureUpdate, TemplateUpdate
-from contracts.catalog import CONTACT_TYPE_PATTERN
 from contracts.fields import ID_PATTERN, Id
 from contracts.lists import REASON_MAX_LENGTH
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from service_kit.bodies import RequestBody
-from service_kit.idempotency import KEY_MAX_LENGTH, IdempotencyCache, fingerprint
+from service_kit.idempotency import KEY_MAX_LENGTH, fingerprint
 from service_kit.postgres import Database
 from service_kit.problem import Problem, ProblemError
 from simclock import SimClock
@@ -21,7 +20,13 @@ from sqlalchemy.exc import DBAPIError
 
 from passplan_administrator.catalog import Catalog
 from passplan_administrator.content import LoadedProcedure
-from passplan_administrator.dynamic_lists import DynamicLists
+from passplan_administrator.dynamic_lists import (
+    Answer,
+    DynamicLists,
+    Idempotency,
+    KeyReusedError,
+    ReplayedError,
+)
 from passplan_administrator.lists import NotListedError
 
 ROLES = frozenset({"operator", "ops-lead"})
@@ -114,28 +119,29 @@ async def _guarded[T](operation: Callable[[], Awaitable[T]]) -> T:
         raise ProblemError(503, "database-unavailable", "The database is not reachable") from exc
 
 
-async def _idempotent(
+async def _edit(
     request: Request,
     key: str | None,
     parts: tuple[Any, ...],
-    operation: Callable[[], Awaitable[tuple[int, Any]]],
+    operation: Callable[[Idempotency | None], Awaitable[Answer]],
 ) -> Response:
-    cache: IdempotencyCache = request.app.state.idempotency
-    request_fingerprint = fingerprint(request.method, request.url.path, *parts)
-    if key is not None:
-        replay = cache.get(key, request_fingerprint)
-        if replay is not None:
-            return _response(*replay)
-    status, body = await operation()
-    if key is not None:
-        cache.put(key, request_fingerprint, status, body)
-    return _response(status, body)
-
-
-def _response(status: int, body: Any) -> Response:
-    if body is None:
-        return Response(status_code=status)
-    return JSONResponse(body, status_code=status)
+    """Run an edit; a repeated ``Idempotency-Key`` replays the first answer (design.md §5.5)."""
+    idempotency = (
+        None
+        if key is None
+        else Idempotency(key, fingerprint(request.method, request.url.path, *parts))
+    )
+    try:
+        answer = await _guarded(lambda: operation(idempotency))
+    except ReplayedError as replayed:
+        answer = replayed.answer
+    except KeyReusedError as exc:
+        raise ProblemError(
+            422, "idempotency-key-reused", "This Idempotency-Key was used with another request"
+        ) from exc
+    if answer.body is None:
+        return Response(status_code=answer.status)
+    return JSONResponse(answer.body, status_code=answer.status)
 
 
 DemoUser = Annotated[str, Depends(_demo_user)]
@@ -163,9 +169,7 @@ async def list_procedures(request: Request) -> list[ProcedureUpdate]:
     summary="One procedure",
     tags=["procedures"],
 )
-async def get_procedure(
-    request: Request, procedure_id: Annotated[str, Path(pattern=ID_PATTERN)]
-) -> ProcedureUpdate:
+async def get_procedure(request: Request, procedure_id: str) -> ProcedureUpdate:
     return _procedure(request, procedure_id).payload
 
 
@@ -180,9 +184,7 @@ async def get_procedure(
     summary="A procedure's script: async def run(ctx, args)",
     tags=["procedures"],
 )
-async def get_script(
-    request: Request, procedure_id: Annotated[str, Path(pattern=ID_PATTERN)]
-) -> Response:
+async def get_script(request: Request, procedure_id: str) -> Response:
     procedure = _procedure(request, procedure_id)
     return Response(
         procedure.script,
@@ -217,9 +219,7 @@ async def list_templates(request: Request) -> list[TemplateUpdate]:
     summary="One contact template",
     tags=["templates"],
 )
-async def get_template(
-    request: Request, contact_type: Annotated[str, Path(pattern=CONTACT_TYPE_PATTERN)]
-) -> TemplateUpdate:
+async def get_template(request: Request, contact_type: str) -> TemplateUpdate:
     template = _catalog(request).templates.get(contact_type)
     if template is None:
         raise ProblemError(404, "template-not-found", "No such template")
@@ -261,23 +261,21 @@ async def add_activity(
     lists = _lists(request)
     catalog = _catalog(request)
 
-    async def add() -> tuple[int, Any]:
-        if body.procedure_id not in catalog.procedures:
-            raise ProblemError(422, "unknown-procedure", "No such procedure, or it is retired")
-        activity_id, after = await _guarded(
-            lambda: lists.add_by_operator(
-                scid,
-                procedure_id=body.procedure_id,
-                arguments=body.arguments,
-                position=body.position,
-                actor=user,
-                reason=body.reason,
-            )
-        )
-        return 201, {"activity_id": activity_id, "list": after.to_wire()}
-
-    return await _idempotent(
-        request, idempotency_key, (scid, user, body.model_dump(exclude_none=True)), add
+    if body.procedure_id not in catalog.procedures:
+        raise ProblemError(422, "unknown-procedure", "No such procedure, or it is retired")
+    return await _edit(
+        request,
+        idempotency_key,
+        (scid, user, body.model_dump(exclude_none=True)),
+        lambda idempotency: lists.add_by_operator(
+            scid,
+            procedure_id=body.procedure_id,
+            arguments=body.arguments,
+            position=body.position,
+            actor=user,
+            reason=body.reason,
+            idempotency=idempotency,
+        ),
     )
 
 
@@ -300,11 +298,14 @@ async def remove_activity(
 ) -> Response:
     lists = _lists(request)
 
-    async def remove() -> tuple[int, Any]:
-        await _guarded(lambda: lists.remove(scid, activity_id, user, reason))
-        return 204, None
-
-    return await _idempotent(request, idempotency_key, (scid, activity_id, user, reason), remove)
+    return await _edit(
+        request,
+        idempotency_key,
+        (scid, activity_id, user, reason),
+        lambda idempotency: lists.remove(
+            scid, activity_id, actor=user, reason=reason, idempotency=idempotency
+        ),
+    )
 
 
 @router.post(
@@ -325,15 +326,16 @@ async def move_activity(
 ) -> Response:
     lists = _lists(request)
 
-    async def move() -> tuple[int, Any]:
-        after = await _guarded(
-            lambda: lists.move(scid, activity_id, body.position, user, body.reason)
-        )
-        return 200, after.to_wire()
-
-    return await _idempotent(
+    return await _edit(
         request,
         idempotency_key,
         (scid, activity_id, user, body.model_dump(exclude_none=True)),
-        move,
+        lambda idempotency: lists.move(
+            scid,
+            activity_id,
+            position=body.position,
+            actor=user,
+            reason=body.reason,
+            idempotency=idempotency,
+        ),
     )

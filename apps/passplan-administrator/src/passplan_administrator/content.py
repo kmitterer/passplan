@@ -16,6 +16,7 @@ Pure and synchronous: the caller runs it in a thread.
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,9 +29,9 @@ from contracts import (
     TemplateActivity,
     TemplateUpdate,
 )
-from contracts.catalog import ContactType, Scope
+from contracts.catalog import CATALOG_ID_PATTERN, CatalogId, ContactType, Scope
 from contracts.constraints import ConstraintError, parse_constraint
-from contracts.fields import Id, is_valid_id
+from contracts.fields import Id
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -50,6 +51,7 @@ TEMPLATE_SUFFIX = ".yaml"
 MAX_FILE_BYTES = 1_000_000
 
 Kind = Literal["procedure", "template"]
+CATALOG_ID_RE = re.compile(CATALOG_ID_PATTERN)
 
 
 class ProcedureFile(BaseModel):
@@ -57,7 +59,7 @@ class ProcedureFile(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    procedure_id: Id
+    procedure_id: CatalogId
     version: Annotated[StrictInt, Field(ge=1)]
     description: StrictStr
     scope: Scope
@@ -140,13 +142,9 @@ class _Rejected(Exception):
         self.detail = detail
 
 
-def revision(*parts: bytes) -> str:
-    """SHA-256 of the item's files, in order, each followed by a NUL byte."""
-    digest = hashlib.sha256()
-    for part in parts:
-        digest.update(part)
-        digest.update(b"\0")
-    return digest.hexdigest()
+def revision(yaml_bytes: bytes, script: bytes = b"") -> str:
+    """Lowercase hex SHA-256 of the YAML bytes followed by the script's (design.md §5.5)."""
+    return hashlib.sha256(yaml_bytes + script).hexdigest()
 
 
 def scan_content(content_dir: Path) -> Scan:
@@ -185,8 +183,8 @@ def scan_content(content_dir: Path) -> Scan:
 def load_procedure(folder: Path) -> LoadedProcedure:
     """Read and check one procedure folder."""
     key = folder.name
-    if not is_valid_id(key):
-        raise _Rejected("invalid-name", "the folder name is not a valid ID")
+    if not CATALOG_ID_RE.fullmatch(key):
+        raise _Rejected("invalid-name", "the folder name is not a valid procedure ID")
     yaml_bytes = _read(folder / PROCEDURE_FILE)
     script = _read(folder / f"{key}.py")
     data = _parse_yaml(yaml_bytes)
@@ -206,6 +204,8 @@ def load_procedure(folder: Path) -> LoadedProcedure:
 def load_template(path: Path) -> LoadedTemplate:
     """Read and check one template file."""
     key = path.stem
+    if not CATALOG_ID_RE.fullmatch(key):
+        raise _Rejected("invalid-name", "the file name is not a valid contact type")
     yaml_bytes = _read(path)
     data = _parse_yaml(yaml_bytes)
     try:
