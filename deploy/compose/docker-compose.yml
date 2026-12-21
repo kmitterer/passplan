@@ -170,6 +170,7 @@ services:
       <<: *app-env
       REDIS_PASSWORD: ${REDIS_PASSWORD_COMMAND_CONTROL:?set in deploy/compose/.env}
       LOADS_DIR: /data/loads
+      ADMINISTRATOR_URL: http://passplan-administrator:8080
     volumes:
       - ../../data/loads:/data/loads:ro
     depends_on:
