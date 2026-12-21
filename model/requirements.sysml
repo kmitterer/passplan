@@ -183,17 +183,21 @@ package PassPlanRequirements {
         doc /* passplan-executive shall track each task execution from command-control status
              * events (step progress k/N, prompts, final result) to a final result, and
              * shall keep each task's execution history. If a task execution reports no
-             * progress, or a started task receives no task-execution.begin, for the watchdog
+             * progress, a started task receives no task.begin, or a cancel is not
+             * confirmed by task.finish (REQ-032), for the watchdog
              * interval (one global setting, default 30 s), passplan-executive shall mark the task
              * stalled and publish execution.stall once, and when progress resumes shall
              * clear it and publish execution.recover. A stalled task shall not fail
-             * (BD-43). */
+             * (BD-43). passplan-executive shall ignore a status event whose execution ID is not
+             * that of the task's current execution (BD-56). */
         @ConopsTrace { refs = "CAP-05"; }
     }
 
     requirement <'REQ-032'> oneTaskPerContact : ServiceRequirement {
         doc /* In the first version, passplan-executive shall have at most one task running per
-             * contact execution at a time. Ground tasks of two contact executions of the
+             * contact execution at a time. A task whose execution was sent task.cancel counts
+             * as running until command-control reports that execution finished, or until
+             * contact.stop (BD-57). Ground tasks of two contact executions of the
              * same spacecraft whose contact windows overlap may run at the same time. */
         @ConopsTrace { refs = "CAP-05"; }
     }
@@ -254,8 +258,9 @@ package PassPlanRequirements {
         doc /* passplan-executive shall cancel a running spacecraft template activity at LOS, a
              * running ground task at contact.stop and a running dynamic activity at the end
              * of the dynamic window, by publishing a task.cancel event; the task shall
-             * complete as cancelled with reason "bound reached". This also applies to
-             * a task that is prompting. */
+             * complete as cancelled with reason "bound reached" once the cancel is
+             * confirmed or contact.stop arrives (REQ-032). This also applies to
+             * a task that is prompting or has not yet begun. */
         @ConopsTrace { refs = ("CAP-05", "CAP-06"); }
     }
 
@@ -306,9 +311,11 @@ package PassPlanRequirements {
              * passplan-executive shall move the task to prompting, publish the prompt, and start
              * no further task in that contact execution until it is answered. It shall
              * accept one response, retry or cancel, from an Operator or external
-             * automation. Retry shall cancel the prompting execution and start a new
-             * task execution of the same task. Cancel shall cancel the execution and
-             * complete the task as cancelled; passplan-executive then moves on to the next task. */
+             * automation. Retry shall cancel the prompting execution and, only after
+             * command-control reports that execution finished, start a new
+             * task execution of the same task (BD-56). Cancel shall cancel the execution and
+             * complete the task as cancelled once the cancel is confirmed (REQ-032);
+             * passplan-executive then moves on to the next task. */
         @ConopsTrace { refs = "CAP-14"; }
     }
 
@@ -323,8 +330,8 @@ package PassPlanRequirements {
     requirement <'REQ-044'> taskCommands : ServiceRequirement {
         doc /* In a held contact execution, passplan-executive shall let an Operator start a
              * planned template activity or a dynamic activity from the list
-             * allocated to the spacecraft (subject to the pre-start checks), and cancel the running task
-             * (it completes as cancelled) or a planned template activity (it completes
+             * allocated to the spacecraft (subject to the pre-start checks), and cancel the running task,
+             * begun or not (it completes as cancelled once the cancel is confirmed, REQ-032), or a planned template activity (it completes
              * as cancelled without a task). */
         @ConopsTrace { refs = "CAP-14"; }
     }

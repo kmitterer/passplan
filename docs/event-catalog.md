@@ -1,9 +1,9 @@
 # passplan event catalog and topic allocation (proposal)
 
 > **Status: proposal for review.** This catalog is derived from
-> `model/behavior.sysml` and `model/structure.sysml` (BD-01 to BD-55). E-1
-> is approved and applied to the model. E-2 to E-10 (§5) are still to be reviewed,
-> and nothing here has been applied to `docs/design.md` §2.2 yet.
+> `model/behavior.sysml` and `model/structure.sysml` (BD-01 to BD-58). E-1
+> and E-4 are approved and applied to the model. The other decisions in §5 are still
+> to be reviewed, and nothing here has been applied to `docs/design.md` §2.2 yet.
 
 ## 1. Conventions
 
@@ -42,18 +42,21 @@
 | `ground.signal.acquire.v1` / `ground.signal.lose.v1` | ground | passplan-executive (informational, BD-30) | Actual AOS or LOS on an antenna | scid, contact_id, antenna, time | `ContactStatus` | `ground.contact-status.v1` |
 | `sim-clock.clock.set.v1` | sim-clock | all | Start, speed change, pause | sim_epoch, wall_anchor, speed, paused | `ClockState` | `sim-clock.clock.v1` |
 
-### 2.2 Task executions (passplan-executive and command-control)
+### 2.2 Task commands and status (passplan-executive and command-control)
+
+Each producer puts all of its task events on its own `task` topic (BD-58).
+passplan-executive's other task events are in §2.3.
 
 | Event | Producer | Consumers | Trigger | Payload | Model item | Topic |
 |---|---|---|---|---|---|---|
-| `passplan-executive.task.execute.v1` | passplan-executive | command-control | A template activity is due, a dynamic activity is selected, or an operator starts one | scid, task_id, execution_id (idempotency key), procedure_id, arguments{}, activity_id, contact_execution_id | `TaskExecute` | `passplan-executive.task-command.v1` |
-| `passplan-executive.task.cancel.v1` | passplan-executive | command-control | Operator cancel, prompt response (retry or cancel), or forced cancel at the task's bound (BD-18) | scid, task_id, execution_id, reason | `TaskCancel` | `passplan-executive.task-command.v1` |
-| `command-control.task-execution.begin.v1` | command-control | passplan-executive | Script loaded; execution starts | scid, task_id, execution_id, step_count | `TaskExecutionBegin` | `command-control.task-execution.v1` |
-| `command-control.task-execution.advance.v1` | command-control | passplan-executive | A step was verified | ..., step (k of N) | `TaskExecutionAdvance` | `command-control.task-execution.v1` |
-| `command-control.task-execution.prompt.v1` | command-control | passplan-executive | The procedure asks for direction | ..., prompt_id, text | `TaskExecutionPrompt` | `command-control.task-execution.v1` |
-| `command-control.task-execution.finish.v1` | command-control | passplan-executive | Execution ended | ..., result (pass, fail, cancelled), message | `TaskExecutionFinish` | `command-control.task-execution.v1` |
+| `passplan-executive.task.execute.v1` | passplan-executive | command-control | A template activity is due, a dynamic activity is selected, or an operator starts one | scid, task_id, execution_id (idempotency key), procedure_id, arguments{}, activity_id, contact_execution_id | `TaskExecute` | `passplan-executive.task.v1` |
+| `passplan-executive.task.cancel.v1` | passplan-executive | command-control | Operator cancel, prompt response (retry or cancel), or forced cancel at the task's bound (BD-18) | scid, task_id, execution_id, reason | `TaskCancel` | `passplan-executive.task.v1` |
+| `command-control.task.begin.v1` | command-control | passplan-executive | Script loaded; execution starts | scid, task_id, execution_id, step_count | `TaskBegin` | `command-control.task.v1` |
+| `command-control.task.advance.v1` | command-control | passplan-executive | A step was verified | ..., step (k of N) | `TaskAdvance` | `command-control.task.v1` |
+| `command-control.task.prompt.v1` | command-control | passplan-executive | The procedure asks for direction | ..., prompt_id, text | `TaskPrompt` | `command-control.task.v1` |
+| `command-control.task.finish.v1` | command-control | passplan-executive | Execution ended | ..., result (pass, fail, cancelled), message | `TaskFinish` | `command-control.task.v1` |
 
-### 2.3 Contact execution state (published by passplan-executive)
+### 2.3 Contact execution and task state (published by passplan-executive)
 
 Consumers are the archive, external automation and any other observer. The UI
 gets the same changes over server-sent events (REQ-053).
@@ -68,10 +71,10 @@ gets the same changes over server-sent events (REQ-053).
 | `passplan-executive.contact.hold.v1` / `passplan-executive.contact.resume.v1` | Operator hold or resume accepted (BD-21) | scid, contact_execution_id, actor | `ContactHold` / `ContactResume` | `passplan-executive.contact-execution.v1` |
 | `passplan-executive.contact.complete.v1` | Graded or skipped at `contact.stop` (BD-12, BD-42) | scid, contact_execution_id, result (pass, fail, skipped), reason | *new* | `passplan-executive.contact-execution.v1` |
 | `passplan-executive.activity.complete.v1` | Template activity resolved, including one that never ran (cancelled, reason such as "paused") | scid, contact_execution_id, activity_id, result, reason | *new* | `passplan-executive.contact-execution.v1` |
-| `passplan-executive.task.start.v1` | Task created and `task.execute` published | scid, contact_execution_id, activity_id, kind, task_id, execution_id | *new* | `passplan-executive.contact-execution.v1` |
-| `passplan-executive.task.prompt.v1` | `task-execution.prompt` received; responders answer over HTTP | scid, task_id, prompt_id, text | *new* | `passplan-executive.contact-execution.v1` |
-| `passplan-executive.task.stall.v1` / `passplan-executive.task.recover.v1` | Watchdog (BD-43) | scid, task_id, execution_id, since | `ExecutionStall` / `ExecutionRecover` (rename) | `passplan-executive.contact-execution.v1` |
-| `passplan-executive.task.complete.v1` | Task finished | scid, task_id, activity_id, result, reason, executions | `TaskComplete` (now published) | `passplan-executive.contact-execution.v1` |
+| `passplan-executive.task.start.v1` | Task created and `task.execute` published | scid, contact_execution_id, activity_id, kind, task_id, execution_id | *new* | `passplan-executive.task.v1` |
+| `passplan-executive.task.prompt.v1` | `command-control.task.prompt` received; responders answer over HTTP | scid, task_id, prompt_id, text | *new* | `passplan-executive.task.v1` |
+| `passplan-executive.task.stall.v1` / `passplan-executive.task.recover.v1` | Watchdog (BD-43) | scid, task_id, execution_id, since | `ExecutionStall` / `ExecutionRecover` (rename) | `passplan-executive.task.v1` |
+| `passplan-executive.task.complete.v1` | Task finished | scid, task_id, activity_id, result, reason, executions | `TaskComplete` | `passplan-executive.task.v1` |
 | `passplan-executive.approval.request.v1` | Hazardous task, at the approval lead time (REQ-023) | scid, contact_execution_id, activity_id, procedure_id, deadline | *new* | `passplan-executive.contact-execution.v1` |
 
 ### 2.4 Dynamic list feedback, requests and alerts (published by passplan-executive)
@@ -94,8 +97,8 @@ never shares a type with the state change it causes (`contact.hold` on
 |---|---|---|---|
 | `contact.hold` / `contact.resume` | Operator | `ContactHold` / `ContactResume` | `contact.hold` / `contact.resume` |
 | `activity.start` | Operator | `ActivityStartCommand` | `task.start` |
-| `activity.cancel` | Operator | `CancelCommand` | `task.complete` (cancelled) or `activity.complete` (cancelled) |
-| `prompt.respond` | Operator, automation | `PromptRespond` | `task.cancel`, then `task.start` on retry |
+| `activity.cancel` | Operator | `CancelCommand` | For a task: `task.cancel`, then `task.complete` (cancelled) once its execution's `task.finish` arrives (BD-57). For a planned template activity: `activity.complete` (cancelled) |
+| `prompt.respond` | Operator, automation | `PromptRespond` | `task.cancel`; once the cancelled execution's `task.finish` arrives, `task.start` (retry, BD-56) or `task.complete` (cancel, BD-57) |
 | `approval.grant` / `approval.deny` | Ops Lead | (not yet modeled) | none |
 | `passplan.pause` / `passplan.resume` | Ops Lead | `PassplanPause` / `PassplanResume` | none (record only) |
 | `dynamic-list-mode.set` | Operator | `DynamicListModeSet` | none (record only) |
@@ -126,29 +129,33 @@ Every name gains its producer's role (BD-46). The last column lists other change
 | `command-control.spacecraft-state.v1` | command-control | passplan-executive, mission-planning | SCID | compacted | none |
 | `ground.contact-status.v1` | ground | passplan-executive | SCID | 12 h | none |
 | `sim-clock.clock.v1` | sim-clock | all | `clock` | compacted | none |
-| `passplan-executive.task-command.v1` | passplan-executive | command-control | SCID | 12 h | **new**: requests half of `procedure-run.v1` |
-| `command-control.task-execution.v1` | command-control | passplan-executive | SCID | 12 h | **new**: replaces `procedure-run.v1` |
-| `passplan-executive.contact-execution.v1` | passplan-executive | archive, automation, observers | SCID | 12 h | **new**: replaces `pass.v1` |
+| `passplan-executive.task.v1` | passplan-executive | command-control, archive, automation, observers | SCID | 12 h | **new**: all of passplan-executive's task events: the requests half of `procedure-run.v1`, and the task states from `pass.v1` (BD-58) |
+| `command-control.task.v1` | command-control | passplan-executive | SCID | 12 h | **new**: replaces `procedure-run.v1` |
+| `passplan-executive.contact-execution.v1` | passplan-executive | archive, automation, observers | SCID | 12 h | **new**: contact and activity events; with `passplan-executive.task.v1`, replaces `pass.v1` |
 | `passplan-executive.dynamic-activity.v1` | passplan-executive | passplan-administrator | SCID | **7 d** | **new**: completions move off `pass.v1` |
 | `passplan-executive.contact-request.v1` | passplan-executive | mission-planning | SCID | 12 h | none |
 | `passplan-executive.operator-action.v1` | passplan-executive | archive, observers | SCID | 12 h | `global` key removed; per-SCID fan-out |
 | `passplan-executive.alert.v1` | passplan-executive | operators, automation | SCID | 12 h | none |
 | ~~`spc-load.v1`~~ | | | | | **retired**: the load is a file path argument (BD-37) |
 | ~~`spacecraft-mode.v1`~~ | | | | | **retired**: spacecraft modes are out of scope (BD-45) |
-| ~~`procedure-run.v1`~~ | | | | | **retired**: split into `passplan-executive.task-command.v1` and `command-control.task-execution.v1` |
-| ~~`pass.v1`~~ | | | | | **retired**: split into `passplan-executive.contact-execution.v1` and `passplan-executive.dynamic-activity.v1` |
+| ~~`procedure-run.v1`~~ | | | | | **retired**: split into `passplan-executive.task.v1` and `command-control.task.v1` |
+| ~~`pass.v1`~~ | | | | | **retired**: split into `passplan-executive.contact-execution.v1`, `passplan-executive.task.v1` and `passplan-executive.dynamic-activity.v1` |
 
 The emulated RF topics (`command-control.uplink.v1`, `ground.space-uplink.v1`, `spacecraft.space-downlink.v1`,
 `ground.downlink.v1`) change only by gaining the prefix.
 
 ## 4. Why this allocation
 
-- **Commands and status are split** (`task-command` and `task-execution`), so
-  each topic has one producer. command-control also never reads its own
-  output.
-- **One topic for contact execution state.** Contact, activity and task events
-  for a spacecraft stay in one ordered stream. The archive or automation can
-  rebuild the as-run from it alone.
+- **Each producer has one `task` topic** (BD-58). `passplan-executive.task.v1` holds
+  every task event passplan-executive publishes, and `command-control.task.v1` every
+  one command-control publishes. Each topic has one producer, and
+  command-control never reads its own output.
+- **command-control acts only on `task.execute` and `task.cancel`** and ignores
+  the other event types on `passplan-executive.task.v1`.
+- **Contact and task events are in two streams.** Kafka keeps order within a
+  topic, not across topics, so the archive or automation rebuilds the as-run by
+  joining them on `contact_execution_id`, which each `task.execute` carries, and
+  the events' times.
 - **One source for dynamic lists.** passplan-executive reads only passplan-administrator's list,
   so it never has to merge Mission Planning's additions with operator edits.
 - **Dynamic list feedback is separate,** so passplan-administrator reads only what it
@@ -163,15 +170,16 @@ The emulated RF topics (`command-control.uplink.v1`, `ground.space-uplink.v1`, `
 | # | Proposal | Affects |
 |---|---|---|
 | E-1 | **Approved (BD-46), and applied here and in behavior.sysml.** Event types `producer.item.verb.version`, topics without the verb; `schedule.receive` is now `contact-schedule.update` and `dynamiclist.receive` is now `dynamic-list.update` | behavior.sysml, design §2.2 |
-| E-2 | Watchdog events passplan-executive publishes become `task.stall` / `task.recover`; command-control's events are already `task-execution.*` (BD-49), so passplan-executive's would be the only `execution.*` names left | behavior.sysml, BD-43, REQ-031, CONOPS |
+| E-2 | Watchdog events passplan-executive publishes become `task.stall` / `task.recover`; every other task event is already `task.*` (BD-58), so these would be the only `execution.*` names left | behavior.sysml, BD-43, REQ-031, CONOPS |
 | E-3 | Operator commands are `activity.start` and `activity.cancel`; `task.cancel` is only passplan-executive to command-control. This resolves the `CancelCommand` vs `task.cancel` naming | behavior.sysml |
-| E-4 | Split `procedure-run.v1` into `passplan-executive.task-command.v1` and `command-control.task-execution.v1` | design §2.2 |
-| E-5 | Replace `pass.v1` with `passplan-executive.contact-execution.v1` and `passplan-executive.dynamic-activity.v1` (7 d retention) | design §2.2 |
+| E-4 | **Approved (BD-58), and applied here and in behavior.sysml.** `procedure-run.v1` becomes `passplan-executive.task.v1`, for every task event passplan-executive publishes, and `command-control.task.v1`, for every one command-control publishes | behavior.sysml, design §2.2 |
+| E-5 | Replace the rest of `pass.v1` with `passplan-executive.contact-execution.v1` (contact and activity events) and `passplan-executive.dynamic-activity.v1` (7 d retention). Task events go to `passplan-executive.task.v1` (E-4) | design §2.2 |
 | E-6 | Operator actions over HTTP only; audit records typed `operator-action.record`; selections fanned out per SCID | design §2.2, §2.3 |
 | E-7 | Retire `spc-load.v1` and `spacecraft-mode.v1` | design §2.2, §2.2 retraction notes |
 | E-8 | `passplan-administrator.template-catalog.v1` keyed by contact type | design §2.2 |
 | E-9 | Add model items for the events marked *new* | behavior.sysml |
 | E-10 | Mission Planning's event is `dynamic-activity.add`, one activity per event, on `mission-planning.dynamic-activity.v1` (7 d, not compacted). It replaces `dynamic-list.update`, whose complete list no longer fits a first in, first out list (BD-53) | behavior.sysml (applied), design §2.2 |
+| E-11 | Drop `passplan-executive.task.start.v1`: it is published together with `task.execute`, now on the same topic, with nearly the same content (BD-58) | behavior.sysml |
 
 Once these are approved: update `docs/design.md` §2.2 and §2.3 (and drop its
 out-of-date banner for those sections), the event items in `behavior.sysml`,

@@ -244,18 +244,23 @@ planned ──due, checks pass──▶ executing ──task completes──▶ 
 execution.
 
 ```
-starting ──▶ running ──▶ complete (pass | fail | cancelled)
-             │  ▲
-       prompt│  │response (retry starts a new task execution)
-             ▼  │
-          prompting      (substate of running)
+starting ──execution begins──▶ running ──execution finishes──▶ complete (pass | fail)
 
-running:   executing ──30 s no progress──▶ stalled ──progress──▶ executing
-starting:  waiting   ──30 s no begin────▶ stalled ──task-execution.begin──▶ running
+Prompt:  executing ──prompt──▶ prompting                       (substates of running)
+Retry:   prompting ──retry──▶ retrying ──old execution finished──▶ starting (new execution)
+Cancel:  starting, running or retrying ──cancel──▶ cancelling
+         cancelling ──execution finished, or contact.stop──▶ complete (cancelled)
+
+Watchdog, after 30 s without progress, begin or finish:
+  running:     executing ──▶ stalled ──progress──▶ executing
+  starting:    waiting   ──▶ stalled ──task.begin──▶ running
+  retrying:    waiting   ──▶ stalled ──task.finish──▶ starting
+  cancelling:  waiting   ──▶ stalled ──task.finish──▶ complete (cancelled)
 ```
 
 **Watchdog** (BD-43): a task with no progress for 30 s (or no
-`task-execution.begin` within 30 s of starting) becomes `stalled`, and passplan-executive
+`task.begin` within 30 s of starting, or no confirmation of a cancel
+within 30 s) becomes `stalled`, and passplan-executive
 publishes `execution.stall` once. When progress resumes, it returns to
 `executing` and passplan-executive publishes `execution.recover`. A stalled task doesn't
 fail, and cancel, prompts and forced cancels still apply.
@@ -264,12 +269,18 @@ A **task execution** (BD-35) is one attempt by command-control (C2) to execute
 a task. It reports **step progress** k/N (N is reported when the execution
 begins and is fixed for that execution), any prompt, and a final pass, fail or
 cancelled. A task has several task executions if it is retried; the as-run
-record is each task's execution history.
+record is each task's execution history. A retry waits until command-control
+reports that the cancelled execution finished before it starts the new one, so a
+task never has two executions running; events of any execution but the current
+one are ignored (BD-56).
 
 A task ends early with **cancel** (BD-34), whether an operator cancels it,
 a prompt is answered with cancel, its bound is reached, or it can't start
 (it no longer fits or fails a pre-start check). It completes as `cancelled`
-with the reason recorded, and passplan-executive moves on to the next task. A cancelled
+with the reason recorded, and passplan-executive moves on to the next task. If
+its execution was already requested, even if it never began, the task first waits
+in `cancelling` until command-control reports that the execution finished, so the
+next task never overlaps it (BD-57). `contact.stop` ends the wait (BA-12). A cancelled
 task counts as fail.
 
 **Procedure** (BD-35): a static, spacecraft-agnostic Python script with a sequence of commands
@@ -523,8 +534,8 @@ Retired in rev. 7: spacecraft modes are out of scope for v1 (BD-45). The ID is n
 - **Flow:**
   1. The task becomes `prompting`. passplan-executive publishes the prompt and shows it in the UI; the contact's task sequence waits, and the clock keeps running.
   2. An operator or external automation responds:
-     - **retry**: passplan-executive starts a new task execution of the same task;
-     - **cancel**: the task completes as cancelled and passplan-executive moves on to the next task (BD-34).
+     - **retry**: passplan-executive cancels the prompting execution, waits until command-control reports it finished, then starts a new task execution of the same task (BD-56);
+     - **cancel**: passplan-executive cancels the execution; once command-control reports it finished, the task completes as cancelled and passplan-executive moves on to the next task (BD-34, BD-57).
 
      To stop automation in the contact, the operator holds it (OS-16).
   3. If no response arrives before the task's bound, the task is cancelled (BD-18).
@@ -534,7 +545,7 @@ Retired in rev. 7: spacecraft modes are out of scope for v1 (BD-45). The ID is n
 - **Trigger:** an operator holds an active contact execution, e.g. for an anomaly response (BD-21).
 - **Flow:**
   1. The contact execution becomes `held`. Automation starts nothing more in it; a task already running continues.
-  2. The operator drives the contact: **start** a template activity or a dynamic activity (first adding it to the dynamic list in passplan-administrator if needed), or **cancel** the running task or a planned template activity (it completes as cancelled). Pre-start checks and scope bounds still apply (BA-06).
+  2. The operator drives the contact: **start** a template activity or a dynamic activity (first adding it to the dynamic list in passplan-administrator if needed), or **cancel** the running task (it completes as cancelled once its execution has finished, and only then can the next one start, BD-57) or a planned template activity (it completes as cancelled). Pre-start checks and scope bounds still apply (BA-06).
   3. The operator **resumes**: the contact execution returns to `active`, planned template activities follow the late-start rule, then the dynamic window continues.
   4. If the contact window ends while held, the contact execution completes and is graded as usual.
 - **Outcome:** an operator can take over one contact without pausing the rest of the constellation.
@@ -576,7 +587,7 @@ system, and nothing outside the laptop is needed.
 | Contact window | AOS − 2 min to LOS + 2 min | yes, global |
 | Minimum gap between contacts of one spacecraft | 0 | yes, global |
 | Dynamic window | AOS + 60 s to LOS − 60 s | yes, per template |
-| Watchdog (no progress, or no begin) | 30 s | yes, global (per-procedure override in v2) |
+| Watchdog (no progress, no begin, or cancel not confirmed) | 30 s | yes, global (per-procedure override in v2) |
 
 High-latitude sites see polar-orbiting spacecraft on most orbits, so the default
 gives frequent contacts across six antennas. Several contact executions are
@@ -696,7 +707,7 @@ The full list of decisions and assumptions is in `docs/behavior-decisions.md`.
 - **O-4** Where load files are hosted: recommended an object store in Docker reachable by every container for the demo, and AWS S3 in production; to be decided in the detailed design.
 - **O-5** How passplan-administrator stores dynamic lists so that operator edits survive a restart, and how it handles an operator's edit that crosses an activity Mission Planning just added; to be decided in the detailed design.
 
-Decided in rev. 7: everything in `docs/behavior-decisions.md` (BD-01 to BD-55),
+Decided in rev. 7: everything in `docs/behavior-decisions.md` (BD-01 to BD-58),
 including the contact execution and task lifecycles, contact windows,
 non-overlap, scope, prompts, holds, forced cancels, grading, skip-ahead
 dynamic lists, ordered template activities (former O-1), predicted AOS/LOS timing,
@@ -721,7 +732,7 @@ Decided in rev. 5:
 | **AOS / LOS** | Acquisition / loss of signal: when the spacecraft comes into and goes out of view of the antenna |
 | **Blind acquisition** | Contacting a spacecraft outside its on-board scheduled contacts by commanding its transmitter on from the ground; a contact type |
 | **C2** | Command and control. In the demo, the command-control service |
-| **Cancel** | The one word for ending a task early: operator command, prompt response, forced cancel at the task's bound, or a task that can't start. The task completes as cancelled (counts as fail) and passplan-executive moves on (BD-34) |
+| **Cancel** | The one word for ending a task early: operator command, prompt response, forced cancel at the task's bound, or a task that can't start. The task completes as cancelled (counts as fail), once any execution of it has finished, and passplan-executive moves on (BD-34, BD-57) |
 | **Command verification** | Spacecraft telemetry confirming a command was accepted and executed |
 | **Constellation schedule** | The one active schedule: on-board schedules, dynamic lists, the contact schedule and the passplan |
 | **Contact** | Mission Planning's booking of one antenna for one spacecraft over a visibility, with AOS, LOS and a contact type |
@@ -754,14 +765,14 @@ Decided in rev. 5:
 | **Procedure argument** | A key/value pair passed to a procedure; user defined in v1, typed by argument definitions in v2 (§9.1) |
 | **Procedure catalog** | The procedures, their metadata and the contact templates maintained by passplan-administrator |
 | **Prompt** | A procedure asking for direction during a task execution; answered with retry or cancel |
-| **Retry** | Prompt response: start a new task execution of the same task |
+| **Retry** | Prompt response: cancel the prompting execution and, once it has finished, start a new task execution of the same task |
 | **SCID** | Spacecraft identifier: the target of a task execution |
 | **SOH** | State of health: real-time housekeeping telemetry |
 | **Spacecraft task** | A task whose procedure has scope spacecraft; runs only between AOS and LOS |
 | **SPC load** | Stored program command load: the mechanism for loading a schedule onto one spacecraft. In v1 generated once per day for 00:00:00Z to 23:59:59Z and uploaded by an `spc-load` activity on the dynamic list; a successful load activates it |
-| **Task** | The run of one activity in one contact execution: `starting → running (prompting) → complete (pass, fail, cancelled)` |
+| **Task** | The run of one activity in one contact execution: `starting → running (prompting) → complete (pass, fail, cancelled)`; a retry goes through `retrying` back to `starting`, and a cancel through `cancelling` to `complete` |
 | **Task execution** | One attempt by command-control to execute a task, reporting step progress k/N and a final result; a retry is a new task execution |
 | **Template activity** | An activity defined by the contact template; belongs to one contact execution and counts as fail if it doesn't run |
 | **Visibility** | A period when a spacecraft is above an antenna's horizon mask; geometry only |
 | **Visibility file** | Demo input listing predicted visibilities (spacecraft, antenna, AOS, LOS); read by the Mission Planning emulator in place of Flight Dynamics (v1) |
-| **Watchdog** | Marks a task `stalled` and raises one event when its execution reports no progress (or doesn't begin) for 30 s; clears when progress resumes; doesn't fail the task |
+| **Watchdog** | Marks a task `stalled` and raises one event when its execution reports no progress (or doesn't begin, or doesn't confirm a cancel) for 30 s; clears when progress resumes; doesn't fail the task |

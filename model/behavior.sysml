@@ -101,8 +101,9 @@ package PassPlanBehavior {
              * passplan-administrator no longer contains the activity, because an operator
              * or automation removed it (BD-26, BD-51, BD-53, REQ-005). */
     }
-    item def TaskComplete {
-        doc /* task.complete: internal to passplan-executive. An activity's task completed. */
+    item def TaskComplete :> ContactExecutionStatus {
+        doc /* task.complete: published by passplan-executive, with its other task events, when
+             * an activity's task completes; also moves the activity on (BD-58). */
         attribute result : ExecutionResult;
     }
     item def PromptRespond :> OperatorAction {
@@ -128,21 +129,21 @@ package PassPlanBehavior {
              * (operator cancel, prompt response retry or cancel, or forced cancel at the
              * task's bound) (BD-34, BD-35). */
     }
-    item def TaskExecutionBegin :> TaskExecutionStatus {
-        doc /* task-execution.begin: command-control reports the task execution began,
+    item def TaskBegin :> TaskExecutionStatus {
+        doc /* task.begin: command-control reports the task execution began,
              * with the step count N (fixed for this execution, BD-13). */
         attribute stepCount : Natural;
     }
-    item def TaskExecutionAdvance :> TaskExecutionStatus {
-        doc /* task-execution.advance: command-control reports step progress k/N. */
+    item def TaskAdvance :> TaskExecutionStatus {
+        doc /* task.advance: command-control reports step progress k/N. */
         attribute step : Natural;
     }
-    item def TaskExecutionPrompt :> TaskExecutionStatus {
-        doc /* task-execution.prompt: the procedure asks for direction, with the prompt text
+    item def TaskPrompt :> TaskExecutionStatus {
+        doc /* task.prompt: the procedure asks for direction, with the prompt text
              * (BD-20). */
     }
-    item def TaskExecutionFinish :> TaskExecutionStatus {
-        doc /* task-execution.finish: the task execution finished with a result and a
+    item def TaskFinish :> TaskExecutionStatus {
+        doc /* task.finish: the task execution finished with a result and a
              * descriptive message. */
         attribute result : ExecutionResult;
     }
@@ -154,11 +155,13 @@ package PassPlanBehavior {
     }
     item def ExecutionStall :> ContactExecutionStatus {
         doc /* execution.stall: published once by passplan-executive when a task becomes stalled:
-             * no progress for 30 s, or no task-execution.begin within 30 s (BD-43, REQ-031). */
+             * no progress for 30 s, no task.begin within 30 s, or no
+             * confirmation of a cancel within 30 s (BD-43, BD-56, BD-57, REQ-031). */
     }
     item def ExecutionRecover :> ContactExecutionStatus {
         doc /* execution.recover: published by passplan-executive when a stalled task makes
-             * progress again (BD-43). */
+             * progress again (BD-43), or when a late confirmation lets a retry go ahead
+             * (BD-56). */
     }
 
     // ---- Execution controls ----
@@ -314,24 +317,27 @@ package PassPlanBehavior {
         doc /* The run of one activity, template or dynamic, in one contact execution
              * (BD-13, BD-35, BD-41). Created when passplan-executive starts the activity, with
              * task.execute already published. The task's execution history is the
-             * as-run record. Requirements: REQ-030, REQ-031, REQ-039, REQ-042. */
+             * as-run record. A task has one current execution: the one named in its
+             * latest task.execute. Every command-control event below means an event of
+             * the current execution; an event with any other execution ID is ignored
+             * (BD-56). Requirements: REQ-030, REQ-031, REQ-039, REQ-042. */
 
         entry; then starting;
 
         state starting {
-            doc /* task.execute published; waiting for task-execution.begin. */
+            doc /* task.execute published; waiting for task.begin. */
             entry; then waiting;
             state waiting;
             state stalled {
-                doc /* No task-execution.begin within 30 s (BD-43). */
+                doc /* No task.begin within 30 s (BD-43). */
             }
             transition stallStart first waiting accept after 30 [SI::s]
                 do action publishStartStall : ExecutionStallAction then stalled;
         }
-        transition begun first starting.waiting accept TaskExecutionBegin then running;
-        transition begunAfterStall first starting.stalled accept TaskExecutionBegin
+        transition begun first starting.waiting accept TaskBegin then running;
+        transition begunAfterStall first starting.stalled accept TaskBegin
             do action publishStartRecover : ExecutionRecoverAction then running;
-        transition notBegun first starting accept f : TaskExecutionFinish
+        transition notBegun first starting accept f : TaskFinish
             if f.result != ExecutionResult::pass then complete.fail;
 
         state running {
@@ -348,32 +354,82 @@ package PassPlanBehavior {
             state stalled {
                 doc /* No progress for 30 s. Not a failure (BD-43). */
             }
-            transition advance first executing accept TaskExecutionAdvance then executing;
+            transition advance first executing accept TaskAdvance then executing;
             transition watchdog first executing accept after 30 [SI::s]
                 do action publishStall : ExecutionStallAction then stalled;
-            transition recover first stalled accept TaskExecutionAdvance
+            transition recover first stalled accept TaskAdvance
                 do action publishRecover : ExecutionRecoverAction then executing;
-            transition prompt first executing accept TaskExecutionPrompt then prompting;
-            transition promptAfterStall first stalled accept TaskExecutionPrompt
+            transition prompt first executing accept TaskPrompt then prompting;
+            transition promptAfterStall first stalled accept TaskPrompt
                 do action publishPromptRecover : ExecutionRecoverAction then prompting;
         }
 
+        // Every cancel of an execution waits for its task.finish in
+        // cancelling (BD-57). A task that never began can be cancelled too.
+        transition cancelStarting first starting accept CancelCommand
+            do action cancelBeforeBegin : TaskCancelAction then cancelling;
         transition retry first running.prompting accept r : PromptRespond
             if r.choice == PromptChoice::retry
-            do action cancelAndRetry : CancelAndRetryAction then starting;
+            do action cancelForRetry : TaskCancelAction then retrying;
         transition cancelResponse first running.prompting accept r : PromptRespond
             if r.choice == PromptChoice::cancel
-            do action cancelOnResponse : TaskCancelAction then complete.cancelled;
+            do action cancelOnResponse : TaskCancelAction then cancelling;
         transition cancelRunning first running accept CancelCommand
-            do action cancelOnCommand : TaskCancelAction then complete.cancelled;
-        transition finishPass first running accept f : TaskExecutionFinish
+            do action cancelOnCommand : TaskCancelAction then cancelling;
+        transition finishPass first running accept f : TaskFinish
             if f.result == ExecutionResult::pass then complete.pass;
-        transition finishFail first running accept f : TaskExecutionFinish
+        transition finishFail first running accept f : TaskFinish
             if f.result == ExecutionResult::fail then complete.fail;
+
+        state retrying {
+            doc /* Prompt answered retry and task.cancel published; waiting for the
+                 * current execution's task.finish. The new execution starts
+                 * only after it, so a task never has two executions running (BD-56). */
+            entry; then waiting;
+            state waiting;
+            state stalled {
+                doc /* The cancel wasn't confirmed within 30 s (BD-43, BD-56). */
+            }
+            transition stallRetry first waiting accept after 30 [SI::s]
+                do action publishRetryStall : ExecutionStallAction then stalled;
+        }
+        // Any result confirms that the old execution is over.
+        transition retryConfirmed first retrying.waiting accept TaskFinish
+            do action executeRetry : RetryAction then starting;
+        transition retryConfirmedAfterStall first retrying.stalled accept TaskFinish
+            do action recoverAndRetry : RecoverAndRetryAction then starting;
+        // The old execution's task.cancel is already published, so none is sent here.
+        transition cancelRetrying first retrying accept CancelCommand then cancelling;
+
+        state cancelling {
+            doc /* task.cancel published; waiting for the current execution's
+                 * task.finish. The task isn't complete, so nothing else
+                 * starts in this contact execution (BD-57). */
+            entry; then waiting;
+            state waiting;
+            state stalled {
+                doc /* The cancel wasn't confirmed within 30 s (BD-43, BD-57). */
+            }
+            transition stallCancel first waiting accept after 30 [SI::s]
+                do action publishCancelStall : ExecutionStallAction then stalled;
+        }
+        // Any result confirms that the execution is over; the task was cancelled.
+        transition cancelConfirmed first cancelling accept TaskFinish
+            then complete.cancelled;
+
+        // contact.stop ends the wait: no other task of this contact follows (BA-12).
+        // It is also the bound of ground tasks (BD-18).
+        transition stopStarting first starting accept ContactStop
+            do action cancelStartingAtStop : TaskCancelAction then complete.cancelled;
+        transition stopRunning first running accept ContactStop
+            do action cancelRunningAtStop : TaskCancelAction then complete.cancelled;
+        transition stopRetrying first retrying accept ContactStop then complete.cancelled;
+        transition stopCancelling first cancelling accept ContactStop then complete.cancelled;
 
         state complete {
             doc /* Result pass, fail or cancelled, with a reason (the execution's
-                 * message, operator cancel, prompt response, or bound reached).
+                 * message, operator cancel, prompt response, or bound reached), and
+                 * whether a cancel was left unconfirmed at contact.stop (BA-12).
                  * Cancelled counts as fail in grading (BD-34). Publishes task.complete
                  * to its activity. */
             state pass;
@@ -386,8 +442,9 @@ package PassPlanBehavior {
         doc /* One attempt by command-control to execute a task (BD-35). A retry is a
              * new task execution. A duplicate task.execute with a known execution ID
              * is ignored (REQ-030). Prompt responses don't reach the execution:
-             * passplan-executive sends task.cancel (cancel), or task.cancel then a new
-             * task.execute (retry). */
+             * passplan-executive sends task.cancel for both cancel and retry. On retry it
+             * sends a new task.execute only after this execution's
+             * task.finish (BD-56). */
 
         attribute lastStep : Boolean { doc /* The verified step was step N. */ }
         attribute recoverable : Boolean { doc /* The procedure can recover from the failed step itself. */ }
@@ -425,7 +482,7 @@ package PassPlanBehavior {
         transition cancelledRunning first running accept TaskCancel then complete.cancelled;
 
         state complete {
-            doc /* task-execution.finish published with pass, fail or cancelled and a message. */
+            doc /* task.finish published with pass, fail or cancelled and a message. */
             state pass;
             state fail;
             state cancelled;
@@ -510,11 +567,17 @@ package PassPlanBehavior {
         doc /* Publish task.cancel for the task's current execution. */
         out request : TaskCancel;
     }
-    action def CancelAndRetryAction {
-        doc /* Prompt answered retry: publish task.cancel for the current execution,
-             * then task.execute with a new execution ID for the same task. */
-        out cancelRequest : TaskCancel;
-        out executeRequest : TaskExecute;
+    action def RetryAction {
+        doc /* The cancelled execution has finished: publish task.execute with a new
+             * execution ID for the same task, which becomes its current execution
+             * (BD-56). */
+        out request : TaskExecute;
+    }
+    action def RecoverAndRetryAction {
+        doc /* As RetryAction, after a stall: publish execution.recover, then
+             * task.execute. */
+        out recovery : ExecutionRecover;
+        out request : TaskExecute;
     }
     action def MarkRemovalAction {
         doc /* Set removalRequested; the running task is not affected (BD-26). */
@@ -556,10 +619,10 @@ package PassPlanBehavior {
             doc /* Template activities timed from AOS, in template order. */
             occurrence aosActivity[0..*] {
                 message execute of TaskExecute from passplanExecutive to commandControl;
-                message begin of TaskExecutionBegin from commandControl to passplanExecutive;
-                message advance[0..*] of TaskExecutionAdvance from commandControl to passplanExecutive;
-                message finish of TaskExecutionFinish from commandControl to passplanExecutive;
-                message taskStatus of ContactExecutionStatus from passplanExecutive to missionPlanning;
+                message begin of TaskBegin from commandControl to passplanExecutive;
+                message advance[0..*] of TaskAdvance from commandControl to passplanExecutive;
+                message finish of TaskFinish from commandControl to passplanExecutive;
+                message taskStatus of TaskComplete from passplanExecutive to missionPlanning;
                 first execute then begin;
                 first begin then advance;
                 first advance then finish;
@@ -572,10 +635,10 @@ package PassPlanBehavior {
                  * (BD-53). listStatus is sent only when the task passed (REQ-037). */
             occurrence dynamicActivity[0..*] {
                 message execute of TaskExecute from passplanExecutive to commandControl;
-                message begin of TaskExecutionBegin from commandControl to passplanExecutive;
-                message advance[0..*] of TaskExecutionAdvance from commandControl to passplanExecutive;
-                message finish of TaskExecutionFinish from commandControl to passplanExecutive;
-                message taskStatus of ContactExecutionStatus from passplanExecutive to missionPlanning;
+                message begin of TaskBegin from commandControl to passplanExecutive;
+                message advance[0..*] of TaskAdvance from commandControl to passplanExecutive;
+                message finish of TaskFinish from commandControl to passplanExecutive;
+                message taskStatus of TaskComplete from passplanExecutive to missionPlanning;
                 message listStatus[0..1] of ContactExecutionStatus from passplanExecutive to passplanAdministrator;
                 first execute then begin;
                 first begin then advance;
@@ -589,10 +652,10 @@ package PassPlanBehavior {
             doc /* Template activities timed from LOS, in template order. */
             occurrence losActivity[0..*] {
                 message execute of TaskExecute from passplanExecutive to commandControl;
-                message begin of TaskExecutionBegin from commandControl to passplanExecutive;
-                message advance[0..*] of TaskExecutionAdvance from commandControl to passplanExecutive;
-                message finish of TaskExecutionFinish from commandControl to passplanExecutive;
-                message taskStatus of ContactExecutionStatus from passplanExecutive to missionPlanning;
+                message begin of TaskBegin from commandControl to passplanExecutive;
+                message advance[0..*] of TaskAdvance from commandControl to passplanExecutive;
+                message finish of TaskFinish from commandControl to passplanExecutive;
+                message taskStatus of TaskComplete from passplanExecutive to missionPlanning;
                 first execute then begin;
                 first begin then advance;
                 first advance then finish;
@@ -623,10 +686,10 @@ package PassPlanBehavior {
         part operator : SpacecraftOperator;
 
         message executeTask of TaskExecute from passplanExecutive to commandControl;
-        message begin of TaskExecutionBegin from commandControl to passplanExecutive;
-        message finishFail of TaskExecutionFinish from commandControl to passplanExecutive;
+        message begin of TaskBegin from commandControl to passplanExecutive;
+        message finishFail of TaskFinish from commandControl to passplanExecutive;
         message taskFailed of ContactExecutionStatus from passplanExecutive to operator;
-        message taskFailedRecord of ContactExecutionStatus from passplanExecutive to missionPlanning;
+        message taskFailedRecord of TaskComplete from passplanExecutive to missionPlanning;
         message executeNextTask of TaskExecute from passplanExecutive to commandControl;
 
         first executeTask then begin;
@@ -637,29 +700,32 @@ package PassPlanBehavior {
     }
 
     occurrence def PromptRetry {
-        doc /* OS-15: a procedure prompts and an Operator answers retry. Answered with
+        doc /* OS-15: a procedure prompts and an Operator answers retry. The new
+             * execution starts only after command-control reports that the old one
+             * finished (BD-56). Answered with
              * cancel instead, passplan-executive sends task.cancel, the task completes as
-             * cancelled, and passplan-executive moves on to the next task (BD-34). The responder
+             * cancelled when the execution finishes, and passplan-executive moves on to the
+             * next task (BD-34, BD-57). The responder
              * may be external automation instead of the Operator. */
         part passplanExecutive : PassPlanExecutive;
         part commandControl : CommandControlEmulator;
         part operator : SpacecraftOperator;
 
-        message begin of TaskExecutionBegin from commandControl to passplanExecutive;
-        message prompt of TaskExecutionPrompt from commandControl to passplanExecutive;
+        message begin of TaskBegin from commandControl to passplanExecutive;
+        message prompt of TaskPrompt from commandControl to passplanExecutive;
         message showPrompt of ContactExecutionStatus from passplanExecutive to operator;
         message respond of PromptRespond from operator to passplanExecutive;
         message cancelExecution of TaskCancel from passplanExecutive to commandControl;
-        message cancelled of TaskExecutionFinish from commandControl to passplanExecutive;
+        message cancelled of TaskFinish from commandControl to passplanExecutive;
         message retryExecution of TaskExecute from passplanExecutive to commandControl;
-        message newBegin of TaskExecutionBegin from commandControl to passplanExecutive;
+        message newBegin of TaskBegin from commandControl to passplanExecutive;
 
         first begin then prompt;
         first prompt then showPrompt;
         first showPrompt then respond;
         first respond then cancelExecution;
         first cancelExecution then cancelled;
-        first cancelExecution then retryExecution;
+        first cancelled then retryExecution;
         first retryExecution then newBegin;
     }
 
@@ -674,11 +740,11 @@ package PassPlanBehavior {
         message heldStatus of ContactExecutionStatus from passplanExecutive to operator;
         message cancelCommand of CancelCommand from operator to passplanExecutive;
         message cancelExecution of TaskCancel from passplanExecutive to commandControl;
-        message cancelled of TaskExecutionFinish from commandControl to passplanExecutive;
+        message cancelled of TaskFinish from commandControl to passplanExecutive;
         message startCommand of ActivityStartCommand from operator to passplanExecutive;
         message executeTask of TaskExecute from passplanExecutive to commandControl;
-        message begin of TaskExecutionBegin from commandControl to passplanExecutive;
-        message finish of TaskExecutionFinish from commandControl to passplanExecutive;
+        message begin of TaskBegin from commandControl to passplanExecutive;
+        message finish of TaskFinish from commandControl to passplanExecutive;
         message resume of ContactResume from operator to passplanExecutive;
         message automatedStatus of ContactExecutionStatus from passplanExecutive to operator;
 
@@ -703,10 +769,10 @@ package PassPlanBehavior {
         part commandControl : CommandControlEmulator;
 
         message executeA of TaskExecute from passplanExecutive to commandControl;
-        message beginA of TaskExecutionBegin from commandControl to passplanExecutive;
-        message finishA of TaskExecutionFinish from commandControl to passplanExecutive;
+        message beginA of TaskBegin from commandControl to passplanExecutive;
+        message finishA of TaskFinish from commandControl to passplanExecutive;
         message executeLate of TaskExecute from passplanExecutive to commandControl;
-        message beginB of TaskExecutionBegin from commandControl to passplanExecutive;
+        message beginB of TaskBegin from commandControl to passplanExecutive;
 
         first executeA then beginA;
         first beginA then finishA;
@@ -716,21 +782,22 @@ package PassPlanBehavior {
 
     occurrence def ForcedCancelAtLos {
         doc /* BD-18: a spacecraft task is still running at LOS. passplan-executive cancels it;
-             * the task completes as cancelled with reason "bound reached". */
+             * once command-control reports the execution finished, the task completes as
+             * cancelled with reason "bound reached" (BD-57). */
         part passplanExecutive : PassPlanExecutive;
         part commandControl : CommandControlEmulator;
         part operator : SpacecraftOperator;
 
         message executeTask of TaskExecute from passplanExecutive to commandControl;
-        message begin of TaskExecutionBegin from commandControl to passplanExecutive;
+        message begin of TaskBegin from commandControl to passplanExecutive;
         message cancelAtLos of TaskCancel from passplanExecutive to commandControl;
-        message cancelled of TaskExecutionFinish from commandControl to passplanExecutive;
+        message cancelled of TaskFinish from commandControl to passplanExecutive;
         message taskCancelled of ContactExecutionStatus from passplanExecutive to operator;
 
         first executeTask then begin;
         first begin then cancelAtLos;
         first cancelAtLos then cancelled;
-        first cancelAtLos then taskCancelled;
+        first cancelled then taskCancelled;
     }
 
     occurrence def OverlapRejection {
@@ -759,8 +826,8 @@ package PassPlanBehavior {
         message open2 of ContactStart from passplanExecutive to passplanExecutive;
         message executeTeardown1 of TaskExecute from passplanExecutive to commandControl;
         message executeSetup2 of TaskExecute from passplanExecutive to commandControl;
-        message finishTeardown1 of TaskExecutionFinish from commandControl to passplanExecutive;
-        message finishSetup2 of TaskExecutionFinish from commandControl to passplanExecutive;
+        message finishTeardown1 of TaskFinish from commandControl to passplanExecutive;
+        message finishSetup2 of TaskFinish from commandControl to passplanExecutive;
         message close1 of ContactStop from passplanExecutive to passplanExecutive;
 
         first open2 then executeSetup2;
@@ -788,8 +855,8 @@ package PassPlanBehavior {
         message setManual of DynamicListModeSet from operator to passplanExecutive;
         message startCommand of ActivityStartCommand from operator to passplanExecutive;
         message executeTask of TaskExecute from passplanExecutive to commandControl;
-        message begin of TaskExecutionBegin from commandControl to passplanExecutive;
-        message finish of TaskExecutionFinish from commandControl to passplanExecutive;
+        message begin of TaskBegin from commandControl to passplanExecutive;
+        message finish of TaskFinish from commandControl to passplanExecutive;
         message listStatus of ContactExecutionStatus from passplanExecutive to passplanAdministrator;
         message shorterList of DynamicListUpdate from passplanAdministrator to passplanExecutive;
 
