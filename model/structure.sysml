@@ -52,10 +52,10 @@ package PassPlanStructure {
              * Exactly one template per contact type. */
     }
     item def ProcedureCatalogChange {
-        doc /* A procedure was published, updated or retired. */
+        doc /* A procedure was created, updated or retired. */
     }
     item def TemplateCatalogChange {
-        doc /* A contact template was published, updated or retired. */
+        doc /* A contact template was created, updated or retired. */
     }
     item def TaskExecuteRequest {
         doc /* Start a task execution (BD-35): task ID, execution ID (idempotency key;
@@ -87,6 +87,10 @@ package PassPlanStructure {
     item def ContactExecutionStatus {
         doc /* A contact execution or task state change (including prompting, held,
              * grade, contact rejection and watchdog), with time, actor and reason. */
+    }
+    item def ActivityRemoval {
+        doc /* An activity an Operator or external automation removed from a dynamic
+             * list, with its unique ID, the actor and the reason (BD-73). */
     }
     item def PassplanView {
         doc /* Read model for the UI: the passplan (upcoming contact executions with
@@ -129,10 +133,15 @@ package PassPlanStructure {
              * a spacecraft after every change (BD-51). */
         out item dynamicList : DynamicList;
     }
-    port def DynamicActivityFeed {
+    port def ActivityFeed {
         doc /* Events. Mission Planning adds activities, including the daily spc-load
              * (BD-36). It only adds, first in, first out (BD-53). */
         out item activity : DynamicActivity;
+    }
+    port def ActivityRemovalFeed {
+        doc /* Events. passplan-administrator reports each activity an Operator or external
+             * automation removes from a dynamic list (BD-73). */
+        out item activityRemoval : ActivityRemoval;
     }
     port def ContactRequestIntake {
         doc /* Events. Mission Planning receives contact requests. */
@@ -240,9 +249,11 @@ package PassPlanStructure {
              * and metadata) and contact templates; every other application only reads
              * them (BD-50). Owns the content of the dynamic lists allocated to the
              * spacecraft and is passplan-executive's only source for them (BD-51). Doesn't use
-             * DynamicListMode, which governs execution only (BD-52). */
+             * DynamicListMode, which governs execution only (BD-52). Reports the
+             * activities an Operator removes (BD-73). */
         port catalog : CatalogService;
-        port addedActivities : ~DynamicActivityFeed;
+        port addedActivities : ~ActivityFeed;
+        port activityRemovals : ActivityRemovalFeed;
         port dynamicLists : DynamicListFeed;
         port dynamicListApi : DynamicListApi;
         port executionEvents : ~ContactExecutionFeed;
@@ -255,7 +266,8 @@ package PassPlanStructure {
              * antenna and contact type, the daily SPC load and its spc-load dynamic
              * activity (BD-36), other dynamic activities; answers contact requests. */
         port scheduleFeed : ContactScheduleFeed;
-        port addedActivities : DynamicActivityFeed;
+        port addedActivities : ActivityFeed;
+        port activityRemovals : ~ActivityRemovalFeed;
         port contactRequests : ContactRequestIntake;
         port catalog : ~CatalogService;
         port spacecraftState : ~SpacecraftStateFeed;
@@ -349,6 +361,7 @@ package PassPlanStructure {
         connect missionPlanning.scheduleFeed to passplanExecutive.contactSchedule;
         connect missionPlanning.scheduleFeed to ground.contactSchedule;
         connect missionPlanning.addedActivities to passplanAdministrator.addedActivities;
+        connect passplanAdministrator.activityRemovals to missionPlanning.activityRemovals;
         connect passplanAdministrator.dynamicLists to passplanExecutive.dynamicLists;
         connect missionPlanning.contactRequests to passplanExecutive.contactRequests;
 

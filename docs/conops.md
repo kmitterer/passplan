@@ -121,7 +121,7 @@ A loosely coupled, event-driven contact orchestrator:
 ┌──────────────────┐                           ┌───────────────────────┐                           ┌─────────────────┐
 │                  │ ── dynamic activities ──▶ │                       │                           │                 │
 │                  │                           │passplan-administrator │ ◀── dynamic list edits ── │                 │
-│                  │ ◀─────── catalog ──────── │                       │                           │                 │
+│                  │ ◀─── catalog, removals ───│                       │                           │                 │
 │                  │                           └───────────────────────┘                           │                 │
 │                  │                                 │           ▲                                 │   passplan UI   │
 │     Mission      │         catalog, dynamic lists  │           │ completed activities            │  (operators),   │
@@ -130,7 +130,7 @@ A loosely coupled, event-driven contact orchestrator:
 │                  │                           ┌───────────────────────┐                           │                 │
 │                  │ ─── contact schedule ───▶ │                       │ ◀── actions, responses ── │                 │
 │                  │                           │  passplan-executive   │                           │                 │
-│                  │ ◀─── contact requests ─── │                       │ ─ contact, task status ─▶ │                 │
+│                  │ ◀─ requests, completions ─│                       │ ─ contact, task status ─▶ │                 │
 └──────────────────┘                           └───────────────────────┘                           └─────────────────┘
                                                      │           ▲
                                task execute, cancel  │           │ task execution status (steps, prompts,
@@ -156,12 +156,12 @@ behavior model (see `docs/design.md` §13).
 |---|---|---|
 | A-01 | **Flight Director / Ops Lead** | Owns operations; approves hazardous procedures; pauses and resumes passplan for a selection of spacecraft |
 | A-02 | **Spacecraft Operator** | Watches contact executions in the UI; switches a selection of spacecraft between automated and manual DynamicListMode; adds, removes and reorders activities on the dynamic lists (in passplan-administrator), and so sets their priority; holds a contact execution and starts or cancels or skips its tasks; answers prompts |
-| A-03 | **Mission Planning** (system) | Requests contacts from GEP providers over the visibilities computed by Flight Dynamics, and schedules them; maps each to an antenna; assigns each a contact type; builds per-spacecraft SPC loads; adds activities to the end of the dynamic lists in passplan-administrator (BD-53); answers contact requests |
+| A-03 | **Mission Planning** (system) | Requests contacts from GEP providers over the visibilities computed by Flight Dynamics, and schedules them; maps each to an antenna; assigns each a contact type; builds per-spacecraft SPC loads; adds activities to the end of the dynamic lists in passplan-administrator (BD-53), and learns by activity ID when each is complete or removed (BD-72, BD-73); answers contact requests |
 | A-04 | **Command-control service** (system) | Runs procedures on request: steps through each procedure's commands and telemetry checks against the target spacecraft; reports step progress, prompts and results; sends commands; receives and decodes telemetry; reports spacecraft state |
 | A-05 | **Ground Station Network** (system) | Sites with antennas (GEPs); provides the link during a contact; reports AOS and LOS |
 | A-06 | **Spacecraft** (system, *n*) | Executes commands and its on-board schedule; produces telemetry, including SOH and command verification (whether each command was accepted and executed), while its transmitter is on |
 | A-07 | **Demo Operator** (demo only) | Starts and resets the demo, sets the scenario and clock speed, injects faults |
-| A-08 | **passplan-administrator** (system) | Has sole responsibility for the catalog of procedures (scripts and metadata) and contact templates (BD-50), and for the content of the dynamic lists (BD-51); serves them to passplan-executive, Mission Planning and command-control; publishes catalog changes |
+| A-08 | **passplan-administrator** (system) | Has sole responsibility for the catalog of procedures (scripts and metadata) and contact templates (BD-50), and for the content of the dynamic lists (BD-51); serves them to passplan-executive, Mission Planning and command-control; publishes catalog changes; reports activities an operator removed to Mission Planning (BD-73) |
 | A-09 | **External automation** (system) | Optional software outside passplan that responds to prompts and manages dynamic lists on the operator's behalf, under the same authorization rules as an operator |
 
 ### 4.3 Key concepts
@@ -250,12 +250,13 @@ Prompt:  executing ──prompt──▶ prompting                       (substa
 Retry:   prompting ──retry──▶ retrying ──old execution finished──▶ starting (new execution)
 Cancel:  starting, running or retrying ──cancel──▶ cancelling
          cancelling ──execution finished, or contact.stop──▶ complete (cancelled)
+         cancelling ──execution passed before the cancel took effect──▶ complete (pass)
 
 Watchdog, after 30 s without progress, begin or finish:
   running:     executing ──▶ stalled ──progress──▶ executing
   starting:    waiting   ──▶ stalled ──task.begin──▶ running
   retrying:    waiting   ──▶ stalled ──task.finish──▶ starting
-  cancelling:  waiting   ──▶ stalled ──task.finish──▶ complete (cancelled)
+  cancelling:  waiting   ──▶ stalled ──task.finish──▶ complete (cancelled, or pass)
 ```
 
 **Watchdog** (BD-43): a task with no progress for 30 s (or no
@@ -280,8 +281,9 @@ a prompt is answered with cancel, its bound is reached, or it can't start
 with the reason recorded, and passplan-executive moves on to the next task. If
 its execution was already requested, even if it never began, the task first waits
 in `cancelling` until command-control reports that the execution finished, so the
-next task never overlaps it (BD-57). `contact.stop` ends the wait (BA-12). A cancelled
-task counts as fail.
+next task never overlaps it (BD-57). `contact.stop` ends the wait (BD-59). If the
+execution passed before the cancel took effect, the task completes as pass
+(BD-60). A cancelled task counts as fail.
 
 **Procedure** (BD-35): a static, spacecraft-agnostic Python script with a sequence of commands
 and telemetry checks. command-control runs it step by step: it sends a
@@ -428,14 +430,15 @@ spacecraft's **on-board schedule**. Where load files are hosted is open (O-4).
 - **Flow** (BD-51 to BD-53):
   1. passplan-administrator updates the dynamic list allocated to the spacecraft. An activity from Mission Planning goes at the end (first in, first out); the operator then orders the list by priority.
   2. It publishes the complete list to passplan-executive, which validates each activity against the catalog: the procedure exists.
-  3. When a dynamic activity's task later passes, passplan-executive publishes the completion. passplan-administrator drops the activity and publishes the shorter list.
+  3. When a dynamic activity's task later passes, passplan-executive publishes `activity.complete` with the activity ID (BD-72). passplan-administrator drops the activity and publishes the shorter list; Mission Planning learns that the activity is done. A task that doesn't pass sends nothing, and the activity stays on the list.
+  4. When an operator or external automation removes an activity, passplan-administrator publishes `activity.remove`, and Mission Planning logs it (BD-73).
 - **Outcome:** the UI shows the current dynamic list allocated to each spacecraft, with a validity mark on each activity and expired SPC loads marked (BD-54).
 
 ### OS-03 Upload an SPC load
 - **Trigger:** Mission Planning finishes the daily schedule and adds an `spc-load` activity to the dynamic list allocated to spacecraft *s* (BD-36).
 - **Flow:**
   1. passplan-administrator puts the activity at the end of the list and sends the list to passplan-executive (OS-02). The operator moves it up if it should run before other activities (BD-53).
-  2. In the dynamic window of the next contact, passplan-executive starts `spc-load` when it is the first activity in the list that fits (in manual mode, the operator starts it). When the task passes, it leaves the list and the load's schedule is active on board.
+  2. In the dynamic window of the next contact, passplan-executive starts `spc-load` when it is the first activity in the list that fits (in manual mode, the operator starts it). When the task passes, it leaves the list and the load's schedule is active on board. passplan-executive's `activity.complete` tells Mission Planning, which uses it to track the on-board schedule (BD-72).
   3. If the upload fails or doesn't run, the task stays on the list for the next contact. If it is still on the list and no contact remains before 00:00:00Z of the day the load covers, passplan-executive raises an alert and requests a contact from Mission Planning.
   4. Once the day the load covers has ended, the load is **expired**: passplan-executive refuses to start it, in either DynamicListMode, and marks it expired on the list until the operator removes it (BD-54).
 - **Outcome:** the spacecraft runs the latest schedule, and the active `schedule_version` is visible in spacecraft state.
@@ -456,7 +459,7 @@ spacecraft's **on-board schedule**. Where load files are hosted is open (O-4).
      If a check fails, the task doesn't start: a template activity is cancelled (counts as fail); a dynamic activity stays on the list (BD-29).
   6. A template activity whose start time passes while another task runs starts late if it still fits; otherwise it is cancelled (BD-17).
   7. Tasks still running at their bound are cancelled (BD-18).
-  8. At `contact.stop` (LOS + 2 min) the contact execution becomes `complete` and is graded pass or fail.
+  8. At `contact.stop` (LOS + 2 min) the contact execution becomes `complete` and is graded pass or fail. passplan-executive reports the grade to Mission Planning, with the result of every template activity, including those that never started (BD-71).
 - **Outcome:** routine contacts run without operator action, and every task has a result and reason.
 
 ### OS-05 Execute a contact (spacecraft in manual mode)
@@ -532,7 +535,7 @@ Retired in rev. 7: spacecraft modes are out of scope for v1 (BD-45). The ID is n
 ### OS-15 Respond to a procedure prompt
 - **Trigger:** a running procedure prompts for direction (BD-20).
 - **Flow:**
-  1. The task becomes `prompting`. passplan-executive publishes the prompt and shows it in the UI; the contact's task sequence waits, and the clock keeps running.
+  1. The task becomes `prompting`. passplan-executive shows the prompt in the UI and publishes it as `task.prompt` for external automation (BD-69); the contact's task sequence waits, and the clock keeps running.
   2. An operator or external automation responds:
      - **retry**: passplan-executive cancels the prompting execution, waits until command-control reports it finished, then starts a new task execution of the same task (BD-56);
      - **cancel**: passplan-executive cancels the execution; once command-control reports it finished, the task completes as cancelled and passplan-executive moves on to the next task (BD-34, BD-57).
@@ -564,7 +567,7 @@ system, and nothing outside the laptop is needed.
 |---|---|
 | **passplan-executive** | The orchestrator, the system under demonstration. Built Kubernetes-ready (health, metrics, graceful shutdown), but run under Compose for the demo |
 | **passplan-ui** | Operator web UI (OS-12), served to the laptop's browser |
-| **passplan-administrator** | Procedure and template catalog: spacecraft-agnostic Python procedures, their metadata, and contact templates. Serves them by API and publishes catalog changes. Also manages the dynamic lists: takes activities from Mission Planning and operator edits, and publishes the complete list to passplan-executive (BD-51) |
+| **passplan-administrator** | Procedure and template catalog: spacecraft-agnostic Python procedures, their metadata, and contact templates. Serves them by API and publishes catalog changes. Also manages the dynamic lists: takes activities from Mission Planning and operator edits, and publishes the complete list to passplan-executive (BD-51). Reports activities an operator removed to Mission Planning (BD-73) |
 | **mission-planning** (emulator) | Reads the scenario's **visibility files** (predicted AOS and LOS for each spacecraft–antenna pair) in place of Flight Dynamics (BD-33); schedules non-overlapping contacts with antenna and contact type; builds the daily SPC load per spacecraft and adds an `spc-load` activity to the dynamic list allocated to it (BD-36); adds other dynamic activities; answers contact requests |
 | **command-control** (emulator) | Combined commanding and telemetry. Runs procedures from passplan-administrator (sequences of commands and telemetry checks) on request events, given task and execution IDs, procedure ID, arguments and SCID; reports step progress, prompts and results for each task execution; accepts cancel; can run several in parallel; sends commands through ground; decodes telemetry; publishes spacecraft state; can inject procedure failures and prompts |
 | **spacecraft** (emulator) | *n* vehicles. Each one executes commands and its on-board schedule, models its battery, storage and transmitter, and generates telemetry: SOH and **command verification**. Can inject faults (command rejection) |
@@ -679,9 +682,11 @@ These capabilities are decided as out of scope for v1. They get CAP IDs and requ
 | Gate tasks on reported signal lock and other constraint handling | Timing from predicted AOS/LOS only | BD-30 |
 | Checkpoints in the dynamic list | None | BD-22 |
 | Extensions to prioritize and groom the dynamic list | Mission Planning adds at the end; operators order the list | BD-53 |
+| Mission Planning acting on an activity an operator removed, e.g. replanning | Mission Planning only logs it | BD-73 |
 | A manual mode for list management functions | Management works the same in either DynamicListMode | BD-52 |
 | Spacecraft-mode awareness (mode in telemetry, procedure `modes`, mode pre-start check, mode-change handling) | Spacecraft modes ignored | BD-45 |
 | Per-procedure watchdog timeout in the procedure metadata | One global watchdog timeout (default 30 s) | BD-43 |
+| A limit on the wait for an unconfirmed cancel, so later activities such as `tx-off` can still run | The contact waits until `contact.stop` | BD-59 |
 | Flight Dynamics as a separate set of services (orbit determination, propagation, visibility computation) | Scenario visibility files read by the Mission Planning emulator | BD-33 |
 | Continuous planning and scheduling, with the latest load generated at a fixed offset before every contact | Schedule generated and loaded once per day; runs 00:00:00Z to 23:59:59Z; uploaded by an `spc-load` dynamic activity | BD-36 |
 | Track planned vs active schedule versions | A successful SPC load activates its schedule; `schedule_version` is carried | BD-06 |
@@ -707,7 +712,7 @@ The full list of decisions and assumptions is in `docs/behavior-decisions.md`.
 - **O-4** Where load files are hosted: recommended an object store in Docker reachable by every container for the demo, and AWS S3 in production; to be decided in the detailed design.
 - **O-5** How passplan-administrator stores dynamic lists so that operator edits survive a restart, and how it handles an operator's edit that crosses an activity Mission Planning just added; to be decided in the detailed design.
 
-Decided in rev. 7: everything in `docs/behavior-decisions.md` (BD-01 to BD-58),
+Decided in rev. 7: everything in `docs/behavior-decisions.md` (BD-01 to BD-73),
 including the contact execution and task lifecycles, contact windows,
 non-overlap, scope, prompts, holds, forced cancels, grading, skip-ahead
 dynamic lists, ordered template activities (former O-1), predicted AOS/LOS timing,
@@ -732,7 +737,7 @@ Decided in rev. 5:
 | **AOS / LOS** | Acquisition / loss of signal: when the spacecraft comes into and goes out of view of the antenna |
 | **Blind acquisition** | Contacting a spacecraft outside its on-board scheduled contacts by commanding its transmitter on from the ground; a contact type |
 | **C2** | Command and control. In the demo, the command-control service |
-| **Cancel** | The one word for ending a task early: operator command, prompt response, forced cancel at the task's bound, or a task that can't start. The task completes as cancelled (counts as fail), once any execution of it has finished, and passplan-executive moves on (BD-34, BD-57) |
+| **Cancel** | The one word for ending a task early: operator command, prompt response, forced cancel at the task's bound, or a task that can't start. The task completes as cancelled (counts as fail), once any execution of it has finished, and passplan-executive moves on (BD-34, BD-57). If the execution passed before the cancel took effect, the task completes as pass (BD-60) |
 | **Command verification** | Spacecraft telemetry confirming a command was accepted and executed |
 | **Constellation schedule** | The one active schedule: on-board schedules, dynamic lists, the contact schedule and the passplan |
 | **Contact** | Mission Planning's booking of one antenna for one spacecraft over a visibility, with AOS, LOS and a contact type |

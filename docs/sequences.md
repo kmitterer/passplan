@@ -1,18 +1,22 @@
 # passplan sequence diagrams
 
-Drawn from the ten sequences (`occurrence def`) in `model/behavior.sysml`. The
+Drawn from the eleven sequences (`occurrence def`) in `model/behavior.sysml`. The
 model is the source of truth: change it first, then update the diagram here.
 
 **How to read them**
-- **Solid arrow:** an event on Kafka, with its full event type (BD-46).
+- **Solid arrow:** an event on Kafka, with its full event type (BD-46). Events from
+  either passplan application start with `passplan` (BD-70); the arrow shows which
+  one issues it.
 - **Dashed arrow:** an operator request over HTTP, or an update shown in the UI.
 - **Asterisk (\*):** the name is proposed in `docs/event-catalog.md` and not yet
   approved. Where passplan-executive reports status, the model has only a generic
   `ContactExecutionStatus`.
 - **par / and:** the model sets no order between these branches.
 - **loop** repeats, and **opt** happens only if its condition holds.
-- **passplan-executive to itself:** `contact.start` and `contact.stop`. Where the contact
-  executor runs is still open (O-3).
+- **Two arrows with the same event** in a par block: one event with two consumers.
+- **passplan-executive to itself:** `contact.start` and `contact.stop` (where the contact
+  executor runs is still open, O-3), and `task.complete`, which moves the activity on
+  and is also the task record for the archive and observers.
 
 | # | Sequence | Shows |
 |---|---|---|
@@ -26,6 +30,7 @@ model is the source of truth: change it first, then update the diagram here.
 | 8 | [OverlappingContactWindows](#8-overlappingcontactwindows) | Teardown of one contact overlaps setup of the next |
 | 9 | [ManualDynamicList](#9-manualdynamiclist) | Mission Planning adds an activity; the operator reorders the list and starts an activity from it |
 | 10 | [PauseAndResume](#10-pauseandresume) | The Ops Lead pauses a spacecraft, then resumes it |
+| 11 | [RemoveActivity](#11-removeactivity) | The operator removes an activity Mission Planning added |
 
 ## 1. NominalContact
 
@@ -46,81 +51,88 @@ sequenceDiagram
     participant CC as command-control
     par
         MP->>PE: mission-planning.contact-schedule.update.v1
-        PA->>PE: passplan-administrator.template.publish.v1 *
+        PA->>PE: passplan.template.update.v1
     and
-        MP->>PA: mission-planning.dynamic-activity.add.v1 *
-        PA->>PE: passplan-administrator.dynamic-list.update.v1
+        MP->>PA: mission-planning.activity.add.v1
+        PA->>PE: passplan.dynamic-list.update.v1
     end
-    PE->>PE: passplan-executive.contact.start.v1
+    PE->>PE: passplan.contact.start.v1
     Note over MP,CC: Phase 1: AOS activities
     loop Each template activity timed from AOS
-        PE->>CC: passplan-executive.task.execute.v1
+        PE->>CC: passplan.task.execute.v1
         CC->>PE: command-control.task.begin.v1
         loop Each step
             CC->>PE: command-control.task.advance.v1
         end
         CC->>PE: command-control.task.finish.v1
-        PE->>MP: passplan-executive.task.complete.v1
+        PE->>PE: passplan.task.complete.v1
     end
     Note over MP,CC: Phase 2: dynamic activities
     loop While a dynamic activity fits the dynamic window
-        PE->>CC: passplan-executive.task.execute.v1
+        PE->>CC: passplan.task.execute.v1
         CC->>PE: command-control.task.begin.v1
         loop Each step
             CC->>PE: command-control.task.advance.v1
         end
         CC->>PE: command-control.task.finish.v1
-        PE->>MP: passplan-executive.task.complete.v1
+        PE->>PE: passplan.task.complete.v1
         opt Task passed
-            PE->>PA: passplan-executive.dynamic-activity.complete.v1 *
+            par
+                PE->>PA: passplan.activity.complete.v1
+            and
+                PE->>MP: passplan.activity.complete.v1
+            end
         end
     end
     Note over MP,CC: Phase 3: LOS activities
     loop Each template activity timed from LOS
-        PE->>CC: passplan-executive.task.execute.v1
+        PE->>CC: passplan.task.execute.v1
         CC->>PE: command-control.task.begin.v1
         loop Each step
             CC->>PE: command-control.task.advance.v1
         end
         CC->>PE: command-control.task.finish.v1
-        PE->>MP: passplan-executive.task.complete.v1
+        PE->>PE: passplan.task.complete.v1
     end
-    PE->>PE: passplan-executive.contact.stop.v1
-    PE->>MP: passplan-executive.contact.complete.v1 * (pass)
+    PE->>PE: passplan.contact.stop.v1
+    PE->>MP: passplan.contact.complete.v1 (pass)
 ```
 
-On `dynamic-activity.complete`, passplan-administrator drops the activity from the list
-(BD-51).
+Only passplan-executive knows which task ran which activity, so it reports a completed
+dynamic activity itself, by activity ID (BD-72). passplan-administrator drops the
+activity from the list, and Mission Planning learns that it is done, for example
+that an SPC load is on board. If the task doesn't pass, nothing is sent and the
+activity stays on the list.
 
-The model sends passplan-executive's other status messages to Mission Planning. Under
-proposal E-5 they would be on a topic that Mission Planning doesn't need to read.
+`contact.complete` gives Mission Planning the grade and the result of every
+template activity, with the contact ID Mission Planning assigned (BD-71).
 
 ## 2. FailedTask
 
 OS-06, BD-16. The contact will be graded fail, but the next activity still
-starts.
+starts. Mission Planning sees the failure in `contact.complete` at the end of the
+contact (BD-71).
 
 ```mermaid
 sequenceDiagram
-    participant MP as mission-planning
     participant PE as passplan-executive
     participant CC as command-control
     actor OP as Operator
-    PE->>CC: passplan-executive.task.execute.v1
+    PE->>CC: passplan.task.execute.v1
     CC->>PE: command-control.task.begin.v1
     CC->>PE: command-control.task.finish.v1 (fail)
     par
         PE-->>OP: UI: task failed
-        PE->>CC: passplan-executive.task.execute.v1 (next activity)
+        PE->>CC: passplan.task.execute.v1 (next activity)
     and
-        PE->>MP: passplan-executive.task.complete.v1 (fail)
+        PE->>PE: passplan.task.complete.v1 (fail)
     end
 ```
 
 ## 3. PromptRetry
 
-OS-15, BD-20, BD-34, BD-56. External automation can answer instead of the
-operator. The new execution starts only after command-control reports that the
+OS-15, BD-20, BD-34, BD-56, BD-69. The prompt goes to the operator and to external
+automation, and either can answer. The new execution starts only after command-control reports that the
 old one finished. If the answer is cancel, passplan-executive sends `task.cancel`
 and moves on to the next task once the execution has finished (BD-57).
 
@@ -129,13 +141,19 @@ sequenceDiagram
     actor OP as Operator
     participant PE as passplan-executive
     participant CC as command-control
+    participant EA as external automation
     CC->>PE: command-control.task.begin.v1
     CC->>PE: command-control.task.prompt.v1
-    PE-->>OP: UI: prompt
+    par
+        PE-->>OP: UI: prompt
+    and
+        PE->>EA: passplan.task.prompt.v1
+    end
+    Note over OP,EA: Either can answer over HTTP. Here the operator does.
     OP-->>PE: HTTP: prompt.respond (retry)
-    PE->>CC: passplan-executive.task.cancel.v1
+    PE->>CC: passplan.task.cancel.v1
     CC->>PE: command-control.task.finish.v1 (cancelled)
-    PE->>CC: passplan-executive.task.execute.v1 (new execution)
+    PE->>CC: passplan.task.execute.v1 (new execution)
     CC->>PE: command-control.task.begin.v1 (new execution)
 ```
 
@@ -152,10 +170,10 @@ sequenceDiagram
     OP-->>PE: HTTP: contact.hold
     PE-->>OP: UI: contact held
     OP-->>PE: HTTP: activity.cancel *
-    PE->>CC: passplan-executive.task.cancel.v1
+    PE->>CC: passplan.task.cancel.v1
     CC->>PE: command-control.task.finish.v1 (cancelled)
     OP-->>PE: HTTP: activity.start *
-    PE->>CC: passplan-executive.task.execute.v1
+    PE->>CC: passplan.task.execute.v1
     CC->>PE: command-control.task.begin.v1
     CC->>PE: command-control.task.finish.v1
     OP-->>PE: HTTP: contact.resume
@@ -172,28 +190,29 @@ longer fits") with no `task.execute`.
 sequenceDiagram
     participant PE as passplan-executive
     participant CC as command-control
-    PE->>CC: passplan-executive.task.execute.v1 (task A)
+    PE->>CC: passplan.task.execute.v1 (task A)
     CC->>PE: command-control.task.begin.v1 (task A)
     Note over PE: Task B's earliest start passes
     CC->>PE: command-control.task.finish.v1 (task A)
-    PE->>CC: passplan-executive.task.execute.v1 (task B, late)
+    PE->>CC: passplan.task.execute.v1 (task B, late)
     CC->>PE: command-control.task.begin.v1 (task B)
 ```
 
 ## 6. ForcedCancelAtLos
 
-BD-18, BD-57. Once command-control reports that the execution finished, the task
-completes as cancelled with the reason "bound reached".
+BD-18, BD-57, BD-60. Once command-control reports that the execution finished, the task
+completes as cancelled with the reason "bound reached". If the execution passed
+before the cancel took effect, the task completes as pass instead.
 
 ```mermaid
 sequenceDiagram
     actor OP as Operator
     participant PE as passplan-executive
     participant CC as command-control
-    PE->>CC: passplan-executive.task.execute.v1
+    PE->>CC: passplan.task.execute.v1
     CC->>PE: command-control.task.begin.v1
     Note over PE: LOS, task still running
-    PE->>CC: passplan-executive.task.cancel.v1
+    PE->>CC: passplan.task.cancel.v1
     CC->>PE: command-control.task.finish.v1 (cancelled)
     PE-->>OP: UI: task cancelled
 ```
@@ -209,7 +228,7 @@ sequenceDiagram
     actor OP as Operator
     MP->>PE: mission-planning.contact-schedule.update.v1
     par
-        PE->>MP: passplan-executive.contact.reject.v1
+        PE->>MP: passplan.contact.reject.v1
     and
         PE-->>OP: UI: contact rejected
     end
@@ -225,12 +244,12 @@ sequenceDiagram
     participant PE as passplan-executive
     participant CC as command-control
     par Contact 1, LOS phase
-        PE->>CC: passplan-executive.task.execute.v1 (archive-telemetry)
+        PE->>CC: passplan.task.execute.v1 (archive-telemetry)
         CC->>PE: command-control.task.finish.v1
-        PE->>PE: passplan-executive.contact.stop.v1 (contact 1)
+        PE->>PE: passplan.contact.stop.v1 (contact 1)
     and Contact 2, AOS phase
-        PE->>PE: passplan-executive.contact.start.v1 (contact 2)
-        PE->>CC: passplan-executive.task.execute.v1 (gep-check)
+        PE->>PE: passplan.contact.start.v1 (contact 2)
+        PE->>CC: passplan.task.execute.v1 (gep-check)
         CC->>PE: command-control.task.finish.v1
     end
 ```
@@ -250,17 +269,22 @@ sequenceDiagram
     participant PA as passplan-administrator
     participant PE as passplan-executive
     participant CC as command-control
-    MP->>PA: mission-planning.dynamic-activity.add.v1 *
-    PA->>PE: passplan-administrator.dynamic-list.update.v1 (added at the end)
+    MP->>PA: mission-planning.activity.add.v1
+    PA->>PE: passplan.dynamic-list.update.v1 (added at the end)
     OP-->>PA: HTTP: dynamic-list.edit (reorder)
-    PA->>PE: passplan-administrator.dynamic-list.update.v1 (reordered)
+    PA->>PE: passplan.dynamic-list.update.v1 (reordered)
     OP-->>PE: HTTP: dynamic-list-mode.set (manual)
     OP-->>PE: HTTP: activity.start *
-    PE->>CC: passplan-executive.task.execute.v1
+    PE->>CC: passplan.task.execute.v1
     CC->>PE: command-control.task.begin.v1
     CC->>PE: command-control.task.finish.v1 (pass)
-    PE->>PA: passplan-executive.dynamic-activity.complete.v1 *
-    PA->>PE: passplan-administrator.dynamic-list.update.v1 (activity dropped)
+    PE->>PE: passplan.task.complete.v1 (pass)
+    par
+        PE->>PA: passplan.activity.complete.v1
+    and
+        PE->>MP: passplan.activity.complete.v1
+    end
+    PA->>PE: passplan.dynamic-list.update.v1 (activity dropped)
 ```
 
 ## 10. PauseAndResume
@@ -276,8 +300,31 @@ sequenceDiagram
     participant CC as command-control
     participant MP as mission-planning
     OL-->>PE: HTTP: passplan.pause (selected spacecraft)
-    PE->>PE: passplan-executive.contact.stop.v1 (contact 1)
-    PE->>MP: passplan-executive.contact.complete.v1 * (skipped)
+    PE->>PE: passplan.contact.stop.v1 (contact 1)
+    PE->>MP: passplan.contact.complete.v1 (skipped)
     OL-->>PE: HTTP: passplan.resume
-    PE->>CC: passplan-executive.task.execute.v1 (contact 2, late)
+    PE->>CC: passplan.task.execute.v1 (contact 2, late)
+```
+
+## 11. RemoveActivity
+
+OS-02, BD-73. The operator removes an activity before it runs.
+passplan-administrator, which owns the list, tells Mission Planning, and Mission
+Planning logs it. If the activity's task is already running, it carries on, and a
+pass is still reported with `activity.complete`.
+
+```mermaid
+sequenceDiagram
+    actor OP as Operator
+    participant MP as mission-planning
+    participant PA as passplan-administrator
+    participant PE as passplan-executive
+    MP->>PA: mission-planning.activity.add.v1
+    PA->>PE: passplan.dynamic-list.update.v1 (added at the end)
+    OP-->>PA: HTTP: dynamic-list.edit (remove)
+    par
+        PA->>MP: passplan.activity.remove.v1
+    and
+        PA->>PE: passplan.dynamic-list.update.v1 (activity removed)
+    end
 ```

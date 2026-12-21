@@ -197,7 +197,8 @@ package PassPlanRequirements {
         doc /* In the first version, passplan-executive shall have at most one task running per
              * contact execution at a time. A task whose execution was sent task.cancel counts
              * as running until command-control reports that execution finished, or until
-             * contact.stop (BD-57). Ground tasks of two contact executions of the
+             * contact.stop (BD-57). If that execution is reported as passed, the task shall
+             * complete as pass despite the cancel (BD-60). Ground tasks of two contact executions of the
              * same spacecraft whose contact windows overlap may run at the same time. */
         @ConopsTrace { refs = "CAP-05"; }
     }
@@ -237,8 +238,9 @@ package PassPlanRequirements {
 
     requirement <'REQ-037'> dynamicTaskCompletion : ServiceRequirement {
         doc /* passplan-executive shall remove a dynamic activity from its list once its task
-             * passes, shall never start the same activity ID again, and shall publish the
-             * completion so that passplan-administrator drops it. Activities whose task fails
+             * passes, shall never start the same activity ID again, and shall publish
+             * activity.complete once, with the activity ID, for passplan-administrator and
+             * Mission Planning (BD-72). Activities whose task fails
              * or that don't run stay on the list. Changes to the list shall not affect
              * a running task. */
         @ConopsTrace { refs = ("CAP-06", "CAP-07"); }
@@ -269,7 +271,9 @@ package PassPlanRequirements {
              * passplan-executive shall grade it pass only if every template activity completed
              * as pass, every task that ran passed, and either at least one task ran or
              * its template has no activities; otherwise fail. Dynamic activities that
-             * never started do not count (BD-41). */
+             * never started do not count (BD-41). It shall publish contact.complete
+             * with the contact ID, the result, and the result and reason of every
+             * template activity, including those that never started (BD-71). */
         @ConopsTrace { refs = "CAP-06"; }
     }
 
@@ -446,10 +450,17 @@ package PassPlanRequirements {
     }
 
     requirement <'REQ-104'> dropCompletedActivities : AdministratorRequirement {
-        doc /* When passplan-executive publishes that a dynamic activity's task passed,
-             * passplan-administrator shall remove that activity from its dynamic list
-             * (BD-51). */
+        doc /* When passplan-executive publishes activity.complete, passplan-administrator
+             * shall remove that activity from its dynamic list (BD-51, BD-72). */
         @ConopsTrace { refs = "CAP-15"; }
+    }
+
+    requirement <'REQ-105'> reportRemovedActivity : AdministratorRequirement {
+        doc /* When an Operator or external automation removes an activity from a dynamic
+             * list, passplan-administrator shall publish activity.remove with the activity
+             * ID, SCID, procedure ID, actor, time and reason, for Mission Planning and
+             * the archive (BD-73). */
+        @ConopsTrace { refs = ("CAP-11", "CAP-15"); }
     }
 
     // ---------------- Demo environment (CAP-13) ----------------
