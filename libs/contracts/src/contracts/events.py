@@ -51,10 +51,10 @@ FORECAST_UPDATE = "passplan.forecast.update.v1"
 OPERATOR_ACTION_RECORD = "passplan.operator-action.record.v1"
 # Emulated RF path, internal to the emulators (design.md §2.2). Ground forwards each payload
 # unchanged on its own topic, so each topic keeps one producer.
-TELECOMMAND_SEND = "command-control.telecommand.send.v1"
-TELECOMMAND_FORWARD = "ground.telecommand.forward.v1"
-TELEMETRY_SEND = "spacecraft.telemetry.send.v1"
-TELEMETRY_FORWARD = "ground.telemetry.forward.v1"
+TELECOMMAND_SEND = "command-control.uplink.send.v1"
+TELECOMMAND_FORWARD = "ground.space-uplink.send.v1"
+TELEMETRY_SEND = "spacecraft.space-downlink.send.v1"
+TELEMETRY_FORWARD = "ground.downlink.send.v1"
 
 EVENT_TOPICS: dict[str, str] = {
     CONTACT_SCHEDULE_UPDATE: topics.CONTACT_SCHEDULE.name,

@@ -32,6 +32,12 @@ class VehicleView(BaseModel):
     values: dict[str, TelemetryValue]
 
 
+class VehicleList(BaseModel):
+    """Every vehicle's telemetry values now (design.md §6.6)."""
+
+    spacecraft: list[VehicleView]
+
+
 class TelemetryOverrides(RequestBody):
     """The values a ``set-telemetry`` fault may set; at least one."""
 
@@ -64,14 +70,18 @@ def _unknown() -> ProblemError:
 
 @router.get(
     "/spacecraft",
-    response_model=list[VehicleView],
+    response_model=VehicleList,
     responses=NOT_READY,
     summary="Every vehicle's telemetry values now",
     tags=["spacecraft"],
 )
-async def list_vehicles(request: Request) -> list[VehicleView]:
+async def list_vehicles(request: Request) -> VehicleList:
     fleet = _fleet(request)
-    return [VehicleView(scid=scid, values=fleet.values_now(scid)) for scid in fleet.vehicles]
+    return VehicleList(
+        spacecraft=[
+            VehicleView(scid=scid, values=fleet.values_now(scid)) for scid in fleet.vehicles
+        ]
+    )
 
 
 @router.get(

@@ -28,27 +28,35 @@ class Link(BaseModel):
     los: Timestamp
 
 
+class LinkList(BaseModel):
+    """The links up now (design.md §6.6)."""
+
+    links: list[Link]
+
+
 @router.get(
     "/links",
-    response_model=list[Link],
+    response_model=LinkList,
     responses=NOT_READY,
     summary="The links up now",
     tags=["links"],
 )
-async def list_links(request: Request) -> list[Link]:
+async def list_links(request: Request) -> LinkList:
     station: Station = request.app.state.station
     clock = request.app.state.runtime.clock
     if not clock.known:
         raise ProblemError(503, "clock-unknown", "No clock anchor received yet")
     if not station.loaded.is_set():
         raise ProblemError(503, "state-not-ready", "The schedules are not loaded yet")
-    return [
-        Link(
-            scid=scid,
-            contact_id=contact.contact_id,
-            antenna=contact.antenna,
-            aos=contact.aos,
-            los=contact.los,
-        )
-        for scid, contact in station.links.links(clock.now())
-    ]
+    return LinkList(
+        links=[
+            Link(
+                scid=scid,
+                contact_id=contact.contact_id,
+                antenna=contact.antenna,
+                aos=contact.aos,
+                los=contact.los,
+            )
+            for scid, contact in station.links.links(clock.now())
+        ]
+    )

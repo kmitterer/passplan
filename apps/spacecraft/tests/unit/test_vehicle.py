@@ -174,10 +174,10 @@ class TestCommandTable:
 
 
 class TestStorage:
-    def test_grows_0_005_per_second_up_to_100(self) -> None:
+    def test_grows_0_0005_per_second_up_to_100(self) -> None:
         vehicle = Vehicle(scid="101", as_of=T0)
         vehicle.run_until(at(1000))
-        assert vehicle.values["storage_used_pct"] == pytest.approx(45.0)
+        assert vehicle.values["storage_used_pct"] == pytest.approx(40.5)
         vehicle.run_until(at(1_000_000))
         assert vehicle.values["storage_used_pct"] == 100.0
 
@@ -202,7 +202,7 @@ class TestStorage:
         vehicle.receive(command("TX_OFF", "c-off"), at(7))
         vehicle.run_until(at(10))
         assert vehicle.values["storage_used_pct"] == pytest.approx(30.0, abs=0.05)
-        vehicle.run_until(at(210))
+        vehicle.run_until(at(2010))
         assert vehicle.values["storage_used_pct"] == pytest.approx(31.0, abs=0.05)
 
 

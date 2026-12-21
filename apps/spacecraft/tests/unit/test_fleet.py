@@ -189,7 +189,7 @@ class TestApi:
             client.portal.call(fleet.load, ["101", "102"])  # type: ignore[union-attr]
 
             listed = client.get("/v1/spacecraft").json()
-            assert [v["scid"] for v in listed] == ["101", "102"]
+            assert [v["scid"] for v in listed["spacecraft"]] == ["101", "102"]
             one = client.get("/v1/spacecraft/101").json()
             assert one["values"]["battery_soc"] == 80
             assert client.get("/v1/spacecraft/999").status_code == 404

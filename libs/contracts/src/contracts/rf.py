@@ -45,7 +45,7 @@ REASON_MAX_LENGTH = 200
 
 
 class Telecommand(Payload):
-    """``command-control.telecommand.send.v1`` and, unchanged, ``ground.telecommand.forward.v1``."""
+    """``command-control.uplink.send.v1`` and, unchanged, ``ground.space-uplink.send.v1``."""
 
     scid: Id
     command_id: Id
@@ -63,7 +63,7 @@ class CommandAck(Payload):
 
 
 class TelemetryFrame(Payload):
-    """``spacecraft.telemetry.send.v1``: every telemetry value, and the acknowledgements due."""
+    """``spacecraft.space-downlink.send.v1``: every telemetry value and the acks due."""
 
     scid: Id
     frame_seq: int = Field(ge=0)
@@ -72,7 +72,7 @@ class TelemetryFrame(Payload):
 
 
 class DownlinkFrame(TelemetryFrame):
-    """``ground.telemetry.forward.v1``: a frame received during a contact, with its contact."""
+    """``ground.downlink.send.v1``: a frame received during a contact, with its contact."""
 
     contact_id: Id
     antenna: Id

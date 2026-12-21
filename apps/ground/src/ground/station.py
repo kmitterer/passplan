@@ -106,10 +106,11 @@ class Station:
         """Read the schedules and the records of contacts acquired or under way."""
         async with self._lock:
             raw: dict[Any, Any] = await self._redis.hgetall(Ground.SCHEDULES)
+            now = self._clock.now()
             for text in raw.values():
-                self.links.apply(ContactScheduleUpdate.from_wire(json.loads(text)))
+                self.links.apply(ContactScheduleUpdate.from_wire(json.loads(text)), now)
             acquired: set[Any] = await self._redis.smembers(Ground.CONTACTS_ACQUIRED)
-            wanted = acquired | set(self.links.current_contacts(self._clock.now()))
+            wanted = acquired | set(self.links.current_contacts(now))
             for contact_id in sorted(wanted):
                 record: dict[Any, Any] = await self._redis.hgetall(Ground.contact(contact_id))
                 if record:
@@ -170,7 +171,7 @@ class Station:
         await self.loaded.wait()
         async with self._lock:
             update = self._read(event, events.CONTACT_SCHEDULE_UPDATE, ContactScheduleUpdate)
-            used = update is not None and self.links.apply(update)
+            used = update is not None and self.links.apply(update, self._clock.now())
             await retrying("redis", partial(self._save_schedule, update if used else None, record))
         if update is not None and used:
             self._wake.set()

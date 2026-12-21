@@ -18,7 +18,7 @@ from contracts import CommandAck, Telecommand, TelemetryFrame, TelemetryValue
 from contracts.fields import format_time, parse_time
 
 FRAME_PERIOD_S = 2.0
-STORAGE_GROWTH_PER_S = 0.005
+STORAGE_GROWTH_PER_S = 0.0005
 DUMP_RATE_PER_S = 1.0
 STORAGE_MAX = 100.0
 BURN_BATTERY_COST = 10
@@ -138,7 +138,7 @@ class Vehicle:
         values = dict(self.values)
         storage = values.get("storage_used_pct")
         if isinstance(storage, float):
-            values["storage_used_pct"] = round(storage, 3)
+            values["storage_used_pct"] = round(storage, 4)
         return values
 
     # ------------------------------------------------------------------ time

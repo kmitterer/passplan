@@ -2,8 +2,9 @@
 
 Pure: no I/O, simulated time is passed in. A spacecraft's link is up while the time is in
 [AOS, LOS) of one of its contacts in the latest snapshot. Signals follow the same contacts:
-acquired at AOS (at once if the contact is learned between AOS and LOS), lost at LOS (at
-once if a newer snapshot drops the contact while acquired). Each contact is acquired at
+acquired at AOS (at once if the contact is learned between AOS and LOS, carrying the time
+it was learned), lost at LOS (at once if a newer snapshot drops the contact while acquired,
+carrying the time the drop was learned; design.md §6.6). Each contact is acquired at
 most once and lost at most once; the records that say so are kept by the caller.
 """
 
@@ -86,13 +87,26 @@ class Links:
     def __init__(self) -> None:
         self.schedules: dict[str, ContactScheduleUpdate] = {}
         self.records: dict[str, SignalRecord] = {}
+        self.learned: dict[str, dict[str, datetime]] = {}
+        """Per SCID, when ground learned of each contact (a late acquire carries it)."""
+        self.dropped: dict[str, datetime] = {}
+        """When ground learned that an acquired contact was dropped (its lose carries it)."""
 
-    def apply(self, update: ContactScheduleUpdate) -> bool:
-        """Use ``update`` as the spacecraft's snapshot unless an older version; whether used."""
+    def apply(self, update: ContactScheduleUpdate, learned_at: datetime) -> bool:
+        """Use ``update`` as the spacecraft's snapshot unless an older version; whether used.
+
+        ``learned_at`` is the simulated time ground received it.
+        """
         current = self.schedules.get(update.scid)
         if current is not None and update.schedule_version < current.schedule_version:
             return False
         self.schedules[update.scid] = update
+        present = {contact.contact_id for contact in update.contacts}
+        known = self.learned.get(update.scid, {})
+        self.learned[update.scid] = {cid: known.get(cid, learned_at) for cid in present}
+        for record in self.records.values():
+            if record.scid == update.scid and record.acquired and record.contact_id not in present:
+                self.dropped.setdefault(record.contact_id, learned_at)
         return True
 
     def link(self, scid: str, at: datetime) -> ScheduledContact | None:
@@ -126,9 +140,13 @@ class Links:
             if not record.acquired:
                 continue
             contact = self._contact(record.scid, record.contact_id)
-            if contact is None or now >= contact.los:
-                record.lost_at = now
-                due.append(Signal("lose", record))
+            if contact is None:
+                record.lost_at = self.dropped.pop(record.contact_id, now)
+            elif now >= contact.los:
+                record.lost_at = contact.los
+            else:
+                continue
+            due.append(Signal("lose", record))
         for scid, contact in self.links(now):
             if contact.contact_id in self.records:
                 continue  # acquired before (or lost): never twice
@@ -138,7 +156,7 @@ class Links:
                 antenna=contact.antenna,
                 aos=contact.aos,
                 los=contact.los,
-                acquired_at=now,
+                acquired_at=max(contact.aos, self.learned[scid].get(contact.contact_id, now)),
             )
             self.records[contact.contact_id] = record
             due.append(Signal("acquire", record))

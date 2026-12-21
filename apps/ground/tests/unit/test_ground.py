@@ -115,7 +115,7 @@ async def until(condition: Callable[[], bool], seconds: float = 5) -> None:
 class TestLinks:
     def test_link_is_up_in_aos_inclusive_los_exclusive(self) -> None:
         links = Links()
-        links.apply(schedule(1, contact("C-1", 100, 700)))
+        links.apply(schedule(1, contact("C-1", 100, 700)), at(0))
         assert links.link("101", at(99.999)) is None
         assert links.link("101", at(100)) is not None
         assert links.link("101", at(699.999)) is not None
@@ -124,49 +124,50 @@ class TestLinks:
 
     def test_a_newer_snapshot_replaces_an_older_one_is_ignored(self) -> None:
         links = Links()
-        assert links.apply(schedule(2, contact("C-1", 100, 700)))
-        assert not links.apply(schedule(1, contact("C-0", 0, 900)))
+        assert links.apply(schedule(2, contact("C-1", 100, 700)), at(0))
+        assert not links.apply(schedule(1, contact("C-0", 0, 900)), at(0))
         assert links.link("101", at(50)) is None
-        assert links.apply(schedule(3))
+        assert links.apply(schedule(3), at(0))
         assert links.link("101", at(300)) is None
 
     def test_acquire_at_aos_lose_at_los_never_twice(self) -> None:
         links = Links()
-        links.apply(schedule(1, contact("C-1", 100, 700)))
+        links.apply(schedule(1, contact("C-1", 100, 700)), at(0))
         assert links.signals(at(50)) == []
         assert links.next_due(at(50)) == at(100)
-        acquired = links.signals(at(100))
-        assert [(s.kind, s.record.contact_id) for s in acquired] == [("acquire", "C-1")]
+        acquired = links.signals(at(100.2))  # a moment after AOS: still carries the AOS
+        assert [(s.kind, s.record.acquired_at) for s in acquired] == [("acquire", at(100))]
         assert links.signals(at(200)) == []
         assert links.next_due(at(200)) == at(700)
-        lost = links.signals(at(700))
+        lost = links.signals(at(700.3))
         assert [(s.kind, s.record.lost_at) for s in lost] == [("lose", at(700))]
         assert links.signals(at(701)) == []
         assert links.next_due(at(701)) is None
 
     def test_a_contact_learned_after_aos_is_acquired_at_once(self) -> None:
         links = Links()
-        links.apply(schedule(1, contact("C-1", 100, 700)))
+        links.apply(schedule(1, contact("C-1", 100, 700)), at(250))
         signals = links.signals(at(300))
-        assert [(s.kind, s.record.acquired_at) for s in signals] == [("acquire", at(300))]
+        assert [(s.kind, s.record.acquired_at) for s in signals] == [("acquire", at(250))]
 
     def test_a_contact_learned_after_los_is_never_acquired(self) -> None:
         links = Links()
-        links.apply(schedule(1, contact("C-1", 100, 700)))
+        links.apply(schedule(1, contact("C-1", 100, 700)), at(0))
         assert links.signals(at(800)) == []
 
     def test_a_contact_dropped_while_acquired_is_lost_at_once(self) -> None:
         links = Links()
-        links.apply(schedule(1, contact("C-1", 100, 700)))
+        links.apply(schedule(1, contact("C-1", 100, 700)), at(0))
         links.signals(at(100))
-        links.apply(schedule(2))
-        assert [s.kind for s in links.signals(at(200))] == ["lose"]
-        links.apply(schedule(3, contact("C-1", 100, 700)))  # back again: not re-acquired
+        links.apply(schedule(2), at(150))
+        lost = links.signals(at(200))
+        assert [(s.kind, s.record.lost_at) for s in lost] == [("lose", at(150))]
+        links.apply(schedule(3, contact("C-1", 100, 700)), at(250))  # back: not re-acquired
         assert links.signals(at(300)) == []
 
     def test_back_to_back_contacts(self) -> None:
         links = Links()
-        links.apply(schedule(1, contact("C-1", 100, 700), contact("C-2", 700, 900, "SVB-2")))
+        links.apply(schedule(1, contact("C-1", 100, 700), contact("C-2", 700, 900, "SVB-2")), at(0))
         links.signals(at(100))
         signals = links.signals(at(700))
         assert [(s.kind, s.record.contact_id) for s in signals] == [
@@ -310,14 +311,16 @@ def test_links_api() -> None:
         clock.set_anchor(Anchor(at(300), clock.wall.now(), 10, True, 1))
         assert client.get("/v1/links").json()["type"].endswith("state-not-ready")
         client.portal.call(station.load)  # type: ignore[union-attr]
-        station.links.apply(schedule(1, contact("C-1", 100, 700)))
-        station.links.apply(schedule(1, contact("C-9", 400, 900), scid="102"))
-        assert client.get("/v1/links").json() == [
-            {
-                "scid": "101",
-                "contact_id": "C-1",
-                "antenna": "SVB-1",
-                "aos": "2027-01-04T01:01:40.000Z",
-                "los": "2027-01-04T01:11:40.000Z",
-            }
-        ]
+        station.links.apply(schedule(1, contact("C-1", 100, 700)), at(0))
+        station.links.apply(schedule(1, contact("C-9", 400, 900), scid="102"), at(0))
+        assert client.get("/v1/links").json() == {
+            "links": [
+                {
+                    "scid": "101",
+                    "contact_id": "C-1",
+                    "antenna": "SVB-1",
+                    "aos": "2027-01-04T01:01:40.000Z",
+                    "los": "2027-01-04T01:11:40.000Z",
+                }
+            ]
+        }
