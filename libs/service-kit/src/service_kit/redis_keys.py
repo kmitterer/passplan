@@ -197,6 +197,7 @@ class Ground:
     """ground (redis-keys.md §6)."""
 
     SCHEDULES: Final = _key(GROUND, "schedules")
+    CONTACTS_ACQUIRED: Final = _key(GROUND, "contacts", "acquired")
 
     @staticmethod
     def contact(contact_id: str) -> str:

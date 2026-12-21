@@ -1,0 +1,174 @@
+"""Links and signals from the contact schedules (design.md §6.5).
+
+Pure: no I/O, simulated time is passed in. A spacecraft's link is up while the time is in
+[AOS, LOS) of one of its contacts in the latest snapshot. Signals follow the same contacts:
+acquired at AOS (at once if the contact is learned between AOS and LOS), lost at LOS (at
+once if a newer snapshot drops the contact while acquired). Each contact is acquired at
+most once and lost at most once; the records that say so are kept by the caller.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Literal
+
+from contracts import ContactScheduleUpdate
+from contracts.fields import format_time, parse_time
+from contracts.schedule import ScheduledContact
+
+SignalKind = Literal["acquire", "lose"]
+KEEP_LOST = timedelta(hours=1)
+
+
+@dataclass
+class SignalRecord:
+    """What was published for one contact."""
+
+    scid: str
+    contact_id: str
+    antenna: str
+    aos: datetime
+    los: datetime
+    acquired_at: datetime | None = None
+    lost_at: datetime | None = None
+
+    @property
+    def acquired(self) -> bool:
+        """Acquired and not yet lost."""
+        return self.acquired_at is not None and self.lost_at is None
+
+    def to_record(self) -> dict[str, str]:
+        def time(value: datetime | None) -> str:
+            return json.dumps(None if value is None else format_time(value))
+
+        return {
+            "scid": json.dumps(self.scid),
+            "contact_id": json.dumps(self.contact_id),
+            "antenna": json.dumps(self.antenna),
+            "aos": time(self.aos),
+            "los": time(self.los),
+            "acquired_at": time(self.acquired_at),
+            "lost_at": time(self.lost_at),
+        }
+
+    @classmethod
+    def from_record(cls, record: dict[str, str]) -> SignalRecord:
+        data = {key: json.loads(value) for key, value in record.items()}
+
+        def time(key: str) -> datetime | None:
+            value = data.get(key)
+            return None if value is None else parse_time(value)
+
+        return cls(
+            scid=data["scid"],
+            contact_id=data["contact_id"],
+            antenna=data["antenna"],
+            aos=parse_time(data["aos"]),
+            los=parse_time(data["los"]),
+            acquired_at=time("acquired_at"),
+            lost_at=time("lost_at"),
+        )
+
+
+@dataclass(frozen=True)
+class Signal:
+    """A signal to publish now, and the record to save first."""
+
+    kind: SignalKind
+    record: SignalRecord
+
+
+class Links:
+    """The latest snapshot per spacecraft and the signal records."""
+
+    def __init__(self) -> None:
+        self.schedules: dict[str, ContactScheduleUpdate] = {}
+        self.records: dict[str, SignalRecord] = {}
+
+    def apply(self, update: ContactScheduleUpdate) -> bool:
+        """Use ``update`` as the spacecraft's snapshot unless an older version; whether used."""
+        current = self.schedules.get(update.scid)
+        if current is not None and update.schedule_version < current.schedule_version:
+            return False
+        self.schedules[update.scid] = update
+        return True
+
+    def link(self, scid: str, at: datetime) -> ScheduledContact | None:
+        """The contact whose [AOS, LOS) holds ``at``, or ``None``: no link."""
+        schedule = self.schedules.get(scid)
+        if schedule is None:
+            return None
+        for contact in schedule.contacts:
+            if contact.aos <= at < contact.los:
+                return contact
+        return None
+
+    def links(self, at: datetime) -> list[tuple[str, ScheduledContact]]:
+        """Every link up at ``at``, by SCID."""
+        up = []
+        for scid in sorted(self.schedules):
+            contact = self.link(scid, at)
+            if contact is not None:
+                up.append((scid, contact))
+        return up
+
+    def current_contacts(self, at: datetime) -> list[str]:
+        """IDs of contacts whose [AOS, LOS) holds ``at`` (their records are needed)."""
+        return [contact.contact_id for _, contact in self.links(at)]
+
+    def signals(self, now: datetime) -> list[Signal]:
+        """The signals due at ``now``; the records are updated (the caller saves them)."""
+        self._prune(now)
+        due: list[Signal] = []
+        for record in self.records.values():
+            if not record.acquired:
+                continue
+            contact = self._contact(record.scid, record.contact_id)
+            if contact is None or now >= contact.los:
+                record.lost_at = now
+                due.append(Signal("lose", record))
+        for scid, contact in self.links(now):
+            if contact.contact_id in self.records:
+                continue  # acquired before (or lost): never twice
+            record = SignalRecord(
+                scid=scid,
+                contact_id=contact.contact_id,
+                antenna=contact.antenna,
+                aos=contact.aos,
+                los=contact.los,
+                acquired_at=now,
+            )
+            self.records[contact.contact_id] = record
+            due.append(Signal("acquire", record))
+        return due
+
+    def next_due(self, now: datetime) -> datetime | None:
+        """When the next signal falls due on its own: an AOS ahead, or an acquired LOS."""
+        times: list[datetime] = []
+        for record in self.records.values():
+            if record.acquired:
+                contact = self._contact(record.scid, record.contact_id)
+                times.append(contact.los if contact is not None else now)
+        for schedule in self.schedules.values():
+            for contact in schedule.contacts:
+                if contact.aos > now and contact.contact_id not in self.records:
+                    times.append(contact.aos)
+                    break  # contacts are in order of AOS
+        return min(times, default=None)
+
+    def _prune(self, now: datetime) -> None:
+        """Forget lost contacts an hour after their LOS (Redis keeps them as long)."""
+        for contact_id, record in list(self.records.items()):
+            if record.lost_at is not None and now >= record.los + KEEP_LOST:
+                del self.records[contact_id]
+
+    def _contact(self, scid: str, contact_id: str) -> ScheduledContact | None:
+        schedule = self.schedules.get(scid)
+        if schedule is None:
+            return None
+        for contact in schedule.contacts:
+            if contact.contact_id == contact_id:
+                return contact
+        return None

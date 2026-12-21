@@ -91,6 +91,7 @@ restarted, except where stated.
 | `spacecraft:vehicle:{scid}` | hash: telemetry values and the time they hold for, effects under way, acknowledgements not yet sent, frame sequence, next frame time; one JSON value per field | None | vehicle model | Restart the scenario |
 | `ground:schedules` | hash: SCID → latest contact schedule (JSON) | None | schedule consumer | Read the compacted topic again |
 | `ground:contact:{contact_id}` | hash: SCID, antenna, AOS, LOS and when the signal was acquired and lost | 1 h once lost | link model | A signal may be published again |
+| `ground:contacts:acquired` | set: contact IDs acquired and not yet lost | None | link model | A lose signal may be missed after a restart |
 | `sim-clock:clock:anchor` | hash: epoch, wall-clock anchor, speed, paused | None | clock | Restart the scenario |
 | `{service}:offset:{topic}:{partition}` | string: last event applied | None | every consumer | Read compacted topics again; continue others from now |
 
