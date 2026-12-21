@@ -1,0 +1,8 @@
+procedure_id: spc-load
+version: 1
+description: Uplink the stored command load for a day
+scope: spacecraft
+arguments: ["loadfile", "load_date", "schedule_version"]
+constraints: ["battery_soc >= 30"]
+expected_duration_s: 60
+hazardous: false

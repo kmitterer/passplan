@@ -1,0 +1,8 @@
+procedure_id: archive-telemetry
+version: 1
+description: Archive the contact's telemetry on the ground
+scope: ground
+arguments: []
+constraints: []
+expected_duration_s: 20
+hazardous: false

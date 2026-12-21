@@ -1,0 +1,27 @@
+contact_type: blind-acquisition
+version: 1
+description: Blind acquisition, transmitter on at AOS
+activities:
+  - activity_id: tx-on
+    procedure_id: tx-on
+    arguments: {}
+    earliest_start: {ref: aos, offset_s: 0}
+  - activity_id: no-operation
+    procedure_id: no-operation
+    arguments: {}
+    earliest_start: {ref: aos, offset_s: 30}
+  - activity_id: health-check
+    procedure_id: health-check
+    arguments: {}
+    earliest_start: {ref: aos, offset_s: 30}
+  - activity_id: tx-off
+    procedure_id: tx-off
+    arguments: {}
+    earliest_start: {ref: los, offset_s: -30}
+  - activity_id: archive-telemetry
+    procedure_id: archive-telemetry
+    arguments: {}
+    earliest_start: {ref: los, offset_s: 0}
+dynamic_window:
+  start: {ref: aos, offset_s: 60}
+  end: {ref: los, offset_s: -60}

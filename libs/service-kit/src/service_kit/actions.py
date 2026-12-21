@@ -21,6 +21,7 @@ EVENT_DUPLICATE = "event-duplicate"
 OUTBOX_PUBLISHED = "outbox-published"
 # passplan-administrator: content and catalog (design.md §5.1)
 CONTENT_REJECTED = "content-rejected"
+CATALOG_SYNC = "catalog-sync"
 PROCEDURE_UPDATED = "procedure-updated"
 PROCEDURE_RETIRED = "procedure-retired"
 TEMPLATE_UPDATED = "template-updated"

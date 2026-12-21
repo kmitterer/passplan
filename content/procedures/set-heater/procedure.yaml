@@ -1,0 +1,8 @@
+procedure_id: set-heater
+version: 1
+description: Switch a heater on or off
+scope: spacecraft
+arguments: ["state"]
+constraints: []
+expected_duration_s: 15
+hazardous: false

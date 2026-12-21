@@ -29,7 +29,8 @@ REVISION_PATTERN = r"^[0-9a-f]{64}$"
 Revision = Annotated[str, StringConstraints(pattern=REVISION_PATTERN)]
 """SHA-256 (hex) of an item's YAML and, for a procedure, its script."""
 
-ContactType = Annotated[str, StringConstraints(pattern=r"^[a-z0-9._-]{1,64}$")]
+CONTACT_TYPE_PATTERN = r"^[a-z0-9._-]{1,64}$"
+ContactType = Annotated[str, StringConstraints(pattern=CONTACT_TYPE_PATTERN)]
 """A contact type: lowercase letters, digits, ``-``, ``_`` and ``.``."""
 
 Version = Annotated[int, Field(ge=1)]

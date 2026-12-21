@@ -1,0 +1,8 @@
+procedure_id: thruster-burn
+version: 1
+description: Fire the thrusters for a manoeuvre
+scope: spacecraft
+arguments: []
+constraints: ["battery_soc >= 50"]
+expected_duration_s: 90
+hazardous: true
