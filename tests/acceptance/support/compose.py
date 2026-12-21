@@ -129,6 +129,15 @@ def resolved_config() -> dict[str, Any]:
     return json.loads(run("config", "--format", "json").stdout)
 
 
+def service_env(service: str) -> dict[str, str]:
+    """A service's environment from the resolved compose configuration (may hold secrets:
+    never print it)."""
+    env = resolved_config()["services"][service].get("environment") or {}
+    if isinstance(env, list):
+        env = dict(item.split("=", 1) for item in env if "=" in item)
+    return {k: str(v) for k, v in env.items() if v is not None}
+
+
 _DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(h|ms|m|s|us|ns)")
 _UNIT_S = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 1e-3, "us": 1e-6, "ns": 1e-9}
 

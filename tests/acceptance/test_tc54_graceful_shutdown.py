@@ -4,8 +4,9 @@ the container exits with code 0 within its time limit.
 The request. The walking skeleton has no slow route (design.md §2.3: `/healthz`, `/readyz`,
 `/metrics`, `GET /v1/clock`, and sim-clock's `PUT /v1/clock`). So the request is made slow
 from the client side: a `PUT /v1/clock` to sim-clock whose body is sent in two chunks,
-the second 1.5 s (real) after SIGTERM. The server has the request's headers, so the request
-is in flight; it can only complete if the server keeps serving it after SIGTERM. The body
+the second 1.5 s (real) after the drain period ends. The server has the request's headers,
+so the request is in flight when the server stops accepting connections; it completes only
+if the server finishes in-flight requests before exiting. The body
 repeats the current speed and pause state, so the clock doesn't change. The other
 applications have no route that reads a body, so for them TC-54 checks what can be checked
 without an in-flight request: `/readyz` turns 503 and the exit code is 0 in time.
@@ -16,10 +17,14 @@ with `docker compose kill -s SIGTERM`, so Docker never escalates; the exit is wa
 `docker events`, which gives the exit code even if a restart policy starts the container
 again at once.
 
+design.md §10.1 (Shutdown): on SIGTERM `/readyz` turns 503 at once, the application keeps
+serving for `SHUTDOWN_DRAIN_S` (default 3 s real), then stops accepting connections,
+finishes the requests in flight and exits 0, all within `stop_grace_period` (20 s). New
+requests during the drain are served, so their refusal is not tested.
+
 `/readyz` turns 503: polled every 50 ms from SIGTERM until the container dies. At least one
-503 must be seen, and no 200 after the first 503. (REQ-903 also says the service stops
-accepting new requests; how that squares with answering `/readyz` is a spec question, so it
-is not checked here.)
+503 must be seen, no 200 after the first 503, and the first answer after SIGTERM that isn't
+200 must come within 1 s ("at once", allowing for the docker CLI delivering the signal).
 """
 
 from __future__ import annotations
@@ -38,13 +43,15 @@ from support import http as web
 pytestmark = [pytest.mark.tc("TC-54"), pytest.mark.req("REQ-903"), pytest.mark.destructive]
 
 READYZ_POLL_S = 0.05
-BODY_DELAY_AFTER_SIGTERM_S = 1.5
+DEFAULT_DRAIN_S = 3.0  # design.md §10.1
+BODY_DELAY_AFTER_DRAIN_S = 1.5
+NOT_READY_WITHIN_S = 1.0
 EXTRA_WAIT_S = 5.0  # beyond the grace period, before the test gives up and kills
 
 
 @dataclass
 class ShutdownResult:
-    readyz: list[int | None] = field(default_factory=list)
+    readyz: list[tuple[float, int | None]] = field(default_factory=list)  # (s after SIGTERM, code)
     died: bool = False
     exit_code: int | None = None
     seconds_to_exit: float | None = None
@@ -55,8 +62,15 @@ class ShutdownResult:
         return "-" if self.seconds_to_exit is None else f"{self.seconds_to_exit:.2f}"
 
 
-def _readyz_problems(codes: list[int | None]) -> list[str]:
+def _readyz_problems(answers: list[tuple[float, int | None]]) -> list[str]:
     problems = []
+    codes = [code for _, code in answers]
+    first_not_ready = next((t for t, code in answers if code != 200), None)
+    if first_not_ready is not None and first_not_ready > NOT_READY_WITHIN_S:
+        problems.append(
+            f"/readyz still 200 {first_not_ready:.2f} s after SIGTERM "
+            f"(expected 503 within {NOT_READY_WITHIN_S} s)"
+        )
     if 503 not in codes:
         problems.append(
             f"/readyz never returned 503 after SIGTERM (saw {sorted(set(map(str, codes)))})"
@@ -113,9 +127,10 @@ def _sigterm_and_watch(app: str, signalled: threading.Event | None = None) -> Sh
         with httpx.Client(base_url=config.base_url(app), timeout=0.5) as c:
             while not watcher.died.is_set() and time.monotonic() < deadline:
                 try:
-                    res.readyz.append(c.get("/readyz").status_code)
+                    code: int | None = c.get("/readyz").status_code
                 except httpx.HTTPError:
-                    res.readyz.append(None)
+                    code = None
+                res.readyz.append((time.monotonic() - sent_at, code))
                 time.sleep(READYZ_POLL_S)
         event = watcher.wait(timeout=max(0.0, deadline - time.monotonic()))
         if event is not None:
@@ -132,6 +147,7 @@ def _sigterm_and_watch(app: str, signalled: threading.Event | None = None) -> Sh
 
 def test_tc54_sigterm_during_a_request(bring_back: list[str], report: list[str]) -> None:
     app = "sim-clock"
+    drain_s = float(compose.service_env(app).get("SHUTDOWN_DRAIN_S", DEFAULT_DRAIN_S))
     with web.client(app) as c:
         current = clock.get_clock(c, app)
     body_head = b'{"speed": '
@@ -145,7 +161,7 @@ def test_tc54_sigterm_during_a_request(bring_back: list[str], report: list[str])
         yield body_head
         first_chunk_sent.set()  # resumed: the first chunk has been written
         signalled.wait(timeout=30)
-        time.sleep(BODY_DELAY_AFTER_SIGTERM_S)
+        time.sleep(drain_s + BODY_DELAY_AFTER_DRAIN_S)
         yield body_tail
 
     def request() -> None:

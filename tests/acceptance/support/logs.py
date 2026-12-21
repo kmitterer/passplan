@@ -6,8 +6,7 @@ import json
 import re
 from typing import Any
 
-# logging.md §2. `ecs.version` is in the §1 example but not in the §2 table; it is accepted
-# here and reported as a spec question.
+# logging.md §2.
 KEYWORD = "keyword"
 TEXT = "text"
 DATE = "date"
@@ -54,6 +53,7 @@ LABELS = {
 }
 ALWAYS = (
     "@timestamp",
+    "ecs.version",
     "log.level",
     "log.logger",
     "message",

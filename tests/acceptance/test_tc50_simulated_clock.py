@@ -11,10 +11,10 @@ the RFC 3339 times. This comparison doesn't depend on the host clock agreeing wi
 Docker VM's clock, because only differences between applications are used.
 
 A second test checks every application against the anchor event itself
-(`sim_now = sim_epoch + (wall_now - wall_anchor) * speed`). That one compares the host clock
-with `wall_anchor`, which sim-clock took from the Docker VM's clock, so its failure message
-reports the offset common to all applications: if they are all off by the same amount,
-the host and VM clocks differ; if one stands out, that application is wrong.
+(`sim_now = sim_epoch + (wall_now - wall_anchor) * speed`). That compares the host clock with
+`wall_anchor`, which sim-clock took from the Docker VM's clock, so (design.md §3) the offset
+common to all applications (their median) is reported, not failed; each application must be
+within 50 ms of that common offset. While paused every application shows exactly `sim_epoch`.
 
 In increment 1 nothing can be started, so "nothing starts while paused" is checked as
 "simulated time does not move while paused".
@@ -204,19 +204,40 @@ def test_tc50_every_application_follows_the_published_anchor(
     problems: list[str] = []
     for speed, paused in [(s, False) for s in SPEEDS] + [(config.MAX_SPEED, True)]:
         _set_clock(speed, paused)
-        _wait_for_everyone(clients, speed, paused)
+        version = _wait_for_everyone(clients, speed, paused)["sim-clock"].clock_version
+
+        def matches(
+            a: clock.Anchor | None,
+            speed: float = speed,
+            paused: bool = paused,
+            version: int = version,
+        ) -> bool:
+            return (
+                a is not None
+                and a.speed == speed
+                and a.paused == paused
+                and a.clock_version == version
+            )
 
         anchor = None
         deadline = time.monotonic() + PROPAGATION_S
         while time.monotonic() < deadline:
             anchor, _event = clock.latest_anchor()
-            if anchor and anchor.speed == speed and anchor.paused == paused:
+            if matches(anchor):
                 break
             time.sleep(0.2)
-        if not anchor or anchor.speed != speed or anchor.paused != paused:
+        if anchor is None or not matches(anchor):
             problems.append(
-                f"{speed}x paused={paused}: no matching `{config.CLOCK_EVENT_TYPE}` on "
-                f"{config.CLOCK_TOPIC} within {PROPAGATION_S} s"
+                f"{speed}x paused={paused}: no `{config.CLOCK_EVENT_TYPE}` with this speed, "
+                f"pause state and clock_version {version} on {config.CLOCK_TOPIC} within "
+                f"{PROPAGATION_S} s (latest: "
+                + (
+                    "none"
+                    if anchor is None
+                    else f"speed {anchor.speed}, paused {anchor.paused}, "
+                    f"clock_version {anchor.clock_version}"
+                )
+                + ")"
             )
             continue
         for field in ("sim_epoch", "wall_anchor"):
@@ -243,11 +264,11 @@ def test_tc50_every_application_follows_the_published_anchor(
         )
         for app, dev in devs.items():
             allowed = TOLERANCE_REAL_S + samples[app].rtt / 2 + ROUNDING_SIM_S / speed
-            if abs(dev) > allowed:
+            if abs(dev - common) > allowed:
                 problems.append(
-                    f"{speed}x: {app} is {dev * 1000:+.1f} ms real from the anchor "
-                    f"(allowed {allowed * 1000:.1f}; median of all applications "
-                    f"{common * 1000:+.1f} ms)"
+                    f"{speed}x: {app} is {dev * 1000:+.1f} ms real from the anchor, "
+                    f"{(dev - common) * 1000:+.1f} ms from the offset common to all "
+                    f"applications ({common * 1000:+.1f} ms); allowed {allowed * 1000:.1f}"
                 )
     assert not problems, "\n".join(problems)
 
@@ -256,12 +277,12 @@ def test_tc50_every_application_follows_the_published_anchor(
 def test_tc50_put_clock_refuses_speed_out_of_range(
     bad_speed: float, clients: dict[str, httpx.Client], restore_clock
 ) -> None:
-    """design.md §2.3: `speed` 0 < s <= 60; §3: PUT /v1/clock refuses more than 60.
+    """design.md §3: PUT /v1/clock accepts 0 < s <= 60 and refuses anything else with 422.
     Errors are RFC 9457 problem+json (§2.3). A refused request changes nothing."""
     before = {app: clock.get_clock(c, app) for app, c in clients.items()}
     resp = clock.put_clock(bad_speed, paused=False)
-    assert resp.status_code in (400, 422), (
-        f"PUT /v1/clock speed={bad_speed}: expected 400 or 422, got HTTP {resp.status_code}"
+    assert resp.status_code == 422, (
+        f"PUT /v1/clock speed={bad_speed}: expected 422, got HTTP {resp.status_code}"
     )
     assert resp.headers.get("content-type", "").startswith("application/problem+json"), (
         f"refusal is not application/problem+json: {resp.headers.get('content-type')}"

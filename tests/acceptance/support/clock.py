@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 from aiokafka import AIOKafkaConsumer, TopicPartition
+from aiokafka.admin import AIOKafkaAdminClient
 
 from support import config
 
@@ -104,19 +105,28 @@ async def _read_latest_anchor(timeout_s: float) -> dict[str, Any] | None:
         auto_offset_reset="earliest",
         request_timeout_ms=int(timeout_s * 1000),
     )
+    admin = AIOKafkaAdminClient(bootstrap_servers=config.KAFKA_BOOTSTRAP)
+    await admin.start()
+    try:
+        described = await admin.describe_topics([config.CLOCK_TOPIC])
+    finally:
+        await admin.close()
+    parts = {p["partition"] for t in described for p in t.get("partitions", [])}
+    if not parts:
+        return None
     await consumer.start()
     try:
-        await consumer.topics()  # refresh metadata
-        parts = consumer.partitions_for_topic(config.CLOCK_TOPIC) or set()
-        if not parts:
-            return None
         tps = [TopicPartition(config.CLOCK_TOPIC, p) for p in sorted(parts)]
         consumer.assign(tps)
         await consumer.seek_to_beginning(*tps)
         end = await consumer.end_offsets(tps)
         latest: tuple[int, dict[str, Any]] | None = None  # (kafka timestamp, event)
         deadline = time.monotonic() + timeout_s
-        while any(await consumer.position(tp) < end[tp] for tp in tps):
+
+        async def behind() -> bool:
+            return any([await consumer.position(tp) < end[tp] for tp in tps])
+
+        while await behind():
             if time.monotonic() > deadline:
                 break
             batch = await consumer.getmany(timeout_ms=500)

@@ -96,7 +96,7 @@ def test_tc55_metrics_count_refused_clock_changes(restore_clock, report: list[st
     refused = clock.put_clock(config.MAX_SPEED + 1, paused)
     _, after = metrics.scrape("sim-clock")
     assert ok.is_success, f"PUT /v1/clock with the current values: HTTP {ok.status_code}"
-    assert refused.status_code in (400, 422), f"PUT speed 61: HTTP {refused.status_code}"
+    assert refused.status_code == 422, f"PUT speed 61: HTTP {refused.status_code}"
 
     def delta(name: str, **labels: str) -> float:
         return metrics.select(after, name, **labels) - metrics.select(before, name, **labels)
