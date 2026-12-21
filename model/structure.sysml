@@ -17,24 +17,26 @@ package PassPlanStructure {
     }
     item def SpcLoad {
         doc /* Stored program command load for one spacecraft: the mechanism that loads
-             * a schedule on board. Carries schedule_version, transmitter on/off times
-             * and the time of its first timed action. Published, or retracted after a
-             * replan. */
+             * a schedule on board. In v1 generated once per day for 00:00:00Z to
+             * 23:59:59Z (BD-36). Carries schedule_version and the timed transmitter
+             * on/off. A file whose absolute path is the spc-load task's argument
+             * (BD-37); where it is hosted is open (O-4). */
     }
     item def DynamicList {
-        doc /* The priority-ordered list of independent one-off tasks for ONE spacecraft
-             * (item ID, procedure ID, arguments), independent of any contact. */
+        doc /* The priority-ordered list of independent dynamic activities for ONE
+             * spacecraft (activity ID, procedure ID, arguments), independent of any
+             * contact (BD-41). */
     }
     item def ContactRequest {
         doc /* passplan asks Mission Planning for a contact: SCID, reason, time window. */
     }
     item def ProcedureDefinition {
         doc /* A spacecraft-agnostic procedure and its metadata: scope (spacecraft or
-             * ground), constraints, expected_duration_s, hazardous, modes. Typed
+             * ground), constraints, expected_duration_s, hazardous. Typed
              * argument definitions are v2 (BD-32). */
     }
     item def ContactTemplate {
-        doc /* JSON document for one contact type: ordered template tasks (procedure,
+        doc /* JSON document for one contact type: ordered template activities (procedure,
              * arguments, earliest start relative to AOS or LOS) and the dynamic window.
              * Exactly one template per contact type. */
     }
@@ -44,26 +46,23 @@ package PassPlanStructure {
     item def TemplateCatalogChange {
         doc /* A contact template was published, updated or retired. */
     }
-    item def ProcedureStartRequest {
-        doc /* Start a procedure run: run ID (idempotency key, derived from the task
-             * ID), procedure ID, arguments, SCID. */
+    item def TaskExecuteRequest {
+        doc /* Start a task execution (BD-35): task ID, execution ID (idempotency key;
+             * a retry gets a new one), procedure ID, arguments, SCID. */
     }
-    item def ProcedureCancelRequest {
-        doc /* Cancel a procedure run by run ID (operator cancel, prompt skip/abort/retry,
-             * or forced cancel at a task's bound). */
+    item def TaskCancelRequest {
+        doc /* Cancel a task execution by execution ID (operator cancel, prompt response
+             * cancel or retry, or forced cancel at a task's bound) (BD-34). */
     }
-    item def ProcedureRunStatus {
-        doc /* Progress of a procedure run: running with step progress k/N (N reported at
-             * start), prompting (with the prompt text), or complete with pass or fail
-             * and a descriptive message. */
+    item def TaskExecutionStatus {
+        doc /* Progress of a task execution: begun with step count N, step progress k/N,
+             * prompting (with the prompt text), or finished with pass, fail or
+             * cancelled and a descriptive message. */
     }
     item def SpacecraftState {
-        doc /* Latest decoded telemetry for one spacecraft: mode, transmitter state,
+        doc /* Latest decoded telemetry for one spacecraft: transmitter state,
              * battery, storage, active schedule_version, and values used by
              * constraints. */
-    }
-    item def SpacecraftModeChange {
-        doc /* A spacecraft changed mode (LEOP, Nominal, Contingency). */
     }
     item def ContactStatus {
         doc /* AOS or LOS reported by the ground for a contact on an antenna
@@ -83,10 +82,11 @@ package PassPlanStructure {
              * forecast tasks, active ones live, complete ones as executed). */
     }
     item def OperatorAction {
-        doc /* A request from an Operator, Ops Lead or external automation: manual-mode
-             * change, dynamic-list edit, hold, resume, task command (start, cancel,
-             * skip), prompt response (retry, skip, abort), approval decision, pause or
-             * resume; with the actor's identity. */
+        doc /* A request from an Operator, Ops Lead or external automation:
+             * DynamicListMode change, dynamic-list edit, hold, resume, command (start,
+             * cancel), prompt response (retry, cancel), approval decision, or
+             * PassplanMode change; mode changes name a selection of spacecraft (BD-44).
+             * Carries the actor's identity. */
     }
     item def OperatorActionRecord {
         doc /* Audit record of an accepted OperatorAction, with actor, time and reason. */
@@ -102,7 +102,7 @@ package PassPlanStructure {
     }
     item def FaultInjection {
         doc /* A scripted fault for the demo: procedure failure, prompt or stall, command
-             * rejection, mode change, missed contact, early LOS. */
+             * rejection, missed contact, early LOS. */
     }
 
     // ------------------------------------------------------------------
@@ -114,9 +114,8 @@ package PassPlanStructure {
         out item schedule : ContactSchedule;
     }
     port def PlanFeed {
-        doc /* Events. Mission Planning publishes SPC loads and dynamic lists, and
-             * receives contact requests. */
-        out item spcLoad : SpcLoad;
+        doc /* Events. Mission Planning publishes dynamic lists (including the daily
+             * spc-load task, BD-36) and receives contact requests. */
         out item dynamicList : DynamicList;
         in item contactRequest : ContactRequest;
     }
@@ -128,17 +127,16 @@ package PassPlanStructure {
         out item procedureChange : ProcedureCatalogChange;
         out item templateChange : TemplateCatalogChange;
     }
-    port def ProcedureExecution {
-        doc /* Events. Provided by command-telemetry: accepts start and cancel requests,
-             * reports run status. */
-        in item startRequest : ProcedureStartRequest;
-        in item cancelRequest : ProcedureCancelRequest;
-        out item status : ProcedureRunStatus;
+    port def TaskExecutionService {
+        doc /* Events. Provided by command-telemetry: accepts task execute and cancel requests,
+             * reports task execution status. */
+        in item executeRequest : TaskExecuteRequest;
+        in item cancelRequest : TaskCancelRequest;
+        out item status : TaskExecutionStatus;
     }
     port def SpacecraftStateFeed {
-        doc /* Events. command-telemetry publishes decoded spacecraft state and mode changes. */
+        doc /* Events. command-telemetry publishes decoded spacecraft state. */
         out item spacecraftState : SpacecraftState;
-        out item modeChange : SpacecraftModeChange;
     }
     port def ContactStatusFeed {
         doc /* Events. ground publishes AOS and LOS. */
@@ -183,12 +181,12 @@ package PassPlanStructure {
     part def PassPlanService {
         doc /* The contact orchestrator (system under demonstration). Builds contact
              * executions from contacts, contact templates and dynamic lists, maintains
-             * the passplan, and orchestrates procedure runs through command-telemetry.
+             * the passplan, and orchestrates task executions through command-telemetry.
              * Includes the contact executor (where it runs is open item O-3). */
         port contactSchedule : ~ContactScheduleFeed;
         port plan : ~PlanFeed;
         port catalog : ~CatalogService;
-        port procedures : ~ProcedureExecution;
+        port taskExecution : ~TaskExecutionService;
         port spacecraftState : ~SpacecraftStateFeed;
         port contactStatus : ~ContactStatusFeed;
         port operatorApi : OperatorApi;
@@ -210,8 +208,10 @@ package PassPlanStructure {
     }
 
     part def MissionPlanningEmulator {
-        doc /* Emulator: visibilities (SGP4), non-overlapping contact schedule with
-             * antenna and contact type, SPC loads, dynamic lists, contact requests. */
+        doc /* Emulator: reads scenario visibility files (no Flight Dynamics service in
+             * v1, BD-33), builds a non-overlapping contact schedule with
+             * antenna and contact type, the daily SPC load and its spc-load dynamic
+             * activity (BD-36), dynamic lists, contact requests. */
         port scheduleFeed : ContactScheduleFeed;
         port planFeed : PlanFeed;
         port catalog : ~CatalogService;
@@ -221,10 +221,11 @@ package PassPlanStructure {
     }
 
     part def CommandTelemetryEmulator {
-        doc /* Emulator: runs procedures (commands and telemetry checks) for a target
-             * SCID, reports step progress, prompts and results, accepts cancels,
+        doc /* Emulator: executes tasks by running their procedures (commands and
+             * telemetry checks) for a target SCID, reports step progress, prompts and
+             * results per task execution, accepts cancels,
              * decodes telemetry, publishes spacecraft state. */
-        port procedures : ProcedureExecution;
+        port taskExecution : TaskExecutionService;
         port catalog : ~CatalogService;
         port spacecraftState : SpacecraftStateFeed;
         port rf : ~RfLink;
@@ -234,7 +235,7 @@ package PassPlanStructure {
 
     part def SpacecraftEmulator {
         doc /* Emulator: n spacecraft. Executes commands and the on-board schedule;
-             * models mode, battery, storage and transmitter; produces SOH and command
+             * models battery, storage and transmitter; produces SOH and command
              * verification. */
         port rf : RfLink;
         port faults : FaultControl;
@@ -270,11 +271,12 @@ package PassPlanStructure {
     // ------------------------------------------------------------------
 
     part def OpsLead {
-        doc /* Flight Director / Ops Lead: approvals, pause and resume. */
+        doc /* Flight Director / Ops Lead: approvals; pauses and resumes passplan for a
+             * selection of spacecraft. */
     }
     part def SpacecraftOperator {
-        doc /* Watches contact executions; sets manual mode; manages dynamic lists in
-             * manual mode; holds contacts and starts, cancels or skips tasks; answers
+        doc /* Watches contact executions; sets DynamicListMode; manages dynamic lists
+             * in manual mode; holds contacts and starts or cancels tasks; answers
              * prompts. */
     }
     part def DemoOperator {
@@ -310,7 +312,7 @@ package PassPlanStructure {
         connect procedureManager.catalog to commandTelemetry.catalog;
 
         // Execution and state
-        connect commandTelemetry.procedures to passplan.procedures;
+        connect commandTelemetry.taskExecution to passplan.taskExecution;
         connect commandTelemetry.spacecraftState to passplan.spacecraftState;
         connect commandTelemetry.spacecraftState to missionPlanning.spacecraftState;
         connect ground.contactStatus to passplan.contactStatus;

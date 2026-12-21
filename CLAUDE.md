@@ -2,7 +2,7 @@
 
 A drop-in pass orchestrator for an event-driven satellite operations center that flies a constellation of n spacecraft (see `docs/conops.md`). It runs as a microservice on Kubernetes, and locally with emulators under Docker Compose. It is developed model-first. The SysML v2 model
 in `model/` is the source of truth. Code, API contracts and tests are derived
-from it. Status: CONOPS, model (use cases, requirements, structure), architecture (`docs/design.md`) and toolchain; no service code yet.
+from it. Status: CONOPS, model (use cases, requirements, structure, behavior), architecture (`docs/design.md`) and toolchain; no service code yet.
 
 Stack (ADRs 0002 to 0007): every app is Python 3.13 + FastAPI, containerized, in one uv workspace; events use a CloudEvents envelope on Apache Kafka (single KRaft node in the demo); passplan stores state in PostgreSQL with a transactional outbox; all components use the shared simulated clock (never `datetime.now()` for sim time); contracts are Pydantic models in `libs/contracts`.
 
@@ -21,6 +21,7 @@ Docker must be running. No local Java or Jupyter is needed.
 - `model/`: SysML v2 textual model. Each file is one top-level package.
   - `structure.sysml` (`PassPlanStructure`): applications, items exchanged, port defs (interfaces), `demoSystem` and `k8sContext`
   - `usecases.sysml` (`PassPlanUseCases`): use cases `<'UC-nn'>`, each traced to CONOPS `OS-nn`
+  - `behavior.sysml` (`PassPlanBehavior`): events (items that specialize the structure items carrying them), state machines (contact execution, template activity, dynamic activity, task, task execution, PassplanMode, DynamicListMode) and key sequences (`occurrence def` with `message`s between applications). Source for the event catalog
   - `requirements.sysml` (`PassPlanRequirements`): requirements `<'REQ-nnn'>`, each traced to CONOPS `CAP-nn`
   - `traceability.sysml` (`PassPlanTraceability`): `ConopsTrace` metadata, used as `@ConopsTrace { refs = "CAP-04"; }`
   - `verification.sysml` (`PassPlanVerification`): verification cases that `verify` requirements

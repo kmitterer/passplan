@@ -1,5 +1,7 @@
 package PassPlanUseCases {
-    doc /* Use cases for passplan. UC-nn traces to CONOPS scenario OS-nn (rev. 7). */
+    doc /* Use cases for passplan. UC-nn traces to CONOPS scenario OS-nn (rev. 7).
+         * Retired IDs (not to be reused): UC-08 (spacecraft mode changes; spacecraft
+         * modes are out of scope for v1, BD-45). */
 
     private import PassPlanStructure::*;
     private import PassPlanTraceability::*;
@@ -25,9 +27,9 @@ package PassPlanUseCases {
     }
 
     use case def <'UC-03'> UploadSpcLoad {
-        doc /* Hold the latest SPC load per spacecraft and upload it with the
-             * template's spc-load task, activating its schedule; retry or request a
-             * contact on failure. */
+        doc /* Run the daily spc-load task that Mission Planning adds to the dynamic
+             * list, activating its schedule; leave it on the list on failure and
+             * request a contact if none remains before the day it covers (BD-36). */
         @ConopsTrace { refs = "OS-03"; }
         subject passplan : PassPlanService;
         actor missionPlanning : MissionPlanningEmulator;
@@ -36,7 +38,7 @@ package PassPlanUseCases {
 
     use case def <'UC-04'> ExecuteContactAutomated {
         doc /* Drive a contact execution from contact.start to contact.stop: run
-             * template tasks in order from their earliest starts, dynamic tasks by
+             * template activities in order from their earliest starts, dynamic activities by
              * priority in the dynamic window, check each task first, cancel tasks at
              * their bounds, and grade the contact. */
         @ConopsTrace { refs = "OS-04"; }
@@ -45,7 +47,7 @@ package PassPlanUseCases {
     }
 
     use case def <'UC-05'> ExecuteContactManual {
-        doc /* As UC-04, but the operator manages and starts dynamic tasks. */
+        doc /* As UC-04, but the operator manages and starts dynamic activities. */
         @ConopsTrace { refs = "OS-05"; }
         subject passplan : PassPlanService;
         actor operator : SpacecraftOperator;
@@ -53,9 +55,9 @@ package PassPlanUseCases {
     }
 
     use case def <'UC-06'> HandleTaskFailure {
-        doc /* Record a failed procedure run or failed pre-start check with its reason
-             * and continue the contact; failed dynamic tasks stay on the list; raise a
-             * watchdog event for a stalled run. */
+        doc /* Record a failed task execution or failed pre-start check with its reason
+             * and continue the contact; failed dynamic activities stay on the list; raise a
+             * watchdog event for a stalled task execution. */
         @ConopsTrace { refs = "OS-06"; }
         subject passplan : PassPlanService;
         actor commandTelemetry : CommandTelemetryEmulator;
@@ -68,17 +70,9 @@ package PassPlanUseCases {
         actor opsLead : OpsLead;
     }
 
-    use case def <'UC-08'> RespondToModeChange {
-        doc /* Re-check upcoming contact executions when a spacecraft changes mode;
-             * alert and request contacts on entry to Contingency. */
-        @ConopsTrace { refs = "OS-08"; }
-        subject passplan : PassPlanService;
-        actor commandTelemetry : CommandTelemetryEmulator;
-        actor missionPlanning : MissionPlanningEmulator;
-    }
-
     use case def <'UC-09'> PauseAndResume {
-        doc /* Stop passplan starting any task, then resume cleanly. */
+        doc /* Pause passplan for a selection of spacecraft (no task starts for them),
+             * then resume cleanly (BD-44). */
         @ConopsTrace { refs = "OS-09"; }
         subject passplan : PassPlanService;
         actor opsLead : OpsLead;
@@ -126,7 +120,7 @@ package PassPlanUseCases {
     }
 
     use case def <'UC-15'> RespondToPrompt {
-        doc /* Publish a procedure's prompt and apply the response (retry, skip, abort)
+        doc /* Publish a procedure's prompt and apply the response (retry or cancel)
              * from an operator or external automation; the contact's task sequence
              * waits meanwhile. */
         @ConopsTrace { refs = "OS-15"; }
@@ -137,7 +131,7 @@ package PassPlanUseCases {
     }
 
     use case def <'UC-16'> HoldContactExecution {
-        doc /* Let an operator hold an active contact execution, start, cancel or skip
+        doc /* Let an operator hold an active contact execution, start or cancel
              * its tasks by hand, and resume automation. */
         @ConopsTrace { refs = "OS-16"; }
         subject passplan : PassPlanService;
