@@ -6,6 +6,8 @@ package PassPlanStructure {
          * the conjugate (~). Terms follow the CONOPS glossary (rev. 7). Which events
          * share a Kafka topic is being re-derived from the behavior model. */
 
+    private import ScalarValues::*;
+
     // ------------------------------------------------------------------
     // Items exchanged
     // ------------------------------------------------------------------
@@ -22,13 +24,21 @@ package PassPlanStructure {
              * on/off. A file whose absolute path is the spc-load task's argument
              * (BD-37); where it is hosted is open (O-4). */
     }
+    item def DynamicActivity {
+        doc /* One planned procedure call for one spacecraft (activity ID, procedure ID,
+             * arguments, time added), tied to no contact (BD-41). */
+        attribute scid : String { doc /* The spacecraft the activity is for. */ }
+    }
     item def DynamicList {
-        doc /* The priority-ordered list of independent dynamic activities for ONE
-             * spacecraft (activity ID, procedure ID, arguments), independent of any
-             * contact (BD-41). */
+        doc /* The ordered list of independent dynamic activities that passplan
+             * allocates to ONE spacecraft; the list order is the priority (BD-53).
+             * A ground construct: the list governs the spacecraft's configuration and
+             * schedule, and the spacecraft neither owns nor knows of it (BD-52). */
+        attribute scid : String { doc /* The spacecraft the list governs. */ }
+        item activities : DynamicActivity[0..*] ordered;
     }
     item def ContactRequest {
-        doc /* passplan asks Mission Planning for a contact: SCID, reason, time window. */
+        doc /* passplan-executive asks Mission Planning for a contact: SCID, reason, time window. */
     }
     item def ProcedureDefinition {
         doc /* A spacecraft-agnostic procedure and its metadata: scope (spacecraft or
@@ -37,14 +47,15 @@ package PassPlanStructure {
     }
     item def ContactTemplate {
         doc /* JSON document for one contact type: ordered template activities (procedure,
-             * arguments, earliest start relative to AOS or LOS) and the dynamic window.
+             * arguments, earliest start relative to AOS or LOS, which sets the
+             * activity's phase, BD-48) and the dynamic window.
              * Exactly one template per contact type. */
     }
     item def ProcedureCatalogChange {
-        doc /* A procedure was published, updated or retired. */
+        doc /* A procedure was created, updated or retired. */
     }
     item def TemplateCatalogChange {
-        doc /* A contact template was published, updated or retired. */
+        doc /* A contact template was created, updated or retired. */
     }
     item def TaskExecuteRequest {
         doc /* Start a task execution (BD-35): task ID, execution ID (idempotency key;
@@ -69,7 +80,7 @@ package PassPlanStructure {
              * (informational in v1). */
     }
     item def ContactWindowSignal {
-        doc /* contact.start or contact.stop for one contact execution, issued by passplan
+        doc /* contact.start or contact.stop for one contact execution, issued by passplan-executive
              * at the contact start and stop offsets and consumed by the contact
              * executor. */
     }
@@ -77,12 +88,30 @@ package PassPlanStructure {
         doc /* A contact execution or task state change (including prompting, held,
              * grade, contact rejection and watchdog), with time, actor and reason. */
     }
+    item def ActivityRemoval {
+        doc /* An activity an Operator removed from a dynamic
+             * list, with its unique ID, the actor and the reason (BD-73). */
+    }
     item def PassplanView {
         doc /* Read model for the UI: the passplan (upcoming contact executions with
-             * forecast tasks, active ones live, complete ones as executed). */
+             * forecast tasks, active ones live, complete ones as executed). The UI
+             * asks for the part it needs: contacts in progress when it opens, and the
+             * as-executed history when an Operator asks for it (BD-75). */
+    }
+    item def ContactDetailsRequest {
+        doc /* An Operator opens a contact in the UI to see its details, such as its
+             * forecast. It only reads, so it is not an OperatorAction and is not
+             * recorded (BD-75). */
+    }
+    item def Forecast {
+        doc /* The predicted passplan of ONE spacecraft: for each future contact, and
+             * for what is left of an active one, its template activities and the dynamic activities projected into its dynamic
+             * window, with projected times, or why an activity won't fit. A prediction,
+             * never a result (BD-39, BD-40, BD-76). */
+        attribute scid : String { doc /* The spacecraft the forecast is for. */ }
     }
     item def OperatorAction {
-        doc /* A request from an Operator, Ops Lead or external automation:
+        doc /* A request from an Operator or Ops Lead:
              * DynamicListMode change, dynamic-list edit, hold, resume, command (start,
              * cancel), prompt response (retry, cancel), approval decision, or
              * PassplanMode change; mode changes name a selection of spacecraft (BD-44).
@@ -113,14 +142,35 @@ package PassPlanStructure {
         doc /* Events. Mission Planning publishes contact schedule versions. */
         out item schedule : ContactSchedule;
     }
-    port def PlanFeed {
-        doc /* Events. Mission Planning publishes dynamic lists (including the daily
-             * spc-load task, BD-36) and receives contact requests. */
+    port def DynamicListFeed {
+        doc /* Events. passplan-administrator publishes the complete dynamic list allocated to
+             * a spacecraft after every change (BD-51), to passplan-executive and the UI
+             * (BD-74). */
         out item dynamicList : DynamicList;
+    }
+    port def ActivityFeed {
+        doc /* Events. Mission Planning adds activities, including the daily spc-load
+             * (BD-36). It only adds, first in, first out (BD-53). */
+        out item activity : DynamicActivity;
+    }
+    port def ActivityRemovalFeed {
+        doc /* Events. passplan-administrator reports each activity an Operator
+             * removes from a dynamic list (BD-73). */
+        out item activityRemoval : ActivityRemoval;
+    }
+    port def ContactRequestIntake {
+        doc /* Events. Mission Planning receives contact requests. */
         in item contactRequest : ContactRequest;
     }
+    port def DynamicListApi {
+        doc /* HTTP. passplan-administrator's API for the UI to edit
+             * dynamic lists (add, remove, reorder), in either DynamicListMode (BD-51,
+             * BD-52). */
+        in item listEdit : OperatorAction;
+        out item dynamicList : DynamicList;
+    }
     port def CatalogService {
-        doc /* HTTP (read) and events (changes). procedure-manager serves procedures,
+        doc /* HTTP (read) and events (changes). passplan-administrator serves procedures,
              * scripts and contact templates, and publishes catalog changes. */
         out item procedure : ProcedureDefinition;
         out item template : ContactTemplate;
@@ -128,14 +178,20 @@ package PassPlanStructure {
         out item templateChange : TemplateCatalogChange;
     }
     port def TaskExecutionService {
-        doc /* Events. Provided by command-telemetry: accepts task execute and cancel requests,
+        doc /* Events. Provided by command-control: accepts task execute and cancel requests,
              * reports task execution status. */
         in item executeRequest : TaskExecuteRequest;
         in item cancelRequest : TaskCancelRequest;
         out item status : TaskExecutionStatus;
     }
+    port def TaskProgressFeed {
+        doc /* Events. The task execution status command-control publishes, for
+             * applications that only follow it, such as the UI (BD-74). The same
+             * events as TaskExecutionService's status. */
+        out item status : TaskExecutionStatus;
+    }
     port def SpacecraftStateFeed {
-        doc /* Events. command-telemetry publishes decoded spacecraft state. */
+        doc /* Events. command-control publishes decoded spacecraft state. */
         out item spacecraftState : SpacecraftState;
     }
     port def ContactStatusFeed {
@@ -143,19 +199,24 @@ package PassPlanStructure {
         out item status : ContactStatus;
     }
     port def OperatorApi {
-        doc /* HTTP + server-sent events. passplan's API for the UI and external
-             * automation. */
+        doc /* HTTP. passplan-executive's API for the UI:
+             * requests, and the passplan as it stands now. Changes are published as
+             * events (ContactExecutionFeed, BD-74). */
         in item operatorAction : OperatorAction;
         out item passplanView : PassplanView;
-        out item update : ContactExecutionStatus;
     }
     port def ContactExecutionFeed {
-        doc /* Events. passplan publishes contact.start/contact.stop, every contact
+        doc /* Events. passplan-executive publishes contact.start/contact.stop, every contact
              * execution and task state change (including prompts), and every operator
              * action. */
         out item windowSignal : ContactWindowSignal;
         out item status : ContactExecutionStatus;
         out item operatorActionRecord : OperatorActionRecord;
+    }
+    port def ForecastFeed {
+        doc /* Events. passplan-executive publishes forecasts, on a topic of their own so
+             * that a prediction can't be taken for an as-run result (BD-76). */
+        out item forecast : Forecast;
     }
     port def ClockFeed {
         doc /* Events (compacted topic) and HTTP. sim-clock publishes the clock anchor. */
@@ -178,54 +239,90 @@ package PassPlanStructure {
     // Applications
     // ------------------------------------------------------------------
 
-    part def PassPlanService {
-        doc /* The contact orchestrator (system under demonstration). Builds contact
+    part def PassPlanExecutive {
+        doc /* passplan-executive: runtime execution of passplan, given the rules and
+             * activities passplan-administrator prescribes (BD-55). The contact
+             * orchestrator (system under demonstration). Builds contact
              * executions from contacts, contact templates and dynamic lists, maintains
-             * the passplan, and orchestrates task executions through command-telemetry.
+             * the passplan, and orchestrates task executions through command-control.
              * Includes the contact executor (where it runs is open item O-3). */
         port contactSchedule : ~ContactScheduleFeed;
-        port plan : ~PlanFeed;
+        port dynamicLists : ~DynamicListFeed;
+        port contactRequests : ~ContactRequestIntake;
         port catalog : ~CatalogService;
         port taskExecution : ~TaskExecutionService;
         port spacecraftState : ~SpacecraftStateFeed;
         port contactStatus : ~ContactStatusFeed;
         port operatorApi : OperatorApi;
         port executionEvents : ContactExecutionFeed;
+        port forecasts : ForecastFeed;
         port clock : ~ClockFeed;
         port ops : OpsPort;
     }
 
     part def PassPlanUi {
         doc /* Operator web UI over the passplan: upcoming, active and as-executed
-             * contacts; prompts, holds and task commands. */
+             * contacts; prompts, holds and task commands; dynamic list edits, sent to
+             * passplan-administrator (BD-51). Consumes events to keep the Operator's
+             * view current, and sends the Operator's requests over HTTP (BD-74).
+             * Lists contacts from Mission Planning's schedule and reads a contact's
+             * forecast only on request (BD-75), showing predictions differently from
+             * as-run results (BD-76). */
+        port forecasts : ~ForecastFeed;
+        port contactSchedule : ~ContactScheduleFeed;
         port backend : ~OperatorApi;
+        port listEditor : ~DynamicListApi;
+        port executionEvents : ~ContactExecutionFeed;
+        port dynamicLists : ~DynamicListFeed;
+        port taskProgress : ~TaskProgressFeed;
+        port spacecraftState : ~SpacecraftStateFeed;
+        port contactStatus : ~ContactStatusFeed;
         port clock : ~ClockFeed;
     }
 
-    part def ProcedureManager {
-        doc /* Owns the procedure and contact template catalog. */
+    part def PassPlanAdministrator {
+        doc /* passplan-administrator: administration of the core components of passplan:
+             * templates, procedures and dynamic lists (BD-55).
+             * Has sole responsibility for the list and content of procedures (scripts
+             * and metadata) and contact templates; every other application only reads
+             * them (BD-50). Owns the content of the dynamic lists allocated to the
+             * spacecraft and is passplan-executive's only source for them (BD-51). Doesn't use
+             * DynamicListMode, which governs execution only (BD-52). Reports the
+             * activities an Operator removes (BD-73). */
         port catalog : CatalogService;
+        port addedActivities : ~ActivityFeed;
+        port activityRemovals : ActivityRemovalFeed;
+        port dynamicLists : DynamicListFeed;
+        port dynamicListApi : DynamicListApi;
+        port executionEvents : ~ContactExecutionFeed;
+        port clock : ~ClockFeed;
     }
 
     part def MissionPlanningEmulator {
         doc /* Emulator: reads scenario visibility files (no Flight Dynamics service in
-             * v1, BD-33), builds a non-overlapping contact schedule with
+             * v1, BD-33), builds a contact schedule in which neither the contacts of one
+             * spacecraft nor the contact windows on one antenna overlap (BD-91), with
              * antenna and contact type, the daily SPC load and its spc-load dynamic
-             * activity (BD-36), dynamic lists, contact requests. */
+             * activity (BD-36), other dynamic activities; answers contact requests.
+             * Ignores activity.complete and activity.remove for an activity it did not
+             * add, such as one an Operator added (BD-83). */
         port scheduleFeed : ContactScheduleFeed;
-        port planFeed : PlanFeed;
+        port addedActivities : ActivityFeed;
+        port activityRemovals : ~ActivityRemovalFeed;
+        port contactRequests : ContactRequestIntake;
         port catalog : ~CatalogService;
         port spacecraftState : ~SpacecraftStateFeed;
         port executionEvents : ~ContactExecutionFeed;
         port clock : ~ClockFeed;
     }
 
-    part def CommandTelemetryEmulator {
+    part def CommandControlEmulator {
         doc /* Emulator: executes tasks by running their procedures (commands and
              * telemetry checks) for a target SCID, reports step progress, prompts and
              * results per task execution, accepts cancels,
              * decodes telemetry, publishes spacecraft state. */
         port taskExecution : TaskExecutionService;
+        port taskProgress : TaskProgressFeed;
         port catalog : ~CatalogService;
         port spacecraftState : SpacecraftStateFeed;
         port rf : ~RfLink;
@@ -258,14 +355,6 @@ package PassPlanStructure {
         port clock : ClockFeed;
     }
 
-    part def ExternalAutomation {
-        doc /* Optional software outside passplan that answers prompts and manages
-             * dynamic lists under the same authorization rules as an operator. Not
-             * part of the demo deployment. */
-        port backend : ~OperatorApi;
-        port executionEvents : ~ContactExecutionFeed;
-    }
-
     // ------------------------------------------------------------------
     // Human actors
     // ------------------------------------------------------------------
@@ -275,8 +364,8 @@ package PassPlanStructure {
              * selection of spacecraft. */
     }
     part def SpacecraftOperator {
-        doc /* Watches contact executions; sets DynamicListMode; manages dynamic lists
-             * in manual mode; holds contacts and starts or cancels tasks; answers
+        doc /* Watches contact executions; sets DynamicListMode; adds, removes and
+             * reorders dynamic activities (BD-53); holds contacts and starts or cancels tasks; answers
              * prompts. */
     }
     part def DemoOperator {
@@ -292,44 +381,57 @@ package PassPlanStructure {
     }
 
     part demoSystem : DemoSystem {
-        part passplan : PassPlanService;
+        part passplanExecutive : PassPlanExecutive;
         part ui : PassPlanUi;
-        part procedureManager : ProcedureManager;
+        part passplanAdministrator : PassPlanAdministrator;
         part missionPlanning : MissionPlanningEmulator;
-        part commandTelemetry : CommandTelemetryEmulator;
+        part commandControl : CommandControlEmulator;
         part spacecraft : SpacecraftEmulator;
         part ground : GroundEmulator;
         part simClock : SimClock;
 
         // Planning inputs
-        connect missionPlanning.scheduleFeed to passplan.contactSchedule;
+        connect missionPlanning.scheduleFeed to passplanExecutive.contactSchedule;
         connect missionPlanning.scheduleFeed to ground.contactSchedule;
-        connect missionPlanning.planFeed to passplan.plan;
+        connect missionPlanning.addedActivities to passplanAdministrator.addedActivities;
+        connect passplanAdministrator.activityRemovals to missionPlanning.activityRemovals;
+        connect passplanAdministrator.dynamicLists to passplanExecutive.dynamicLists;
+        connect missionPlanning.contactRequests to passplanExecutive.contactRequests;
 
         // Catalog
-        connect procedureManager.catalog to passplan.catalog;
-        connect procedureManager.catalog to missionPlanning.catalog;
-        connect procedureManager.catalog to commandTelemetry.catalog;
+        connect passplanAdministrator.catalog to passplanExecutive.catalog;
+        connect passplanAdministrator.catalog to missionPlanning.catalog;
+        connect passplanAdministrator.catalog to commandControl.catalog;
 
         // Execution and state
-        connect commandTelemetry.taskExecution to passplan.taskExecution;
-        connect commandTelemetry.spacecraftState to passplan.spacecraftState;
-        connect commandTelemetry.spacecraftState to missionPlanning.spacecraftState;
-        connect ground.contactStatus to passplan.contactStatus;
-        connect passplan.executionEvents to missionPlanning.executionEvents;
+        connect commandControl.taskExecution to passplanExecutive.taskExecution;
+        connect commandControl.spacecraftState to passplanExecutive.spacecraftState;
+        connect commandControl.spacecraftState to missionPlanning.spacecraftState;
+        connect ground.contactStatus to passplanExecutive.contactStatus;
+        connect passplanExecutive.executionEvents to missionPlanning.executionEvents;
+        connect passplanExecutive.executionEvents to passplanAdministrator.executionEvents;
 
         // Emulated RF path
-        connect ground.groundLink to commandTelemetry.rf;
+        connect ground.groundLink to commandControl.rf;
         connect spacecraft.rf to ground.spaceLink;
 
         // Operator UI
-        connect passplan.operatorApi to ui.backend;
+        connect missionPlanning.scheduleFeed to ui.contactSchedule;
+        connect passplanExecutive.operatorApi to ui.backend;
+        connect passplanAdministrator.dynamicListApi to ui.listEditor;
+        connect passplanExecutive.executionEvents to ui.executionEvents;
+        connect passplanExecutive.forecasts to ui.forecasts;
+        connect passplanAdministrator.dynamicLists to ui.dynamicLists;
+        connect commandControl.taskProgress to ui.taskProgress;
+        connect commandControl.spacecraftState to ui.spacecraftState;
+        connect ground.contactStatus to ui.contactStatus;
 
         // Simulated time
-        connect simClock.clock to passplan.clock;
+        connect simClock.clock to passplanExecutive.clock;
         connect simClock.clock to ui.clock;
+        connect simClock.clock to passplanAdministrator.clock;
         connect simClock.clock to missionPlanning.clock;
-        connect simClock.clock to commandTelemetry.clock;
+        connect simClock.clock to commandControl.clock;
         connect simClock.clock to spacecraft.clock;
         connect simClock.clock to ground.clock;
     }
@@ -349,8 +451,8 @@ package PassPlanStructure {
     }
 
     part k8sContext {
-        doc /* passplan on Kubernetes (production target; the demo uses Compose). */
-        part service : PassPlanService;
+        doc /* passplan-executive on Kubernetes (production target; the demo uses Compose). */
+        part service : PassPlanExecutive;
         part kubelet : Kubelet;
         part prometheus : PrometheusScraper;
         connect kubelet.probes to service.ops;

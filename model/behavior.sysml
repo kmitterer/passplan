@@ -1,8 +1,8 @@
 package PassPlanBehavior {
     doc /* Behavior of contact and task execution: the events that drive the system,
          * the state machines that react to them, and the key sequences. Written from
-         * docs/behavior-decisions.md (BD-01 to BD-45) and CONOPS rev. 7.
-         * Terms (BD-35): a procedure is the static script in command-telemetry (C2);
+         * docs/behavior-decisions.md (BD-01 to BD-92) and CONOPS rev. 7.
+         * Terms (BD-35): a procedure is the static script in command-control (C2);
          * a task is an instance of a procedure call (procedure, arguments,
          * constraints, timing); a task execution is one attempt by C2 to execute a
          * task. Cancel is the one word for ending a task early (BD-34).
@@ -18,36 +18,85 @@ package PassPlanBehavior {
     // Events
     // ==================================================================
 
-    // ---- Planning inputs (Mission Planning) ----
+    // ---- Planning inputs (Mission Planning, passplan-administrator) ----
 
-    item def ScheduleReceive :> ContactSchedule {
-        doc /* schedule.receive: a new contact schedule version for one spacecraft.
-             * Producer: Mission Planning. passplan builds, updates or cancels contact
-             * executions from it (REQ-002, BD-08). */
+    item def ContactScheduleUpdate :> ContactSchedule {
+        doc /* contact-schedule.update: a new contact schedule version for one spacecraft.
+             * Producer: Mission Planning. passplan-executive builds, updates or cancels contact
+             * executions from it (REQ-002, BD-08), and the UI lists the upcoming contacts
+             * from it (BD-75). */
     }
-    item def DynamicListReceive :> DynamicList {
-        doc /* dynamiclist.receive: a new dynamic list for one spacecraft. Producer:
-             * Mission Planning (applied in automated mode only, REQ-005, REQ-006). */
+    item def TemplateUpdate :> ContactTemplate {
+        doc /* template.update: passplan-administrator created or changed a contact template
+             * (BD-61). */
+    }
+    item def ProcedureUpdate :> ProcedureCatalogChange {
+        doc /* procedure.update: passplan-administrator created or changed a procedure
+             * (BD-61). */
+    }
+    item def ActivityAdd :> DynamicActivity {
+        doc /* activity.add: Mission Planning adds one dynamic activity for one
+             * spacecraft. passplan-administrator puts it at the end of the dynamic list
+             * allocated to that spacecraft (first in, first out), in either
+             * DynamicListMode (BD-52, BD-53, REQ-102). */
+    }
+    item def ActivityRemove :> ActivityRemoval {
+        doc /* activity.remove: passplan-administrator reports that an Operator
+             * removed an activity from a dynamic list. Mission Planning logs
+             * it (BD-73, REQ-105). Not sent when a completed activity is dropped. */
+    }
+    item def DynamicListUpdate :> DynamicList {
+        doc /* dynamic-list.update: the complete dynamic list allocated to one
+             * spacecraft, sent by passplan-administrator to passplan-executive and the UI after every change
+             * (BD-51, REQ-005, REQ-102). */
+    }
+    item def DynamicListEdit :> OperatorAction {
+        doc /* dynamic-list.edit: an Operator adds, removes or
+             * reorders activities on the dynamic list allocated to a spacecraft, at
+             * any time and in either DynamicListMode. Handled by passplan-administrator,
+             * not passplan-executive (BD-51 to BD-53, REQ-103). */
     }
 
     // ---- Contact execution ----
 
     item def ContactStart :> ContactWindowSignal {
-        doc /* contact.start: issued by passplan at the contact start offset (default
+        doc /* contact.start: issued by passplan-executive at the contact start offset (default
              * AOS - 2 min, from the predicted AOS, BD-11, BD-30); consumed by the
              * contact executor. */
     }
     item def ContactStop :> ContactWindowSignal {
-        doc /* contact.stop: issued by passplan at the contact stop offset (default
+        doc /* contact.stop: issued by passplan-executive at the contact stop offset (default
              * LOS + 2 min); consumed by the contact executor. */
+    }
+    item def ForecastUpdate :> Forecast {
+        doc /* forecast.update: passplan-executive recomputed, in the background, the
+             * forecast of one spacecraft's contacts. The whole forecast is sent and
+             * replaces the one before. It has a topic of its own, apart from the as-run
+             * results. The UI reads it when an Operator opens a contact, and shows it
+             * as a prediction (BD-76, REQ-055, REQ-056). */
     }
     item def ContactReject :> ContactExecutionStatus {
         doc /* contact.reject: the contact overlaps the previous contact of the same
              * spacecraft (AOS2 - LOS1 < minimum gap) and is rejected (BD-09, REQ-009). */
     }
+    item def ContactComplete :> ContactExecutionStatus {
+        doc /* contact.complete: at contact.stop passplan-executive reports the contact's
+             * grade to Mission Planning, with the contact ID Mission Planning assigned
+             * and the result and reason of every template activity, including those
+             * that never started (BD-12, BD-42, BD-68, BD-71, REQ-047). */
+        attribute result : ContactResult;
+    }
+    enum def ContactResult {
+        doc /* Result of a contact execution (BD-10, BD-28). */
+        enum pass;
+        enum fail;
+        enum skipped;
+    }
     item def ContactCancel :> ContactSchedule {
-        doc /* contact.cancel: a newer contact schedule no longer contains a scheduled
-             * contact. Derived by passplan from ScheduleReceive (BD-08). */
+        doc /* contact.cancel: internal to passplan-executive. Mission Planning cancels a
+             * contact by leaving it out of a newer contact schedule; passplan-executive
+             * derives this from ContactScheduleUpdate (BD-08). Not published, because the
+             * schedule already tells every consumer (BD-82). */
     }
     item def ContactHold :> OperatorAction {
         doc /* contact.hold: an Operator switches one active contact execution out of
@@ -58,39 +107,80 @@ package PassPlanBehavior {
              * automation (BD-21). */
     }
 
-    // ---- Activities and tasks (passplan) ----
+    item def ContactHoldNotice :> ContactExecutionStatus {
+        doc /* contact.hold: published by passplan-executive once it has held the contact
+             * execution, as an Operator asked with ContactHold (BD-21, BD-74). */
+    }
+    item def ContactResumeNotice :> ContactExecutionStatus {
+        doc /* contact.resume: published by passplan-executive once the contact execution
+             * is automated again (BD-21, BD-74). */
+    }
+
+    // ---- Activities and tasks (passplan-executive) ----
 
     item def ActivityDue {
-        doc /* activity.due: internal to passplan. A template activity reached its
+        doc /* activity.due: internal to passplan-executive. A template activity reached its
              * earliest start and the task before it has completed (BD-27, BD-41).
+             * An activity timed from LOS is due only in the LOS phase (BD-48).
+             * An activity of scope spacecraft is not due while the spacecraft is
+             * commanded by an earlier task (SpacecraftCommanding), unless the wait has
+             * used up its time; it then fails the fit check (BD-90).
              * Pre-start checks run now. */
     }
     item def ActivitySelect {
-        doc /* activity.select: internal to passplan. A dynamic activity is the
-             * highest-priority one that fits the dynamic window and passes the
-             * pre-start checks (BD-25, BD-39, BD-41). */
+        doc /* activity.select: internal to passplan-executive, in the dynamic phase only
+             * (BD-48). The dynamic activity is the first in list order that fits the
+             * dynamic window, passes the pre-start checks (BD-25, BD-39, BD-41,
+             * BD-53) and has not already had a task fail or be cancelled in this
+             * contact (BD-77). An expired spc-load never passes them (BD-54). One of
+             * scope spacecraft is not selected while the spacecraft is commanded by
+             * an earlier task (BD-90). */
     }
     item def ActivityStartCommand :> OperatorAction {
         doc /* Operator command start: start a planned template activity or a dynamic
              * activity in a held contact execution, or a dynamic activity in manual
-             * mode (BD-21, REQ-038, REQ-044). Pre-start checks still apply (BA-06). */
+             * mode (BD-21, REQ-038, REQ-044). Pre-start checks still apply (BA-06),
+             * so an expired spc-load is refused (BD-54), and so is an activity of scope
+             * spacecraft while the spacecraft is commanded by an earlier task (BD-90). */
     }
     item def CancelCommand :> OperatorAction {
         doc /* Operator command cancel: cancel the running task, or a planned template
-             * activity, of a held contact execution (BD-21, BD-34). passplan also
+             * activity, of a held contact execution (BD-21, BD-34). passplan-executive also
              * cancels a task internally at its bound (BD-18, REQ-039). */
     }
-    item def ActivityRemove {
-        doc /* activity.remove: an Operator or external automation removed a dynamic
-             * activity, or a new Mission Planning list (automated mode) no longer
-             * contains it (BD-26, REQ-005, REQ-006). */
+    item def ActivityDelist {
+        doc /* activity.delist: internal to passplan-executive. A new dynamic list from
+             * passplan-administrator no longer contains the activity, because an operator
+             * removed it (BD-26, BD-51, BD-53, REQ-005). */
     }
-    item def TaskComplete {
-        doc /* task.complete: internal to passplan. An activity's task completed. */
+    item def ActivityComplete :> ContactExecutionStatus {
+        doc /* activity.complete: published by passplan-executive, once, when a dynamic
+             * activity's task passes, with the unique activity ID. passplan-administrator
+             * drops the activity from the list; Mission Planning learns that it is
+             * done, e.g. that an SPC load is on board (BD-72, REQ-037). */
+    }
+    item def TaskComplete :> ContactExecutionStatus {
+        doc /* task.complete: published by passplan-executive, with its other task events, when
+             * an activity's task completes; also moves the activity on (BD-58).
+             * Tells the UI the result (BD-74), and is the task record for later
+             * consumers such as an archive (BD-84); passplan-administrator and
+             * Mission Planning use activity.complete instead (BD-72). */
         attribute result : ExecutionResult;
+        attribute failedStep : Natural[0..1] {
+            doc /* From the task.finish that ended the task (BD-78). */
+        }
+    }
+    item def TaskPromptNotice :> ContactExecutionStatus {
+        doc /* task.prompt: published by passplan-executive when it receives
+             * command-control's task.prompt, so that the UI can show it to an Operator
+             * (BD-20, BD-69, BD-74, REQ-042). Names the execution that prompts, by
+             * execution ID (BD-87). Automation could consume it later (BD-80). */
+        attribute failedStep : Natural[0..1] {
+            doc /* From command-control's task.prompt (BD-87). */
+        }
     }
     item def PromptRespond :> OperatorAction {
-        doc /* prompt.respond: an Operator or external automation answers a prompt with
+        doc /* prompt.respond: an Operator answers a prompt with
              * retry or cancel (BD-20, BD-34, REQ-042). */
         attribute choice : PromptChoice;
     }
@@ -100,35 +190,46 @@ package PassPlanBehavior {
         enum cancel;
     }
 
-    // ---- Task executions (passplan <-> command-telemetry) ----
+    // ---- Task executions (passplan-executive <-> command-control) ----
 
     item def TaskExecute :> TaskExecuteRequest {
-        doc /* task.execute: passplan asks command-telemetry to execute a task (task
+        doc /* task.execute: passplan-executive asks command-control to execute a task (task
              * ID, new execution ID as idempotency key, procedure ID, user-defined
-             * arguments, SCID) (BD-23, BD-32, BD-35, REQ-030). */
+             * arguments, SCID) (BD-23, BD-32, BD-35, REQ-030). Also tells the UI
+             * that the task started, and whether its activity is a template or
+             * a dynamic one; there is no separate start event (BD-79). */
     }
     item def TaskCancel :> TaskCancelRequest {
-        doc /* task.cancel: passplan asks command-telemetry to cancel a task execution
+        doc /* task.cancel: passplan-executive asks command-control to cancel a task execution
              * (operator cancel, prompt response retry or cancel, or forced cancel at the
              * task's bound) (BD-34, BD-35). */
     }
-    item def ExecutionBegin :> TaskExecutionStatus {
-        doc /* execution.begin: command-telemetry reports the task execution began,
+    item def TaskBegin :> TaskExecutionStatus {
+        doc /* task.begin: command-control reports the task execution began,
              * with the step count N (fixed for this execution, BD-13). */
         attribute stepCount : Natural;
     }
-    item def ExecutionAdvance :> TaskExecutionStatus {
-        doc /* execution.advance: command-telemetry reports step progress k/N. */
+    item def TaskAdvance :> TaskExecutionStatus {
+        doc /* task.advance: command-control reports step progress k/N. */
         attribute step : Natural;
     }
-    item def ExecutionPrompt :> TaskExecutionStatus {
-        doc /* execution.prompt: the procedure asks for direction, with the prompt text
+    item def TaskPrompt :> TaskExecutionStatus {
+        doc /* task.prompt: the procedure asks for direction, with the prompt text
              * (BD-20). */
+        attribute failedStep : Natural[0..1] {
+            doc /* The number of the step whose failure led to the prompt; absent if
+                 * no step failed (BD-87). */
+        }
     }
-    item def ExecutionFinish :> TaskExecutionStatus {
-        doc /* execution.finish: the task execution finished with a result and a
+    item def TaskFinish :> TaskExecutionStatus {
+        doc /* task.finish: the task execution finished with a result and a
              * descriptive message. */
         attribute result : ExecutionResult;
+        attribute failedStep : Natural[0..1] {
+            doc /* The number of the step that failed, of the N in task.begin. Only for
+                 * result fail, and absent if the execution failed before its first
+                 * step, e.g. a missing script (BD-78). */
+        }
     }
     enum def ExecutionResult {
         doc /* Result of a task execution, and of a task (BD-34). */
@@ -136,13 +237,23 @@ package PassPlanBehavior {
         enum fail;
         enum cancelled;
     }
-    item def ExecutionStall :> ContactExecutionStatus {
-        doc /* execution.stall: published once by passplan when a task becomes stalled:
-             * no progress for 30 s, or no execution.begin within 30 s (BD-43, REQ-031). */
+    item def TaskStall :> ContactExecutionStatus {
+        doc /* task.stall: published once by passplan-executive when a task becomes stalled:
+             * no progress for 30 s, no task.begin within 30 s, or no
+             * confirmation of a cancel within 30 s (BD-43, BD-56, BD-57, REQ-031). */
+        attribute waitingFor : StallCause;
     }
-    item def ExecutionRecover :> ContactExecutionStatus {
-        doc /* execution.recover: published by passplan when a stalled task makes
-             * progress again (BD-43). */
+    enum def StallCause {
+        doc /* What a stalled task is waiting for from command-control (BD-89). */
+        enum begin { doc /* task.begin, after task.execute. */ }
+        enum advance { doc /* The next step, or the result after the last step. */ }
+        enum finish { doc /* task.finish, confirming a task.cancel. */ }
+    }
+    item def TaskRecover :> ContactExecutionStatus {
+        doc /* task.recover: published by passplan-executive when a stalled task makes
+             * progress again (BD-43), or when a late confirmation lets a retry go ahead
+             * (BD-56). Not published if the task completes instead: task.complete ends
+             * the stall. */
     }
 
     // ---- Execution controls ----
@@ -159,13 +270,13 @@ package PassPlanBehavior {
         attribute scids : String[1..*];
     }
     item def DynamicListModeSet :> OperatorAction {
-        doc /* dynamiclistmode.set: an Operator sets DynamicListMode to automated or
+        doc /* dynamic-list-mode.set: an Operator sets DynamicListMode to automated or
              * manual for a selection of spacecraft (BD-44, REQ-038). */
         attribute scids : String[1..*];
         attribute manual : Boolean;
     }
 
-    // ---- Internal to command-telemetry ----
+    // ---- Internal to command-control ----
 
     item def ScriptLoad { doc /* The procedure script was fetched; N is known. */ }
     item def ScriptFail { doc /* The procedure script is missing or invalid. */ }
@@ -177,9 +288,9 @@ package PassPlanBehavior {
     // ==================================================================
 
     state def ContactExecutionStates {
-        doc /* passplan's run of one contact (BD-10). Created in scheduled when the
+        doc /* passplan-executive's run of one contact (BD-10). Created in scheduled when the
              * contact first appears in a contact schedule. One instance per contact.
-             * Owned by the contact executor in passplan (where it runs is O-3).
+             * Owned by the contact executor in passplan-executive (where it runs is O-3).
              * Requirements: REQ-009, REQ-036, REQ-041, REQ-043, REQ-047. */
 
         attribute pausedWithNoTaskRun : Boolean {
@@ -211,8 +322,9 @@ package PassPlanBehavior {
             entry; then automated;
 
             state automated {
-                doc /* Automation starts template activities, and dynamic activities unless the
-                     * spacecraft is in manual mode. */
+                doc /* Automation starts activities in three phases, in order: AOS
+                     * template activities, dynamic activities (unless the spacecraft
+                     * is in manual mode), LOS template activities (BD-48). */
             }
             state held {
                 doc /* An Operator drives the contact with start and cancel (BD-21).
@@ -255,7 +367,8 @@ package PassPlanBehavior {
         attribute checksPass : Boolean {
             doc /* Pre-start checks pass: constraints, approval, scope bounds and
                  * time fit (REQ-021 to REQ-023, REQ-026), including the late-start fit
-                 * (BD-17). */
+                 * (BD-17); and for scope spacecraft, SpacecraftCommanding is free
+                 * (REQ-028). */
         }
 
         entry; then planned;
@@ -295,26 +408,36 @@ package PassPlanBehavior {
 
     state def TaskStates {
         doc /* The run of one activity, template or dynamic, in one contact execution
-             * (BD-13, BD-35, BD-41). Created when passplan starts the activity, with
+             * (BD-13, BD-35, BD-41). Created when passplan-executive starts the activity, with
              * task.execute already published. The task's execution history is the
-             * as-run record. Requirements: REQ-030, REQ-031, REQ-039, REQ-042. */
+             * as-run record. A task has one current execution: the one named in its
+             * latest task.execute. Every command-control event below means an event of
+             * the current execution; an event with any other execution ID is ignored
+             * (BD-56). Requirements: REQ-030, REQ-031, REQ-039, REQ-042. */
+
+        attribute retryChecksPass : Boolean {
+            doc /* The pre-start checks pass for a new execution of this task now,
+                 * including that it can finish before its bound. An approval already
+                 * granted for the task still holds (BD-85). The task's own execution
+                 * doesn't count as an earlier one commanding the spacecraft (BD-90). */
+        }
 
         entry; then starting;
 
         state starting {
-            doc /* task.execute published; waiting for execution.begin. */
+            doc /* task.execute published; waiting for task.begin. */
             entry; then waiting;
             state waiting;
             state stalled {
-                doc /* No execution.begin within 30 s (BD-43). */
+                doc /* No task.begin within 30 s (BD-43). */
             }
             transition stallStart first waiting accept after 30 [SI::s]
-                do action publishStartStall : ExecutionStallAction then stalled;
+                do action publishStartStall : TaskStallAction then stalled;
         }
-        transition begun first starting.waiting accept ExecutionBegin then running;
-        transition begunAfterStall first starting.stalled accept ExecutionBegin
-            do action publishStartRecover : ExecutionRecoverAction then running;
-        transition notBegun first starting accept f : ExecutionFinish
+        transition begun first starting.waiting accept TaskBegin then running;
+        transition begunAfterStall first starting.stalled accept TaskBegin
+            do action publishStartRecover : TaskRecoverAction then running;
+        transition notBegun first starting accept f : TaskFinish
             if f.result != ExecutionResult::pass then complete.fail;
 
         state running {
@@ -331,32 +454,90 @@ package PassPlanBehavior {
             state stalled {
                 doc /* No progress for 30 s. Not a failure (BD-43). */
             }
-            transition advance first executing accept ExecutionAdvance then executing;
+            transition advance first executing accept TaskAdvance then executing;
             transition watchdog first executing accept after 30 [SI::s]
-                do action publishStall : ExecutionStallAction then stalled;
-            transition recover first stalled accept ExecutionAdvance
-                do action publishRecover : ExecutionRecoverAction then executing;
-            transition prompt first executing accept ExecutionPrompt then prompting;
-            transition promptAfterStall first stalled accept ExecutionPrompt
-                do action publishPromptRecover : ExecutionRecoverAction then prompting;
+                do action publishStall : TaskStallAction then stalled;
+            transition recover first stalled accept TaskAdvance
+                do action publishRecover : TaskRecoverAction then executing;
+            transition prompt first executing accept TaskPrompt then prompting;
+            transition promptAfterStall first stalled accept TaskPrompt
+                do action publishPromptRecover : TaskRecoverAction then prompting;
         }
 
+        // Every cancel of an execution waits for its task.finish in
+        // cancelling (BD-57). A task that never began can be cancelled too.
+        transition cancelStarting first starting accept CancelCommand
+            do action cancelBeforeBegin : TaskCancelAction then cancelling;
+        // A retry that fails the checks is refused: the task stays prompting, and
+        // the Operator can still answer cancel (BD-85).
         transition retry first running.prompting accept r : PromptRespond
-            if r.choice == PromptChoice::retry
-            do action cancelAndRetry : CancelAndRetryAction then starting;
+            if r.choice == PromptChoice::retry and retryChecksPass
+            do action cancelForRetry : TaskCancelAction then retrying;
         transition cancelResponse first running.prompting accept r : PromptRespond
             if r.choice == PromptChoice::cancel
-            do action cancelOnResponse : TaskCancelAction then complete.cancelled;
+            do action cancelOnResponse : TaskCancelAction then cancelling;
         transition cancelRunning first running accept CancelCommand
-            do action cancelOnCommand : TaskCancelAction then complete.cancelled;
-        transition finishPass first running accept f : ExecutionFinish
+            do action cancelOnCommand : TaskCancelAction then cancelling;
+        transition finishPass first running accept f : TaskFinish
             if f.result == ExecutionResult::pass then complete.pass;
-        transition finishFail first running accept f : ExecutionFinish
+        transition finishFail first running accept f : TaskFinish
             if f.result == ExecutionResult::fail then complete.fail;
+
+        state retrying {
+            doc /* Prompt answered retry and task.cancel published; waiting for the
+                 * current execution's task.finish. The new execution starts
+                 * only after it, so a task never has two executions running (BD-56). */
+            entry; then waiting;
+            state waiting;
+            state stalled {
+                doc /* The cancel wasn't confirmed within 30 s (BD-43, BD-56). */
+            }
+            transition stallRetry first waiting accept after 30 [SI::s]
+                do action publishRetryStall : TaskStallAction then stalled;
+        }
+        // Any result confirms that the old execution is over. The checks run again,
+        // because the wait may have used up the time the retry needs (BD-85).
+        transition retryConfirmed first retrying.waiting accept TaskFinish
+            if retryChecksPass do action executeRetry : RetryAction then starting;
+        transition retryConfirmedAfterStall first retrying.stalled accept TaskFinish
+            if retryChecksPass do action recoverAndRetry : RecoverAndRetryAction then starting;
+        transition retryTooLate first retrying accept TaskFinish
+            if not retryChecksPass then complete.cancelled;
+        // The old execution's task.cancel is already published, so none is sent here.
+        transition cancelRetrying first retrying accept CancelCommand then cancelling;
+
+        state cancelling {
+            doc /* task.cancel published; waiting for the current execution's
+                 * task.finish. The task isn't complete, so nothing else
+                 * starts in this contact execution (BD-57). */
+            entry; then waiting;
+            state waiting;
+            state stalled {
+                doc /* The cancel wasn't confirmed within 30 s (BD-43, BD-57). */
+            }
+            transition stallCancel first waiting accept after 30 [SI::s]
+                do action publishCancelStall : TaskStallAction then stalled;
+        }
+        // Any result confirms that the execution is over. If it passed before the
+        // cancel took effect, the task passed (BD-60); otherwise it was cancelled.
+        transition passedBeforeCancel first cancelling accept f : TaskFinish
+            if f.result == ExecutionResult::pass then complete.pass;
+        transition cancelConfirmed first cancelling accept f : TaskFinish
+            if f.result != ExecutionResult::pass then complete.cancelled;
+
+        // contact.stop ends the wait: no other task of this contact follows (BD-59).
+        // It is also the bound of ground tasks (BD-18).
+        transition stopStarting first starting accept ContactStop
+            do action cancelStartingAtStop : TaskCancelAction then complete.cancelled;
+        transition stopRunning first running accept ContactStop
+            do action cancelRunningAtStop : TaskCancelAction then complete.cancelled;
+        transition stopRetrying first retrying accept ContactStop then complete.cancelled;
+        transition stopCancelling first cancelling accept ContactStop then complete.cancelled;
 
         state complete {
             doc /* Result pass, fail or cancelled, with a reason (the execution's
-                 * message, operator cancel, prompt response, or bound reached).
+                 * message, operator cancel, prompt response, or bound reached), and
+                 * whether a cancel was left unconfirmed at contact.stop (BD-59).
                  * Cancelled counts as fail in grading (BD-34). Publishes task.complete
                  * to its activity. */
             state pass;
@@ -366,11 +547,12 @@ package PassPlanBehavior {
     }
 
     state def TaskExecutionStates {
-        doc /* One attempt by command-telemetry to execute a task (BD-35). A retry is a
+        doc /* One attempt by command-control to execute a task (BD-35). A retry is a
              * new task execution. A duplicate task.execute with a known execution ID
              * is ignored (REQ-030). Prompt responses don't reach the execution:
-             * passplan sends task.cancel (cancel), or task.cancel then a new
-             * task.execute (retry). */
+             * passplan-executive sends task.cancel for both cancel and retry. On retry it
+             * sends a new task.execute only after this execution's
+             * task.finish (BD-56). */
 
         attribute lastStep : Boolean { doc /* The verified step was step N. */ }
         attribute recoverable : Boolean { doc /* The procedure can recover from the failed step itself. */ }
@@ -380,7 +562,7 @@ package PassPlanBehavior {
 
         state requested {
             doc /* task.execute accepted; fetching the procedure script from
-                 * procedure-manager. */
+                 * passplan-administrator. */
         }
         transition loaded first requested accept ScriptLoad then running;
         transition unavailable first requested accept ScriptFail then complete.fail;
@@ -392,7 +574,7 @@ package PassPlanBehavior {
                 doc /* Sending a command and waiting for telemetry to verify it. */
             }
             state prompting {
-                doc /* Waiting for passplan to cancel the execution. */
+                doc /* Waiting for passplan-executive to cancel the execution. */
             }
             transition nextStep first executing accept StepVerify
                 if not lastStep then executing;
@@ -408,7 +590,7 @@ package PassPlanBehavior {
         transition cancelledRunning first running accept TaskCancel then complete.cancelled;
 
         state complete {
-            doc /* execution.finish published with pass, fail or cancelled and a message. */
+            doc /* task.finish published with pass, fail or cancelled and a message. */
             state pass;
             state fail;
             state cancelled;
@@ -416,31 +598,34 @@ package PassPlanBehavior {
     }
 
     state def DynamicActivityStates {
-        doc /* One dynamic activity on a spacecraft's dynamic list (BD-25, BD-26, BD-39,
-             * BD-41). Tied to no contact; it may be started in several contacts until
+        doc /* One activity on the dynamic list allocated to a spacecraft (BD-25, BD-26,
+             * BD-39, BD-41, BD-52). Tied to no contact; it may be started in several contacts until
              * a task passes. A removal that arrives while its task runs takes effect
-             * when the task completes. Requirements: REQ-005, REQ-006, REQ-035,
+             * when the task completes. Requirements: REQ-005, REQ-035,
              * REQ-037. */
 
         attribute removalRequested : Boolean {
-            doc /* An activity.remove arrived while the activity's task was running. */
+            doc /* An activity.delist arrived while the activity's task was running. */
         }
 
         entry; then listed;
 
         state listed {
-            doc /* On the list, in priority order; projected into the forecast. */
+            doc /* On the list; the list order is the priority (BD-53). Projected into
+                 * the forecast. After its task fails or is cancelled the activity is
+                 * back here, but passplan-executive does not select it again until a later
+                 * contact; an Operator may still start it (BD-77). */
         }
         transition select first listed accept ActivitySelect
             do action executeOnSelect : TaskExecuteAction then executing;
         transition operatorStart first listed accept ActivityStartCommand
             do action executeOnCommand : TaskExecuteAction then executing;
-        transition removeListed first listed accept ActivityRemove then removed;
+        transition removeListed first listed accept ActivityDelist then removed;
 
         state executing {
             doc /* Its task is in progress (TaskStates). */
         }
-        transition removeWhileExecuting first executing accept ActivityRemove
+        transition removeWhileExecuting first executing accept ActivityDelist
             do action markRemoval : MarkRemovalAction then executing;
         transition passed first executing accept c : TaskComplete
             if c.result == ExecutionResult::pass then removed;
@@ -450,9 +635,38 @@ package PassPlanBehavior {
             if c.result != ExecutionResult::pass and removalRequested then removed;
 
         state removed {
-            doc /* Off the list: its task passed (completion published so Mission
-                 * Planning omits it, REQ-037), or it was removed. */
+            doc /* Off the list: its task passed (activity.complete is
+                 * published, REQ-037, BD-72), or it was removed. */
         }
+    }
+
+    state def SpacecraftCommanding {
+        doc /* One per spacecraft, across all its contact executions: whether a task
+             * execution of scope spacecraft may be commanding it. At most one may at a
+             * time (BD-90, REQ-028). Tasks of scope ground are not counted, so ground
+             * teardown and setup of two contacts may run at the same time (BD-15). */
+
+        attribute scopeSpacecraft : Boolean {
+            doc /* The procedure of the requested execution has scope spacecraft. */
+        }
+        attribute sameExecution : Boolean {
+            doc /* The execution that finished is the one commanding the spacecraft. */
+        }
+
+        entry; then free;
+
+        state free {
+            doc /* A task of scope spacecraft may start. */
+        }
+        state commanded {
+            doc /* An execution was requested and command-control hasn't reported that it
+                 * finished. contact.stop doesn't end this, even though it completes the
+                 * task (BD-59): the execution may still be running. */
+        }
+        transition taken first free accept TaskExecute
+            if scopeSpacecraft then commanded;
+        transition released first commanded accept TaskFinish
+            if sameExecution then free;
     }
 
     state def PassplanMode {
@@ -471,9 +685,11 @@ package PassPlanBehavior {
     state def DynamicListMode {
         doc /* Who starts one spacecraft's dynamic activities (BD-44, REQ-038). One
              * instance per spacecraft; an Operator sets it for a selection of
-             * spacecraft. Template activities run automatically in both. */
+             * spacecraft. Template activities run automatically in both. It
+             * governs execution only and has no effect on managing the lists in
+             * passplan-administrator (BD-52). */
         entry; then automated;
-        state automated { doc /* passplan starts dynamic activities itself (skip-ahead). */ }
+        state automated { doc /* passplan-executive starts dynamic activities itself (skip-ahead). */ }
         state manual { doc /* Dynamic activities start only on an Operator's start command. */ }
         transition toManual first automated accept m : DynamicListModeSet if m.manual then manual;
         transition toAutomated first manual accept m : DynamicListModeSet if not m.manual then automated;
@@ -490,22 +706,30 @@ package PassPlanBehavior {
         doc /* Publish task.cancel for the task's current execution. */
         out request : TaskCancel;
     }
-    action def CancelAndRetryAction {
-        doc /* Prompt answered retry: publish task.cancel for the current execution,
-             * then task.execute with a new execution ID for the same task. */
-        out cancelRequest : TaskCancel;
-        out executeRequest : TaskExecute;
+    action def RetryAction {
+        doc /* The cancelled execution has finished: publish task.execute with a new
+             * execution ID for the same task, which becomes its current execution
+             * (BD-56). */
+        out request : TaskExecute;
+    }
+    action def RecoverAndRetryAction {
+        doc /* As RetryAction, after a stall: publish task.recover, then
+             * task.execute. */
+        out recovery : TaskRecover;
+        out request : TaskExecute;
     }
     action def MarkRemovalAction {
         doc /* Set removalRequested; the running task is not affected (BD-26). */
     }
-    action def ExecutionStallAction {
-        doc /* Publish execution.stall. */
-        out stall : ExecutionStall;
+    action def TaskStallAction {
+        doc /* Publish task.stall, once, with what the task is waiting for: begin from
+             * starting, advance from running, finish from retrying or cancelling
+             * (BD-89). */
+        out stall : TaskStall;
     }
-    action def ExecutionRecoverAction {
-        doc /* Publish execution.recover. */
-        out recovery : ExecutionRecover;
+    action def TaskRecoverAction {
+        doc /* Publish task.recover. */
+        out recovery : TaskRecover;
     }
 
     // ==================================================================
@@ -513,182 +737,327 @@ package PassPlanBehavior {
     // ==================================================================
     // Lifelines are the applications of PassPlanStructure. Kafka and HTTP are
     // the transport and are not shown. contact.start and contact.stop are shown
-    // as passplan to passplan because the contact executor's location is open
-    // (O-3). Status events from passplan are shown to Mission Planning and the
-    // operator (via the UI) where they matter.
+    // as passplan-executive to passplan-executive because the contact executor's location is open
+    // (O-3). passplan-ui consumes the events it needs to show the Operator what is
+    // happening, and carries the Operator's requests to the application that handles
+    // them (BD-74). One event with several consumers is one message per consumer; a
+    // name ending in ForUi is the UI's copy of an event, and has the same trigger as the
+    // other copies. A PassplanView message to the Operator marks something that needs
+    // their attention; everything else the UI consumes is also available on screen.
+    // The UI lists contacts from Mission Planning's schedule and reads a contact's
+    // forecast, published in the background on its own topic, only when an Operator opens
+    // the contact (BD-76). By default it shows the status of every active contact, from
+    // these events and never from a forecast (BD-75).
 
     occurrence def NominalContact {
-        doc /* OS-04: a contact runs without operator action. One template activity and
-             * one dynamic activity shown; the others repeat the same pattern. */
+        doc /* OS-04: a contact runs without operator action, in three phases (BD-48).
+             * It is already scheduled, with its template and dynamic list in place; see
+             * UpdateSchedule, UpdateTemplate and AddActivity for those (BD-81).
+             * Each phase repeats the same exchange for each of its activities, one at a
+             * time; advance repeats for each step. Before or during the contact the Operator may
+             * open it in the UI, which then reads its forecast (BD-75, BD-76). */
         part missionPlanning : MissionPlanningEmulator;
-        part procedureManager : ProcedureManager;
-        part passplan : PassPlanService;
-        part commandTelemetry : CommandTelemetryEmulator;
+        part passplanAdministrator : PassPlanAdministrator;
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
+        part operator : SpacecraftOperator;
 
-        message schedule of ScheduleReceive from missionPlanning to passplan;
-        message template of ContactTemplate from procedureManager to passplan;
-        message dynamicList of DynamicListReceive from missionPlanning to passplan;
-        message open of ContactStart from passplan to passplan;
-        message executeTemplateTask of TaskExecute from passplan to commandTelemetry;
-        message templateBegin of ExecutionBegin from commandTelemetry to passplan;
-        message templateAdvance of ExecutionAdvance from commandTelemetry to passplan;
-        message templateFinish of ExecutionFinish from commandTelemetry to passplan;
-        message templateTaskStatus of ContactExecutionStatus from passplan to missionPlanning;
-        message executeDynamicTask of TaskExecute from passplan to commandTelemetry;
-        message dynamicBegin of ExecutionBegin from commandTelemetry to passplan;
-        message dynamicFinish of ExecutionFinish from commandTelemetry to passplan;
-        message dynamicTaskStatus of ContactExecutionStatus from passplan to missionPlanning;
-        message close of ContactStop from passplan to passplan;
-        message grade of ContactExecutionStatus from passplan to missionPlanning;
+        message openContact[0..1] of ContactDetailsRequest from operator to ui;
+        message forecastForUi[0..1] of ForecastUpdate from passplanExecutive to ui;
+        message showForecast[0..1] of PassplanView from ui to operator;
+        message open of ContactStart from passplanExecutive to passplanExecutive;
+        message openForUi of ContactStart from passplanExecutive to ui;
 
-        first schedule then template;
-        first template then open;
-        first dynamicList then open;
-        first open then executeTemplateTask;
-        first executeTemplateTask then templateBegin;
-        first templateBegin then templateAdvance;
-        first templateAdvance then templateFinish;
-        first templateFinish then templateTaskStatus;
-        first templateTaskStatus then executeDynamicTask;
-        first executeDynamicTask then dynamicBegin;
-        first dynamicBegin then dynamicFinish;
-        first dynamicFinish then dynamicTaskStatus;
-        first dynamicTaskStatus then close;
+        occurrence aosPhase {
+            doc /* Template activities timed from AOS, in template order. */
+            occurrence aosActivity[0..*] {
+                message execute of TaskExecute from passplanExecutive to commandControl;
+                message executeForUi of TaskExecute from passplanExecutive to ui;
+                message begin of TaskBegin from commandControl to passplanExecutive;
+                message beginForUi of TaskBegin from commandControl to ui;
+                message advance[0..*] of TaskAdvance from commandControl to passplanExecutive;
+                message advanceForUi[0..*] of TaskAdvance from commandControl to ui;
+                message finish of TaskFinish from commandControl to passplanExecutive;
+                message completeForUi of TaskComplete from passplanExecutive to ui;
+                first execute then begin;
+                first begin then advance;
+                first advance then finish;
+                first finish then completeForUi;
+                first execute then beginForUi;
+                first beginForUi then advanceForUi;
+            }
+        }
+
+        occurrence dynamicPhase {
+            doc /* Dynamic activities that fit the dynamic window, in list order
+                 * (BD-53). One activity.complete event, sent only when the task
+                 * passed, has two consumers: passplan-administrator and Mission Planning
+                 * (REQ-037, BD-72). passplan-administrator then sends the shorter list. */
+            occurrence dynamicActivity[0..*] {
+                message execute of TaskExecute from passplanExecutive to commandControl;
+                message executeForUi of TaskExecute from passplanExecutive to ui;
+                message begin of TaskBegin from commandControl to passplanExecutive;
+                message beginForUi of TaskBegin from commandControl to ui;
+                message advance[0..*] of TaskAdvance from commandControl to passplanExecutive;
+                message advanceForUi[0..*] of TaskAdvance from commandControl to ui;
+                message finish of TaskFinish from commandControl to passplanExecutive;
+                message completeForUi of TaskComplete from passplanExecutive to ui;
+                message completeForList[0..1] of ActivityComplete from passplanExecutive to passplanAdministrator;
+                message completeForPlanning[0..1] of ActivityComplete from passplanExecutive to missionPlanning;
+                message shorterList[0..1] of DynamicListUpdate from passplanAdministrator to passplanExecutive;
+                message shorterListForUi[0..1] of DynamicListUpdate from passplanAdministrator to ui;
+                first execute then begin;
+                first begin then advance;
+                first advance then finish;
+                first finish then completeForUi;
+                first execute then beginForUi;
+                first beginForUi then advanceForUi;
+                first finish then completeForList;
+                first completeForList then shorterList;
+                first finish then completeForPlanning;
+                first completeForList then shorterListForUi;
+            }
+        }
+
+        occurrence losPhase {
+            doc /* Template activities timed from LOS, in template order. */
+            occurrence losActivity[0..*] {
+                message execute of TaskExecute from passplanExecutive to commandControl;
+                message executeForUi of TaskExecute from passplanExecutive to ui;
+                message begin of TaskBegin from commandControl to passplanExecutive;
+                message beginForUi of TaskBegin from commandControl to ui;
+                message advance[0..*] of TaskAdvance from commandControl to passplanExecutive;
+                message advanceForUi[0..*] of TaskAdvance from commandControl to ui;
+                message finish of TaskFinish from commandControl to passplanExecutive;
+                message completeForUi of TaskComplete from passplanExecutive to ui;
+                first execute then begin;
+                first begin then advance;
+                first advance then finish;
+                first finish then completeForUi;
+                first execute then beginForUi;
+                first beginForUi then advanceForUi;
+            }
+        }
+
+        message close of ContactStop from passplanExecutive to passplanExecutive;
+        message closeForUi of ContactStop from passplanExecutive to ui;
+        message grade of ContactComplete from passplanExecutive to missionPlanning;
+        message gradeForUi of ContactComplete from passplanExecutive to ui;
+
+        first openContact then forecastForUi;
+        first forecastForUi then showForecast;
+        first open then aosPhase;
+        first aosPhase then dynamicPhase;
+        first dynamicPhase then losPhase;
+        first losPhase then close;
         first close then grade;
+        first losPhase then closeForUi;
+        first close then gradeForUi;
     }
 
     occurrence def FailedTask {
         doc /* OS-06: a template activity's task fails; the next template activity still starts and
              * the contact will be graded fail (BD-16). */
-        part missionPlanning : MissionPlanningEmulator;
-        part passplan : PassPlanService;
-        part commandTelemetry : CommandTelemetryEmulator;
         part operator : SpacecraftOperator;
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
 
-        message executeTask of TaskExecute from passplan to commandTelemetry;
-        message begin of ExecutionBegin from commandTelemetry to passplan;
-        message finishFail of ExecutionFinish from commandTelemetry to passplan;
-        message taskFailed of ContactExecutionStatus from passplan to operator;
-        message taskFailedRecord of ContactExecutionStatus from passplan to missionPlanning;
-        message executeNextTask of TaskExecute from passplan to commandTelemetry;
+        message executeTask of TaskExecute from passplanExecutive to commandControl;
+        message executeForUi of TaskExecute from passplanExecutive to ui;
+        message begin of TaskBegin from commandControl to passplanExecutive;
+        message beginForUi of TaskBegin from commandControl to ui;
+        message finishFail of TaskFinish from commandControl to passplanExecutive;
+        message failedForUi of TaskComplete from passplanExecutive to ui;
+        message showFailed of PassplanView from ui to operator;
+        message executeNextTask of TaskExecute from passplanExecutive to commandControl;
+        message executeNextForUi of TaskExecute from passplanExecutive to ui;
 
         first executeTask then begin;
         first begin then finishFail;
-        first finishFail then taskFailed;
-        first finishFail then taskFailedRecord;
-        first taskFailed then executeNextTask;
+        first finishFail then failedForUi;
+        first failedForUi then showFailed;
+        first executeTask then beginForUi;
+        first failedForUi then executeNextTask;
+        first failedForUi then executeNextForUi;
     }
 
     occurrence def PromptRetry {
-        doc /* OS-15: a procedure prompts and an Operator answers retry. Answered with
-             * cancel instead, passplan sends task.cancel, the task completes as
-             * cancelled, and passplan moves on to the next task (BD-34). The responder
-             * may be external automation instead of the Operator. */
-        part passplan : PassPlanService;
-        part commandTelemetry : CommandTelemetryEmulator;
+        doc /* OS-15: a procedure prompts and an Operator answers retry. The new
+             * execution starts only after command-control reports that the old one
+             * finished (BD-56). Answered with
+             * cancel instead, passplan-executive sends task.cancel, the task completes as
+             * cancelled when the execution finishes, and passplan-executive moves on to the
+             * next task (BD-34, BD-57). The prompt
+             * goes to the UI, which shows it to the Operator, who answers with
+             * prompt.respond (BD-69, BD-80). */
         part operator : SpacecraftOperator;
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
 
-        message begin of ExecutionBegin from commandTelemetry to passplan;
-        message prompt of ExecutionPrompt from commandTelemetry to passplan;
-        message showPrompt of ContactExecutionStatus from passplan to operator;
-        message respond of PromptRespond from operator to passplan;
-        message cancelExecution of TaskCancel from passplan to commandTelemetry;
-        message cancelled of ExecutionFinish from commandTelemetry to passplan;
-        message retryExecution of TaskExecute from passplan to commandTelemetry;
-        message newBegin of ExecutionBegin from commandTelemetry to passplan;
+        message begin of TaskBegin from commandControl to passplanExecutive;
+        message beginForUi of TaskBegin from commandControl to ui;
+        message prompt of TaskPrompt from commandControl to passplanExecutive;
+        message promptForUi of TaskPromptNotice from passplanExecutive to ui;
+        message showPrompt of PassplanView from ui to operator;
+        message answer of PromptRespond from operator to ui;
+        message respond of PromptRespond from ui to passplanExecutive;
+        message cancelExecution of TaskCancel from passplanExecutive to commandControl;
+        message cancelForUi of TaskCancel from passplanExecutive to ui;
+        message cancelled of TaskFinish from commandControl to passplanExecutive;
+        message retryExecution of TaskExecute from passplanExecutive to commandControl;
+        message retryForUi of TaskExecute from passplanExecutive to ui;
+        message newBegin of TaskBegin from commandControl to passplanExecutive;
+        message newBeginForUi of TaskBegin from commandControl to ui;
 
         first begin then prompt;
-        first prompt then showPrompt;
-        first showPrompt then respond;
+        first prompt then promptForUi;
+        first promptForUi then showPrompt;
+        first showPrompt then answer;
+        first answer then respond;
         first respond then cancelExecution;
         first cancelExecution then cancelled;
-        first cancelExecution then retryExecution;
+        first cancelled then retryExecution;
         first retryExecution then newBegin;
+        first respond then cancelForUi;
+        first cancelled then retryForUi;
+        first retryExecution then newBeginForUi;
     }
 
     occurrence def OperatorHold {
         doc /* OS-16: an Operator holds a contact execution, cancels the running task,
              * starts a dynamic activity, then resumes. */
-        part passplan : PassPlanService;
-        part commandTelemetry : CommandTelemetryEmulator;
         part operator : SpacecraftOperator;
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
 
-        message hold of ContactHold from operator to passplan;
-        message heldStatus of ContactExecutionStatus from passplan to operator;
-        message cancelCommand of CancelCommand from operator to passplan;
-        message cancelExecution of TaskCancel from passplan to commandTelemetry;
-        message cancelled of ExecutionFinish from commandTelemetry to passplan;
-        message startCommand of ActivityStartCommand from operator to passplan;
-        message executeTask of TaskExecute from passplan to commandTelemetry;
-        message begin of ExecutionBegin from commandTelemetry to passplan;
-        message finish of ExecutionFinish from commandTelemetry to passplan;
-        message resume of ContactResume from operator to passplan;
-        message automatedStatus of ContactExecutionStatus from passplan to operator;
+        message askHold of ContactHold from operator to ui;
+        message hold of ContactHold from ui to passplanExecutive;
+        message heldForUi of ContactHoldNotice from passplanExecutive to ui;
+        message showHeld of PassplanView from ui to operator;
+        message askCancel of CancelCommand from operator to ui;
+        message cancelCommand of CancelCommand from ui to passplanExecutive;
+        message cancelExecution of TaskCancel from passplanExecutive to commandControl;
+        message cancelForUi of TaskCancel from passplanExecutive to ui;
+        message cancelled of TaskFinish from commandControl to passplanExecutive;
+        message cancelledForUi of TaskComplete from passplanExecutive to ui;
+        message showCancelled of PassplanView from ui to operator;
+        message askStart of ActivityStartCommand from operator to ui;
+        message startCommand of ActivityStartCommand from ui to passplanExecutive;
+        message executeTask of TaskExecute from passplanExecutive to commandControl;
+        message executeForUi of TaskExecute from passplanExecutive to ui;
+        message begin of TaskBegin from commandControl to passplanExecutive;
+        message beginForUi of TaskBegin from commandControl to ui;
+        message finish of TaskFinish from commandControl to passplanExecutive;
+        message completeForUi of TaskComplete from passplanExecutive to ui;
+        message askResume of ContactResume from operator to ui;
+        message resume of ContactResume from ui to passplanExecutive;
+        message automatedForUi of ContactResumeNotice from passplanExecutive to ui;
+        message showAutomated of PassplanView from ui to operator;
 
-        first hold then heldStatus;
-        first heldStatus then cancelCommand;
+        first askHold then hold;
+        first hold then heldForUi;
+        first heldForUi then showHeld;
+        first showHeld then askCancel;
+        first askCancel then cancelCommand;
         first cancelCommand then cancelExecution;
         first cancelExecution then cancelled;
-        first cancelled then startCommand;
+        first cancelled then cancelledForUi;
+        first cancelledForUi then showCancelled;
+        first showCancelled then askStart;
+        first cancelCommand then cancelForUi;
+        first askStart then startCommand;
         first startCommand then executeTask;
         first executeTask then begin;
         first begin then finish;
-        first finish then resume;
-        first resume then automatedStatus;
+        first finish then completeForUi;
+        first completeForUi then askResume;
+        first startCommand then executeForUi;
+        first executeTask then beginForUi;
+        first askResume then resume;
+        first resume then automatedForUi;
+        first automatedForUi then showAutomated;
     }
 
     occurrence def LateStart {
         doc /* BD-17: task B's earliest start passes while task A runs. When A
-             * finishes, B starts late because it still fits before its bound. Had it
-             * not fit, B would complete as cancelled (reason "no longer fits") without
-             * a task.execute. */
-        part passplan : PassPlanService;
-        part commandTelemetry : CommandTelemetryEmulator;
+             * finishes, B starts late because it still fits before its bound. Had B
+             * not fit, it would complete as cancelled (reason "no longer fits") without
+             * a task.execute. The next forecast shows that it no longer fits, and
+             * contact.complete reports it as a result (BD-71, BD-76). */
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
 
-        message executeA of TaskExecute from passplan to commandTelemetry;
-        message beginA of ExecutionBegin from commandTelemetry to passplan;
-        message finishA of ExecutionFinish from commandTelemetry to passplan;
-        message executeLate of TaskExecute from passplan to commandTelemetry;
-        message beginB of ExecutionBegin from commandTelemetry to passplan;
+        message executeA of TaskExecute from passplanExecutive to commandControl;
+        message executeAForUi of TaskExecute from passplanExecutive to ui;
+        message beginA of TaskBegin from commandControl to passplanExecutive;
+        message beginAForUi of TaskBegin from commandControl to ui;
+        message finishA of TaskFinish from commandControl to passplanExecutive;
+        message completeAForUi of TaskComplete from passplanExecutive to ui;
+        message executeLate of TaskExecute from passplanExecutive to commandControl;
+        message executeLateForUi of TaskExecute from passplanExecutive to ui;
+        message beginB of TaskBegin from commandControl to passplanExecutive;
+        message beginBForUi of TaskBegin from commandControl to ui;
 
         first executeA then beginA;
         first beginA then finishA;
-        first finishA then executeLate;
+        first finishA then completeAForUi;
+        first executeA then beginAForUi;
+        first completeAForUi then executeLate;
         first executeLate then beginB;
+        first completeAForUi then executeLateForUi;
+        first executeLate then beginBForUi;
     }
 
     occurrence def ForcedCancelAtLos {
-        doc /* BD-18: a spacecraft task is still running at LOS. passplan cancels it;
-             * the task completes as cancelled with reason "bound reached". */
-        part passplan : PassPlanService;
-        part commandTelemetry : CommandTelemetryEmulator;
+        doc /* BD-18: a spacecraft task is still running at LOS. passplan-executive cancels it;
+             * once command-control reports the execution finished, the task completes as
+             * cancelled with reason "bound reached" (BD-57). */
         part operator : SpacecraftOperator;
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
 
-        message executeTask of TaskExecute from passplan to commandTelemetry;
-        message begin of ExecutionBegin from commandTelemetry to passplan;
-        message cancelAtLos of TaskCancel from passplan to commandTelemetry;
-        message cancelled of ExecutionFinish from commandTelemetry to passplan;
-        message taskCancelled of ContactExecutionStatus from passplan to operator;
+        message executeTask of TaskExecute from passplanExecutive to commandControl;
+        message executeForUi of TaskExecute from passplanExecutive to ui;
+        message begin of TaskBegin from commandControl to passplanExecutive;
+        message beginForUi of TaskBegin from commandControl to ui;
+        message cancelAtLos of TaskCancel from passplanExecutive to commandControl;
+        message cancelForUi of TaskCancel from passplanExecutive to ui;
+        message cancelled of TaskFinish from commandControl to passplanExecutive;
+        message cancelledForUi of TaskComplete from passplanExecutive to ui;
+        message showCancelled of PassplanView from ui to operator;
 
         first executeTask then begin;
         first begin then cancelAtLos;
         first cancelAtLos then cancelled;
-        first cancelAtLos then taskCancelled;
+        first cancelled then cancelledForUi;
+        first cancelledForUi then showCancelled;
+        first executeTask then beginForUi;
+        first begin then cancelForUi;
     }
 
     occurrence def OverlapRejection {
         doc /* BD-09: a contact schedule has two overlapping contacts for one
-             * spacecraft. passplan builds the first and rejects the second. */
+             * spacecraft. passplan-executive builds the first and rejects the second. */
         part missionPlanning : MissionPlanningEmulator;
-        part passplan : PassPlanService;
         part operator : SpacecraftOperator;
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
 
-        message schedule of ScheduleReceive from missionPlanning to passplan;
-        message reject of ContactReject from passplan to missionPlanning;
-        message rejectShown of ContactReject from passplan to operator;
+        message schedule of ContactScheduleUpdate from missionPlanning to passplanExecutive;
+        message scheduleForUi of ContactScheduleUpdate from missionPlanning to ui;
+        message reject of ContactReject from passplanExecutive to missionPlanning;
+        message rejectForUi of ContactReject from passplanExecutive to ui;
+        message showRejected of PassplanView from ui to operator;
 
         first schedule then reject;
-        first schedule then rejectShown;
+        first schedule then rejectForUi;
+        first rejectForUi then showRejected;
     }
 
     occurrence def OverlappingContactWindows {
@@ -696,20 +1065,118 @@ package PassPlanBehavior {
              * windows do. Contact 1's ground teardown (archive-telemetry at LOS) and
              * contact 2's ground setup (gep-check at AOS - 30 s) may run at the same
              * time: the two task.execute messages are not ordered. */
-        part passplan : PassPlanService;
-        part commandTelemetry : CommandTelemetryEmulator;
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
 
-        message open2 of ContactStart from passplan to passplan;
-        message executeTeardown1 of TaskExecute from passplan to commandTelemetry;
-        message executeSetup2 of TaskExecute from passplan to commandTelemetry;
-        message finishTeardown1 of ExecutionFinish from commandTelemetry to passplan;
-        message finishSetup2 of ExecutionFinish from commandTelemetry to passplan;
-        message close1 of ContactStop from passplan to passplan;
+        message executeTeardown1 of TaskExecute from passplanExecutive to commandControl;
+        message executeTeardown1ForUi of TaskExecute from passplanExecutive to ui;
+        message finishTeardown1 of TaskFinish from commandControl to passplanExecutive;
+        message completeTeardown1ForUi of TaskComplete from passplanExecutive to ui;
+        message close1 of ContactStop from passplanExecutive to passplanExecutive;
+        message close1ForUi of ContactStop from passplanExecutive to ui;
+        message open2 of ContactStart from passplanExecutive to passplanExecutive;
+        message open2ForUi of ContactStart from passplanExecutive to ui;
+        message executeSetup2 of TaskExecute from passplanExecutive to commandControl;
+        message executeSetup2ForUi of TaskExecute from passplanExecutive to ui;
+        message finishSetup2 of TaskFinish from commandControl to passplanExecutive;
+        message completeSetup2ForUi of TaskComplete from passplanExecutive to ui;
 
-        first open2 then executeSetup2;
         first executeTeardown1 then finishTeardown1;
+        first finishTeardown1 then completeTeardown1ForUi;
+        first completeTeardown1ForUi then close1;
+        first completeTeardown1ForUi then close1ForUi;
+        first open2 then executeSetup2;
         first executeSetup2 then finishSetup2;
-        first finishTeardown1 then close1;
+        first finishSetup2 then completeSetup2ForUi;
+        first open2 then executeSetup2ForUi;
+    }
+
+    occurrence def ManualDynamicList {
+        doc /* OS-02, OS-05, BD-51 to BD-53: Mission Planning adds an activity to the end
+             * of the dynamic list allocated to a spacecraft; an Operator reorders the
+             * list in passplan-administrator, sets manual mode in passplan-executive and starts an
+             * activity. The edit doesn't depend on the mode, so the model sets no
+             * order between them. */
+        part operator : SpacecraftOperator;
+        part ui : PassPlanUi;
+        part missionPlanning : MissionPlanningEmulator;
+        part passplanAdministrator : PassPlanAdministrator;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
+
+        message addActivity of ActivityAdd from missionPlanning to passplanAdministrator;
+        message longerList of DynamicListUpdate from passplanAdministrator to passplanExecutive;
+        message longerListForUi of DynamicListUpdate from passplanAdministrator to ui;
+        message askEdit of DynamicListEdit from operator to ui;
+        message edit of DynamicListEdit from ui to passplanAdministrator;
+        message reorderedList of DynamicListUpdate from passplanAdministrator to passplanExecutive;
+        message reorderedListForUi of DynamicListUpdate from passplanAdministrator to ui;
+        message askManual of DynamicListModeSet from operator to ui;
+        message setManual of DynamicListModeSet from ui to passplanExecutive;
+        message manualForUi of OperatorActionRecord from passplanExecutive to ui;
+        message askStart of ActivityStartCommand from operator to ui;
+        message startCommand of ActivityStartCommand from ui to passplanExecutive;
+        message executeTask of TaskExecute from passplanExecutive to commandControl;
+        message executeForUi of TaskExecute from passplanExecutive to ui;
+        message begin of TaskBegin from commandControl to passplanExecutive;
+        message beginForUi of TaskBegin from commandControl to ui;
+        message finish of TaskFinish from commandControl to passplanExecutive;
+        message completeForUi of TaskComplete from passplanExecutive to ui;
+        message completeForList of ActivityComplete from passplanExecutive to passplanAdministrator;
+        message completeForPlanning of ActivityComplete from passplanExecutive to missionPlanning;
+        message shorterList of DynamicListUpdate from passplanAdministrator to passplanExecutive;
+        message shorterListForUi of DynamicListUpdate from passplanAdministrator to ui;
+
+        first addActivity then longerList;
+        first addActivity then longerListForUi;
+        first longerListForUi then askEdit;
+        first askEdit then edit;
+        first edit then reorderedList;
+        first edit then reorderedListForUi;
+        first reorderedListForUi then askStart;
+        first askManual then setManual;
+        first setManual then manualForUi;
+        first manualForUi then askStart;
+        first askStart then startCommand;
+        first startCommand then executeTask;
+        first executeTask then begin;
+        first begin then finish;
+        first finish then completeForUi;
+        first startCommand then executeForUi;
+        first executeTask then beginForUi;
+        first finish then completeForList;
+        first completeForList then shorterList;
+        first finish then completeForPlanning;
+        first completeForList then shorterListForUi;
+    }
+
+    occurrence def RemoveActivity {
+        doc /* OS-02, BD-73: an Operator removes an activity that Mission Planning added,
+             * before it runs. passplan-administrator tells Mission Planning, which logs it,
+             * and sends the shorter list to passplan-executive and the UI. */
+        part operator : SpacecraftOperator;
+        part ui : PassPlanUi;
+        part missionPlanning : MissionPlanningEmulator;
+        part passplanAdministrator : PassPlanAdministrator;
+        part passplanExecutive : PassPlanExecutive;
+
+        message addActivity of ActivityAdd from missionPlanning to passplanAdministrator;
+        message longerList of DynamicListUpdate from passplanAdministrator to passplanExecutive;
+        message longerListForUi of DynamicListUpdate from passplanAdministrator to ui;
+        message askEdit of DynamicListEdit from operator to ui;
+        message edit of DynamicListEdit from ui to passplanAdministrator;
+        message removed of ActivityRemove from passplanAdministrator to missionPlanning;
+        message shorterList of DynamicListUpdate from passplanAdministrator to passplanExecutive;
+        message shorterListForUi of DynamicListUpdate from passplanAdministrator to ui;
+
+        first addActivity then longerList;
+        first addActivity then longerListForUi;
+        first longerListForUi then askEdit;
+        first askEdit then edit;
+        first edit then removed;
+        first edit then shorterList;
+        first edit then shorterListForUi;
     }
 
     occurrence def PauseAndResume {
@@ -719,19 +1186,128 @@ package PassPlanBehavior {
              * progress at resume; its planned template activities follow the late-start
              * rule. */
         part opsLead : OpsLead;
-        part passplan : PassPlanService;
-        part commandTelemetry : CommandTelemetryEmulator;
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
         part missionPlanning : MissionPlanningEmulator;
 
-        message pause of PassplanPause from opsLead to passplan;
-        message close1 of ContactStop from passplan to passplan;
-        message skipped1 of ContactExecutionStatus from passplan to missionPlanning;
-        message resume of PassplanResume from opsLead to passplan;
-        message executeLate2 of TaskExecute from passplan to commandTelemetry;
+        message askPause of PassplanPause from opsLead to ui;
+        message pause of PassplanPause from ui to passplanExecutive;
+        message pausedForUi of OperatorActionRecord from passplanExecutive to ui;
+        message close1 of ContactStop from passplanExecutive to passplanExecutive;
+        message close1ForUi of ContactStop from passplanExecutive to ui;
+        message skipped1 of ContactComplete from passplanExecutive to missionPlanning;
+        message skipped1ForUi of ContactComplete from passplanExecutive to ui;
+        message askResume of PassplanResume from opsLead to ui;
+        message resume of PassplanResume from ui to passplanExecutive;
+        message resumedForUi of OperatorActionRecord from passplanExecutive to ui;
+        message executeLate2 of TaskExecute from passplanExecutive to commandControl;
+        message executeLate2ForUi of TaskExecute from passplanExecutive to ui;
 
+        first askPause then pause;
+        first pause then pausedForUi;
         first pause then close1;
         first close1 then skipped1;
-        first skipped1 then resume;
+        first skipped1 then askResume;
+        first pause then close1ForUi;
+        first close1 then skipped1ForUi;
+        first askResume then resume;
+        first resume then resumedForUi;
         first resume then executeLate2;
+        first resume then executeLate2ForUi;
+    }
+
+    occurrence def UpdateSchedule {
+        doc /* OS-01, BD-08, BD-81, BD-82: Mission Planning publishes a new contact schedule
+             * for one spacecraft, the first of the day or a replan. passplan-executive builds
+             * a contact execution for each new contact, updates changed ones and cancels
+             * those no longer in the schedule. A contact in progress finishes under the
+             * schedule it started with. An overlap is rejected as in OverlapRejection. */
+        part missionPlanning : MissionPlanningEmulator;
+        part ground : GroundEmulator;
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+
+        message schedule of ContactScheduleUpdate from missionPlanning to passplanExecutive;
+        message scheduleForGround of ContactScheduleUpdate from missionPlanning to ground;
+        message scheduleForUi of ContactScheduleUpdate from missionPlanning to ui;
+        message forecastForUi of ForecastUpdate from passplanExecutive to ui;
+
+        first schedule then forecastForUi;
+    }
+
+    occurrence def UpdateTemplate {
+        doc /* OS-13, BD-61, BD-81: a contact template changes in passplan-administrator.
+             * passplan-executive re-validates and re-forecasts the upcoming contacts of that
+             * contact type (REQ-007); a contact in progress keeps the template it started
+             * with. Mission Planning uses the catalog to choose contact types. */
+        part missionPlanning : MissionPlanningEmulator;
+        part passplanAdministrator : PassPlanAdministrator;
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+
+        message template of TemplateUpdate from passplanAdministrator to passplanExecutive;
+        message templateForPlanning of TemplateUpdate from passplanAdministrator to missionPlanning;
+        message forecastForUi of ForecastUpdate from passplanExecutive to ui;
+
+        first template then forecastForUi;
+    }
+
+    occurrence def AddActivity {
+        doc /* OS-02, BD-51 to BD-53, BD-81: an activity is added to the dynamic list
+             * allocated to a spacecraft, by Mission Planning (at the end of the list) or by
+             * an Operator (anywhere in it): one of the two, not both. Either way
+             * passplan-administrator then publishes the complete list. Mission Planning is
+             * not told of an Operator's addition (BD-83). */
+        part operator : SpacecraftOperator;
+        part ui : PassPlanUi;
+        part missionPlanning : MissionPlanningEmulator;
+        part passplanAdministrator : PassPlanAdministrator;
+        part passplanExecutive : PassPlanExecutive;
+
+        message addActivity[0..1] of ActivityAdd from missionPlanning to passplanAdministrator;
+        message askEdit[0..1] of DynamicListEdit from operator to ui;
+        message edit[0..1] of DynamicListEdit from ui to passplanAdministrator;
+        message longerList of DynamicListUpdate from passplanAdministrator to passplanExecutive;
+        message longerListForUi of DynamicListUpdate from passplanAdministrator to ui;
+        message forecastForUi of ForecastUpdate from passplanExecutive to ui;
+
+        first askEdit then edit;
+        first addActivity then longerList;
+        first edit then longerList;
+        first addActivity then longerListForUi;
+        first edit then longerListForUi;
+        first longerList then forecastForUi;
+    }
+
+    occurrence def StalledTask {
+        doc /* OS-06, BD-43, BD-88, BD-89: a running task makes no progress for 30 s, so
+             * passplan-executive publishes task.stall once and the UI warns the Operator.
+             * Then the next step completes, passplan-executive publishes task.recover, and
+             * the task passes. A stall by itself changes nothing else: the task doesn't
+             * fail and nothing is cancelled. */
+        part operator : SpacecraftOperator;
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
+
+        message begin of TaskBegin from commandControl to passplanExecutive;
+        message beginForUi of TaskBegin from commandControl to ui;
+        message stallForUi of TaskStall from passplanExecutive to ui;
+        message showStalled of PassplanView from ui to operator;
+        message advance of TaskAdvance from commandControl to passplanExecutive;
+        message advanceForUi of TaskAdvance from commandControl to ui;
+        message recoverForUi of TaskRecover from passplanExecutive to ui;
+        message finish of TaskFinish from commandControl to passplanExecutive;
+        message completeForUi of TaskComplete from passplanExecutive to ui;
+
+        first begin then stallForUi;
+        first stallForUi then showStalled;
+        first stallForUi then advance;
+        first stallForUi then advanceForUi;
+        first advance then recoverForUi;
+        first advance then finish;
+        first recoverForUi then completeForUi;
+        first finish then completeForUi;
     }
 }
