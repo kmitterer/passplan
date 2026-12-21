@@ -120,8 +120,10 @@ private; production would use OIDC at the edge and check token claims.
 - **Durations** are seconds, as numbers, in fields ending `_s`.
 - **Enumerations** are lowercase with `-`: `pass`, `fail`, `cancelled`, `skipped`.
 - **Optional fields** are left out rather than sent as `null`.
-- Payload models refuse unknown fields when they are built, and ignore them when they are
+- **Event payloads** refuse unknown fields when they are built, and ignore them when they are
   read, so a producer can add an optional field without breaking a consumer.
+- **HTTP request bodies** refuse unknown fields with 422, so a mistyped field in an operator's
+  request is never silently dropped.
 
 ---
 
