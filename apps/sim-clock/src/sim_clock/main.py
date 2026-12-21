@@ -15,8 +15,9 @@ from typing import Annotated
 from contracts import MAX_SPEED
 from fastapi import APIRouter, FastAPI, Header, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 from service_kit import ServiceRuntime, Settings, build_app, component, serve
+from service_kit.bodies import RequestBody
 from service_kit.clock import ClockView, clock_view
 from service_kit.kafka import EventProducer, KafkaProbe
 from service_kit.problem import Problem, ProblemError
@@ -29,10 +30,8 @@ SERVICE = "sim-clock"
 IDEMPOTENCY_CACHE_SIZE = 1024
 
 
-class ClockChange(BaseModel):
-    """A speed change, a pause or a resume. At least one field."""
-
-    model_config = ConfigDict(extra="forbid")
+class ClockChange(RequestBody):
+    """A speed change, a pause or a resume. At least one field; unknown fields are refused."""
 
     speed: float | None = Field(default=None, gt=0, le=MAX_SPEED, description="0 < speed <= 60")
     paused: bool | None = None
