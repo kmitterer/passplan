@@ -1,0 +1,12 @@
+[project]
+name = "simclock"
+version = "0.1.0"
+description = "Simulated time from a clock anchor, with timers in simulated time (ADR 0005)"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+
+]
+
+[build-system]
+requires = ["uv_build>=0.14,<0.15"]
+build-backend = "uv_build"
