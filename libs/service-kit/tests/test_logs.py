@@ -185,3 +185,34 @@ def test_configure_logging_writes_json_lines() -> None:
     assert [line["log.logger"] for line in lines] == ["uvicorn.error", "ground"]
     assert lines[1]["log.level"] == "warn"
     assert lines[1]["event.reason"] == "bad"
+
+
+@pytest.mark.parametrize(
+    ("template", "args", "message", "details"),
+    [
+        ("Started server process [%d]", (1,), "Server process started", None),
+        ("Finished server process [%d]", (1,), "Server process finished", None),
+        (
+            "Uvicorn running on %s://%s:%d (Press CTRL+C to quit)",
+            ("http", "0.0.0.0", 8080),
+            "Server listening",
+            {"scheme": "http", "host": "0.0.0.0", "port": 8080},
+        ),
+        ("Lame duck for %d seconds", (3,), "Draining before shutdown", {"drain_s": 3}),
+        ("Something new [%s] happened to %d", ("x", 2), "Something new happened to", None),
+        ("Shutting down", (), "Shutting down", None),
+    ],
+)
+def test_uvicorn_messages_are_constant(
+    template: str, args: tuple[object, ...], message: str, details: dict[str, object] | None
+) -> None:
+    rec = logging.LogRecord("uvicorn.error", logging.INFO, __file__, 1, template, args, None)
+    out = render(rec)
+    assert out["message"] == message
+    assert out.get("details") == details
+    assert set(out) <= ALLOWED_TOP_LEVEL
+
+
+def test_other_loggers_keep_their_message() -> None:
+    rec = logging.LogRecord("ground", logging.INFO, __file__, 1, "Started [%d]", (1,), None)
+    assert render(rec)["message"] == "Started [1]"
