@@ -812,6 +812,7 @@ version = "0.1.0"
 source = { editable = "apps/spacecraft" }
 dependencies = [
     { name = "contracts" },
+    { name = "pyyaml" },
     { name = "service-kit" },
     { name = "simclock" },
 ]
@@ -819,6 +820,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "contracts", editable = "libs/contracts" },
+    { name = "pyyaml", specifier = ">=6.0" },
     { name = "service-kit", editable = "libs/service-kit" },
     { name = "simclock", editable = "libs/simclock" },
 ]

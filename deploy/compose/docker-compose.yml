@@ -208,6 +208,10 @@ services:
     environment:
       <<: *app-env
       REDIS_PASSWORD: ${REDIS_PASSWORD_SPACECRAFT:?set in deploy/compose/.env}
+      CONTENT_DIR: /content
+      SCENARIO: default
+    volumes:
+      - ../../content:/content:ro
     depends_on:
       <<: *infra-ready
     deploy:
