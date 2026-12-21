@@ -12,6 +12,7 @@ import pytest
 import uvicorn
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
 from service_kit import ServiceRuntime, Settings, build_app
 from service_kit.problem import ProblemError
 from service_kit.server import GracefulServer
@@ -103,7 +104,7 @@ def test_ready_only_with_dependencies_and_clock(
 
 
 @pytest.mark.req("REQ-903")
-def test_shutdown_refuses_new_work_but_answers_probes(
+def test_shutdown_turns_readyz_503_but_keeps_serving(
     setup: tuple[TestClient, ServiceRuntime, Switch],
 ) -> None:
     client, runtime, _ = setup
@@ -112,13 +113,12 @@ def test_shutdown_refuses_new_work_but_answers_probes(
     runtime.begin_shutdown()
     ready = client.get("/readyz")
     assert ready.status_code == 503
+    assert ready.headers["content-type"] == "application/problem+json"
     assert ready.json()["checks"]["shutdown"] is False
     assert client.get("/healthz").status_code == 200
     assert client.get("/metrics").status_code == 200
-    refused = client.get("/v1/things/a")
-    assert refused.status_code == 503
-    assert refused.headers["content-type"] == "application/problem+json"
-    assert refused.headers["connection"] == "close"
+    # During the drain period callers are still served (design.md §10.1).
+    assert client.get("/v1/things/a").status_code == 200
 
 
 @pytest.mark.req("REQ-903")
@@ -136,24 +136,25 @@ def test_signal_marks_not_ready_and_exits_cleanly() -> None:
 @pytest.mark.req("REQ-904")
 def test_red_metrics_by_route_template(setup: tuple[TestClient, ServiceRuntime, Switch]) -> None:
     client, _, _ = setup
+    template = "/v1/things/{thing_id}"
+
+    def count(route: str, status: str, name: str = "http_requests_total") -> float:
+        labels = {"method": "GET", "route": route, "status": status}
+        return REGISTRY.get_sample_value(name, labels) or 0.0
+
+    before = (count(template, "200"), count(template, "404"), count("<unmatched>", "404"))
+    duration_before = count(template, "200", "http_request_duration_seconds_count")
     for thing in ("a", "b", "c"):
         assert client.get(f"/v1/things/{thing}").status_code == 200
     assert client.get("/v1/things/gone").status_code == 404
     client.get("/nope/1")
     client.get("/nope/2")
+    after = (count(template, "200"), count(template, "404"), count("<unmatched>", "404"))
+    assert [a - b for a, b in zip(after, before, strict=True)] == [3, 1, 2]
+    assert count(template, "200", "http_request_duration_seconds_count") - duration_before == 3
     metrics = client.get("/metrics").text
-    assert (
-        'http_requests_total{method="GET",route="/v1/things/{thing_id}",status="200"} 3.0'
-        in metrics
-    )
-    assert (
-        'http_requests_total{method="GET",route="/v1/things/{thing_id}",status="404"} 1.0'
-        in metrics
-    )
     assert 'route="/nope/1"' not in metrics  # unknown paths share one label
-    assert 'http_requests_total{method="GET",route="<unmatched>",status="404"}' in metrics
-    route = 'method="GET",route="/v1/things/{thing_id}",status="200"'
-    assert f"http_request_duration_seconds_count{{{route}}} 3.0" in metrics
+    assert 'route="/v1/things/a"' not in metrics
 
 
 def test_problem_json_errors(setup: tuple[TestClient, ServiceRuntime, Switch]) -> None:

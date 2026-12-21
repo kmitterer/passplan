@@ -4,8 +4,8 @@
 - Counts ``http_requests_total`` and observes ``http_request_duration_seconds`` by route
   template (``/v1/contacts/{contact_id}``), so the label set stays small (REQ-904).
 - Logs one line per request, except successful ``/healthz``, ``/readyz`` and ``/metrics``.
-- After SIGTERM, refuses new requests with 503 (probes and metrics still answer) and counts
-  the requests in flight so that shutdown can wait for them (REQ-903).
+- Counts the requests in flight so that shutdown can wait for them. After SIGTERM requests
+  are still served during the drain period; only ``/readyz`` turns 503 (REQ-903).
 - Logs an unhandled exception once, as an error, and answers 500 problem+json.
 """
 
@@ -41,11 +41,6 @@ class ObservabilityMiddleware:
             return
         path: str = scope.get("path", "")
         method: str = scope.get("method", "GET")
-        if self.runtime.shutting_down and path not in QUIET_PATHS:
-            await _send_problem(send, 503, "shutting-down", "The service is shutting down")
-            _observe(method, UNMATCHED_ROUTE, 503, 0.0)
-            return
-
         headers = {
             key.decode("latin-1"): value.decode("latin-1")
             for key, value in scope.get("headers", [])
@@ -132,7 +127,6 @@ async def _send_problem(send: Send, status: int, code: str, title: str) -> None:
             "headers": [
                 (b"content-type", PROBLEM_MEDIA_TYPE.encode()),
                 (b"content-length", str(len(body)).encode()),
-                (b"connection", b"close"),
             ],
         }
     )
