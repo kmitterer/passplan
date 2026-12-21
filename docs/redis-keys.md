@@ -82,7 +82,7 @@ restarted, except where stated.
 
 | Pattern | Type | TTL | Written by | If lost |
 |---|---|---|---|---|
-| `command-control:execution:{execution_id}` | hash: task, SCID, procedure, arguments, step k of N, state, result, prompt, log; one JSON value per field | 24 h, renewed on every change (design.md §6.3) | procedure runner | Execution can't be reported; the watchdog flags it; a repeated `task.execute` with its ID would run again |
+| `command-control:execution:{execution_id}` | hash: task, SCID, procedure, arguments, step k of N, state, result, prompt, log; one JSON value per field | None while it runs; 24 h once finished (design.md §6.3) | procedure runner | Execution can't be reported; the watchdog flags it; a repeated `task.execute` with its ID would run again |
 | `command-control:executions:active` | set: execution IDs not yet complete | None | procedure runner | As above |
 | `command-control:spacecraft:{scid}:state` | hash: `sampled_at` and `values` (JSON) of the latest frame | None | telemetry decoder | Rebuilt from the next telemetry |
 | `mission-planning:spacecraft:{scid}:schedule` | string (JSON): latest schedule, its version and the daily-cycle step that published it | None | scheduler | Rebuilt from the visibility files; the cycle starts again |
@@ -101,7 +101,7 @@ publishes `task.finish` with result fail and message "interrupted by restart" (d
 passplan-executive is waiting for.
 
 Each emulator saves the offset of every partition it consumes (`{service}:offset:...`) in the
-same `MULTI`/`EXEC` as the state the event changed, and starts after it: command-control for
+same `MULTI`/`EXEC` as the state the event changed (ground's gates save it after forwarding), and starts after it: command-control for
 `passplan.task.v1` and `ground.downlink.v1`, spacecraft for `ground.space-uplink.v1`, ground
 for `mission-planning.contact-schedule.v1`, `command-control.uplink.v1` and
 `spacecraft.space-downlink.v1`. A partition without a saved offset starts at the end, except

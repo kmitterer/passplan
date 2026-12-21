@@ -576,7 +576,7 @@ with every telemetry value by name, those four included (constraints look names 
 arguments, state (`requested`, `running`, `prompting`, `complete`), step, step_count (from
 `task.begin`), result, failed_step, message, prompt {prompt_id, text} while prompting, log[],
 requested_at, finished_at; fields without a value are left out. 404 if unknown. Records are
-kept in Redis for 24 h (real).
+kept in Redis for 24 h (real) once finished.
 
 **Restart.** Executions that weren't complete are finished as `fail`, `interrupted by
 restart`, when command-control starts, since their scripts can't continue. Topics continue
@@ -604,7 +604,7 @@ from the offsets saved in Redis (ADR 0008).
 | `THRUSTER_BURN` | | `burn_complete` false at once; after 60 s true, and `battery_soc` 10 lower |
 
   Anything else, or missing or wrong params, is rejected with a reason. A repeated command
-  restarts its effect. Storage grows 0.005 per second up to 100, except while dumping.
+  restarts its effect. Storage grows 0.0005 per second (about 43 a day) up to 100, except while dumping.
   The vehicle doesn't act on the stored load's contacts in v1.
 - **Frames** on `spacecraft.space-downlink.v1` (key SCID; envelope `time` = sampled time):
   scid, frame_seq, values{every telemetry value}, acks[]. Sent while `tx_state` is `on`,
@@ -632,6 +632,42 @@ from the offsets saved in Redis (ADR 0008).
 - **API:** `GET /v1/links`: the links up now, each with scid, contact_id, antenna, aos and
   los.
 - Faults (no link, early LOS, late AOS) come in increment 7.
+
+### 6.6 Details settled during increment 3
+
+- **Log codes** (`execution-duplicate`, `cancel-after-finish`, `event-rejected`,
+  `uplink-dropped`, `downlink-dropped`, `content-rejected`) go in `event.action`.
+- **RF event types** follow §2.2's naming, one per topic: `command-control.uplink.send.v1`,
+  `ground.space-uplink.send.v1`, `spacecraft.space-downlink.send.v1`,
+  `ground.downlink.send.v1`.
+- **Response shapes:** `GET /v1/spacecraft` is `{"spacecraft": [{scid, values{}}]}`;
+  `GET /v1/spacecraft/{scid}` and the `set-telemetry` response are `{scid, values{}}`;
+  `GET /v1/links` is `{"links": [...]}`; each `log[]` entry of an execution is
+  `{time, text}`.
+- **Fault requests:** no `kind`, an unknown kind or a value `set-telemetry` can't set: 422.
+  An unknown vehicle: 404.
+- **Command names:** a name that doesn't match the pattern fails the step with
+  `invalid command`, and nothing is uplinked. A well-formed name the spacecraft doesn't know
+  is uplinked and rejected with `unknown command`, so the step fails with
+  `command rejected: unknown command`.
+- **Numbers in messages** use Python's `{:g}` format: `condition not met within 3 s`,
+  `within 2.5 s`.
+- **`ended after step <k> of <N>`:** k is the last step started, whether verified or failed.
+- **Limits:** a prompt text over 500 characters and a log text over 200 are cut to the
+  limit. The first 50 log entries are kept; later ones are dropped.
+- **A cancel for an unknown execution** creates a record: `GET` gives 200, state `complete`,
+  result `cancelled`, with the scid and task_id of the cancel; procedure_id and arguments are
+  left out.
+- **Repeated commands:** the newer command's params apply and its timer starts again. A
+  repeated `THRUSTER_BURN` lowers the battery once, when the last burn completes.
+- **A late acquire** carries the time ground learned of the contact; a normal one carries the
+  AOS. `signal.lose` likewise carries the LOS, or the time the contact was dropped.
+- **Clock skew at 60x:** every container takes wall time from the same Docker VM clock, and
+  TC-50 measured spreads under 1 ms, so the 2 s tolerance holds at 60x. A failure there is a
+  finding.
+- **The stand-in for passplan-executive** in the acceptance tests is replaced in increment 4,
+  when passplan-executive runs contacts itself. Tests that move the clock far must stay within
+  the scenario's three days of visibilities.
 
 ---
 

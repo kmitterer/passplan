@@ -49,7 +49,6 @@ EXECUTION_INTERRUPTED = "execution-interrupted"
 CANCEL_AFTER_FINISH = "cancel-after-finish"
 STEP_VERIFIED = "step-verified"
 STEP_FAILED = "step-failed"
-PROCEDURE_LOGGED = "procedure-logged"
 # spacecraft (design.md §6.4)
 COMMAND_ACCEPTED = "command-accepted"
 COMMAND_REJECTED = "command-rejected"

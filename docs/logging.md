@@ -67,9 +67,8 @@ A new field is added here first. IDs are strings in every application, including
 - Log an error once, where it is handled.
 - Successful `/healthz`, `/readyz` and `/metrics` requests aren't logged.
 - Each step's progress is `debug`. At 60x it would drown everything else.
-- `ctx.log()` in a procedure is logged by command-control at `debug` with action
-  `procedure-logged` and the execution's IDs only. The text goes to the execution's log in
-  `GET /v1/executions/{id}`, never to stdout, so argument values stay out (design.md §6.3).
+- `ctx.log()` text in a procedure goes to the execution's record (design §6.3), never to the
+  log, so argument values stay out of it.
 - `LOG_LEVEL` sets the level for each application.
 
 ### 3.1 Actions of the emulators (increment 3)
@@ -85,7 +84,6 @@ A new field is added here first. IDs are strings in every application, including
 | `execution-interrupted` | warn | command-control restarted while the execution ran |
 | `cancel-after-finish` | info | A `task.cancel` for an execution that already finished is ignored |
 | `step-verified`, `step-failed` | debug | A step's result |
-| `procedure-logged` | debug | The procedure called `ctx.log()` |
 | `command-accepted`, `command-rejected` | info | The spacecraft received a telecommand |
 | `fault-injected` | info | `POST /v1/faults` changed an emulator |
 | `schedule-applied` | info | ground applied a new contact schedule |
