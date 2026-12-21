@@ -5,6 +5,16 @@
 - Inputs: [CONOPS](conops.md) (rev. 5), SysML model in `model/` (use cases UC-01 to UC-14, requirements REQ-nnn, structure)
 - Decisions: ADRs 0001 to 0007 in [docs/adr/](adr/)
 
+> **Partly out of date (2026-12-19).** CONOPS rev. 7 and
+> [behavior-decisions.md](behavior-decisions.md) changed the execution behavior
+> and terminology: "pass" is now *contact execution*, "activity" is now *task*,
+> templates are selected by contact type, procedure runs are started and
+> cancelled by Kafka events (not HTTP), and contacts have prompts, holds and
+> forced cancels. Sections 2 (topics and APIs), 4 (passplan internals) and 5
+> (procedures and templates) still describe the earlier design. They will be
+> revised after the behavior model and event catalog are done; until then, the
+> CONOPS and the model take precedence.
+
 This note describes how the demo is built: the applications, how they talk,
 how simulated time works, passplan's internal design, the emulators, failure
 handling, deployment and the build order. The logical structure (applications,
