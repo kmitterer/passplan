@@ -1,0 +1,151 @@
+"""The simulated clock seen from outside: each application's GET /v1/clock (design.md §3:
+`sim_time`, `speed`, `paused`, `clock_version`), sim-clock's PUT /v1/clock, and the
+anchor event `sim-clock.clock.set.v1` on the compacted `sim-clock.clock.v1` topic
+(`sim_epoch`, `wall_anchor`, `speed`, `paused`)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+import httpx
+from aiokafka import AIOKafkaConsumer, TopicPartition
+
+from support import config
+
+# design.md §2.4: RFC 3339 UTC with Z and milliseconds.
+RFC3339_MS_Z = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+
+
+def parse_time(text: str) -> float:
+    """RFC 3339 'Z' time -> POSIX seconds."""
+    return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+
+
+@dataclass
+class ClockSample:
+    app: str
+    sim_time_text: str
+    sim_time: float  # POSIX seconds, simulated
+    speed: float
+    paused: bool
+    clock_version: int
+    wall_sent: float  # host time.time() before the request
+    wall_received: float  # host time.time() after the response
+
+    @property
+    def rtt(self) -> float:
+        return self.wall_received - self.wall_sent
+
+    @property
+    def wall_mid(self) -> float:
+        return (self.wall_sent + self.wall_received) / 2
+
+
+def get_clock(c: httpx.Client, app: str) -> ClockSample:
+    t0 = time.time()
+    resp = c.get("/v1/clock")
+    t1 = time.time()
+    resp.raise_for_status()
+    body = resp.json()
+    return ClockSample(
+        app=app,
+        sim_time_text=body["sim_time"],
+        sim_time=parse_time(body["sim_time"]),
+        speed=float(body["speed"]),
+        paused=bool(body["paused"]),
+        clock_version=int(body["clock_version"]),
+        wall_sent=t0,
+        wall_received=t1,
+    )
+
+
+def best_sample(c: httpx.Client, app: str, n: int = 5) -> ClockSample:
+    """The sample with the smallest round trip out of n, so that the uncertainty of when the
+    application read its clock (± rtt/2) is as small as the link allows. This picks the best
+    measurement; it doesn't retry a check."""
+    samples = [get_clock(c, app) for _ in range(n)]
+    return min(samples, key=lambda s: s.rtt)
+
+
+def put_clock(speed: float, paused: bool, extra: dict[str, Any] | None = None) -> httpx.Response:
+    body: dict[str, Any] = {"speed": speed, "paused": paused}
+    if extra:
+        body.update(extra)
+    with httpx.Client(base_url=config.base_url("sim-clock"), timeout=config.HTTP_TIMEOUT_S) as c:
+        return c.put("/v1/clock", json=body)
+
+
+@dataclass
+class Anchor:
+    sim_epoch: float
+    wall_anchor: float
+    speed: float
+    paused: bool
+    clock_version: int | None
+    raw_data: dict[str, Any]
+
+    def expected_sim(self, wall: float) -> float:
+        if self.paused:
+            return self.sim_epoch
+        return self.sim_epoch + (wall - self.wall_anchor) * self.speed
+
+
+async def _read_latest_anchor(timeout_s: float) -> dict[str, Any] | None:
+    consumer = AIOKafkaConsumer(
+        bootstrap_servers=config.KAFKA_BOOTSTRAP,
+        group_id=None,
+        enable_auto_commit=False,
+        auto_offset_reset="earliest",
+        request_timeout_ms=int(timeout_s * 1000),
+    )
+    await consumer.start()
+    try:
+        await consumer.topics()  # refresh metadata
+        parts = consumer.partitions_for_topic(config.CLOCK_TOPIC) or set()
+        if not parts:
+            return None
+        tps = [TopicPartition(config.CLOCK_TOPIC, p) for p in sorted(parts)]
+        consumer.assign(tps)
+        await consumer.seek_to_beginning(*tps)
+        end = await consumer.end_offsets(tps)
+        latest: tuple[int, dict[str, Any]] | None = None  # (kafka timestamp, event)
+        deadline = time.monotonic() + timeout_s
+        while any(await consumer.position(tp) < end[tp] for tp in tps):
+            if time.monotonic() > deadline:
+                break
+            batch = await consumer.getmany(timeout_ms=500)
+            for records in batch.values():
+                for rec in records:
+                    if rec.key != config.CLOCK_KEY or rec.value is None:
+                        continue
+                    event = json.loads(rec.value)
+                    if event.get("type") != config.CLOCK_EVENT_TYPE:
+                        continue
+                    if latest is None or rec.timestamp >= latest[0]:
+                        latest = (rec.timestamp, event)
+        return latest[1] if latest else None
+    finally:
+        await consumer.stop()
+
+
+def latest_anchor(timeout_s: float = 10.0) -> tuple[Anchor | None, dict[str, Any] | None]:
+    """The latest clock anchor event on the topic, and the raw CloudEvent."""
+    event = asyncio.run(_read_latest_anchor(timeout_s))
+    if event is None:
+        return None, None
+    data = event["data"]
+    anchor = Anchor(
+        sim_epoch=parse_time(data["sim_epoch"]),
+        wall_anchor=parse_time(data["wall_anchor"]),
+        speed=float(data["speed"]),
+        paused=bool(data["paused"]),
+        clock_version=int(data["clock_version"]) if "clock_version" in data else None,
+        raw_data=data,
+    )
+    return anchor, event
