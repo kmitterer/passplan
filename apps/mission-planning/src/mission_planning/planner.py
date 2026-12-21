@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Protocol
 
 from contracts import ActivityAdd, CloudEvent, LoadFile, events
+from contracts.fields import format_time
 from contracts.payload import Payload
 from service_kit import actions
 from service_kit.backoff import retry_with_backoff
@@ -34,6 +35,16 @@ from mission_planning.state import PlanningState
 log = logging.getLogger(__name__)
 
 SERVICE = "mission-planning"
+
+
+async def _retrying[T](name: str, operation: Callable[[], Awaitable[T]]) -> T:
+    """Run ``operation``; only after a failure retry it with backoff (and log)."""
+    try:
+        return await operation()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return await retry_with_backoff(name, operation)
 
 
 class Publisher(Protocol):
@@ -120,7 +131,7 @@ class Planner:
             async def done(step: Step = step) -> bool:
                 return await self._done(step)
 
-            if await retry_with_backoff("redis", done):
+            if await _retrying("redis", done):
                 self.steps_done += 1
                 continue
             await self._clock.sleep_until(step.at)
@@ -136,15 +147,15 @@ class Planner:
                 async def one(scid: str = scid) -> None:
                     await self._schedule(step, scid)
 
-                await retry_with_backoff("publish", one)
+                await _retrying("publish", one)
         else:
-            await retry_with_backoff("publish", lambda: self._activity(step))
+            await _retrying("publish", lambda: self._activity(step))
         log.info(
             "Cycle step completed",
             extra={
                 "event.action": actions.CYCLE_STEP_COMPLETED,
                 "event.outcome": "success",
-                "details": {"kind": step.kind, "at": step.at.isoformat()},
+                "details": {"kind": step.kind, "at": format_time(step.at)},
             },
         )
 

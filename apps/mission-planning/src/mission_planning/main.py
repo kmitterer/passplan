@@ -44,7 +44,7 @@ def create_app(
             state,
             content_dir=content_dir or Path(os.environ.get("CONTENT_DIR", "content")),
             scenario_name=scenario or os.environ.get("SCENARIO", "default"),
-            loads_dir=loads_dir or Path(os.environ.get("LOADS_DIR", "/data/loads")),
+            loads_dir=loads_dir or Path(os.environ.get("LOADS_DIR", "data/loads")),
             ready_to_publish=producer.started.wait,
         )
     )
