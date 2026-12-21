@@ -27,6 +27,8 @@ from service_kit.metrics import CONSUMER_LAG, EVENTS_CONSUMED, EVENTS_PUBLISHED
 log = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT_MS = 5_000
+TOMBSTONE = "tombstone"
+"""The ``type`` label of a tombstone in ``events_published_total``."""
 
 
 class KafkaProbe:
@@ -132,15 +134,33 @@ class EventProducer:
         await self._producer.send_and_wait(topic, value=event.to_bytes(), key=key.encode("utf-8"))
         EVENTS_PUBLISHED.labels(event.type).inc()
 
+    async def publish_tombstone(self, topic: str, key: str) -> None:
+        """Send a null value for ``key``, so compaction removes the key (design.md §2.2)."""
+        if self._producer is None:
+            raise ConnectionError("Kafka producer not connected")
+        await self._producer.send_and_wait(topic, value=None, key=key.encode("utf-8"))
+        EVENTS_PUBLISHED.labels(TOMBSTONE).inc()
+
 
 Handler = Callable[[CloudEvent, Any], Awaitable[None]]
+
+StartOffsets = Callable[[str, list[int]], Awaitable[dict[int, int]]]
+"""``(topic, partitions) -> {partition: next offset}`` for partitions with a saved position."""
 
 
 class EventConsumer:
     """Consumes CloudEvents from ``topics`` and calls ``handler(event, record)`` for each.
 
-    ``group_id`` ``None`` reads every partition without a consumer group (as the clock
-    follower does); otherwise the group is named after the application (design.md §2.2).
+    Three ways to keep the position (design.md §2.2):
+
+    - ``group_id`` set: a consumer group named after the application. The offset is
+      committed after the handler returns, so an event whose handling was interrupted is
+      delivered again (the handler deduplicates, for example with an ``inbox`` table).
+    - ``start_offsets`` set (state in Redis): every partition is assigned to this consumer,
+      which starts from the positions that the application saved with its state; partitions
+      without one start at ``auto_offset_reset`` (``latest``: from now).
+    - neither: every partition from ``auto_offset_reset``, nothing saved (the clock follower).
+
     The handler runs in a consumer span that continues the event's trace.
     """
 
@@ -154,7 +174,10 @@ class EventConsumer:
         *,
         group_id: str | None = None,
         auto_offset_reset: str = "earliest",
+        start_offsets: StartOffsets | None = None,
     ) -> None:
+        if group_id is not None and start_offsets is not None:
+            raise ValueError("use a consumer group or saved offsets, not both")
         self.name = name
         self._bootstrap = bootstrap_servers
         self._client_id = client_id
@@ -162,6 +185,7 @@ class EventConsumer:
         self._handler = handler
         self._group_id = group_id
         self._auto_offset_reset = auto_offset_reset
+        self._start_offsets = start_offsets
         self._consumer: AIOKafkaConsumer | None = None
         self._task: asyncio.Task[None] | None = None
         self.started = asyncio.Event()
@@ -182,8 +206,9 @@ class EventConsumer:
 
     async def _run(self) -> None:
         async def start() -> None:
+            subscribe = self._topics if self._start_offsets is None else []
             consumer = AIOKafkaConsumer(
-                *self._topics,
+                *subscribe,
                 bootstrap_servers=self._bootstrap,
                 client_id=self._client_id,
                 group_id=self._group_id,
@@ -193,6 +218,8 @@ class EventConsumer:
             )
             try:
                 await consumer.start()
+                if self._start_offsets is not None:
+                    await self._assign_from_saved(consumer)
             except BaseException:
                 await consumer.stop()
                 raise
@@ -203,6 +230,49 @@ class EventConsumer:
         assert self._consumer is not None
         async for record in self._consumer:
             await self._handle(record)
+            if self._group_id is not None:
+                await self._commit(record)
+
+    async def _assign_from_saved(self, consumer: AIOKafkaConsumer) -> None:
+        assert self._start_offsets is not None
+        await consumer.topics()  # loads the partition metadata
+        assignment: list[TopicPartition] = []
+        saved: dict[TopicPartition, int] = {}
+        for topic in self._topics:
+            partitions = sorted(consumer.partitions_for_topic(topic) or ())
+            if not partitions:
+                raise LookupError("topic has no partitions yet")
+            positions = await self._start_offsets(topic, partitions)
+            for partition in partitions:
+                tp = TopicPartition(topic, partition)
+                assignment.append(tp)
+                if partition in positions:
+                    saved[tp] = positions[partition]
+        consumer.assign(assignment)
+        for tp in assignment:
+            if tp in saved:
+                consumer.seek(tp, saved[tp])
+            elif self._auto_offset_reset == "latest":
+                await consumer.seek_to_end(tp)
+            else:
+                await consumer.seek_to_beginning(tp)
+
+    async def _commit(self, record: Any) -> None:
+        assert self._consumer is not None
+        try:
+            await self._consumer.commit(
+                {TopicPartition(record.topic, record.partition): record.offset + 1}
+            )
+        except Exception:
+            # The event is delivered again after a restart; handlers deduplicate.
+            log.warning(
+                "Offset not committed",
+                extra={
+                    "event.action": actions.OFFSET_NOT_COMMITTED,
+                    "event.outcome": "failure",
+                    "labels": {"topic": record.topic},
+                },
+            )
 
     async def _handle(self, record: Any) -> None:
         tp_lag = None
@@ -235,6 +305,8 @@ class EventConsumer:
         ):
             try:
                 await self._handler(event, record)
+            except asyncio.CancelledError:
+                raise
             except Exception:
                 log.exception(
                     "Event handler failed",
