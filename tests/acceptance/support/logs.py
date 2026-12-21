@@ -6,6 +6,8 @@ import json
 import re
 from typing import Any
 
+from support import compose
+
 # logging.md §2.
 KEYWORD = "keyword"
 TEXT = "text"
@@ -153,3 +155,32 @@ def _check_type(name: str, kind: str, value: Any) -> list[str]:
         if not ok:
             return [f"{name} is not a keyword or a list of keywords"]
     return []
+
+
+def entries(service: str) -> list[dict[str, Any]]:
+    """Every JSON log line of a compose service so far, flattened (dotted field names).
+    Lines that are not JSON objects are left out (TC-56 checks those)."""
+    out: list[dict[str, Any]] = []
+    for line in compose.logs(service):
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            out.append(flatten(obj))
+    return out
+
+
+def with_code(lines: list[dict[str, Any]], code: str, **labels: str) -> list[dict[str, Any]]:
+    """Lines that name `code` and carry the given labels (`labels.<name>`).
+
+    The spec says an event is "logged at info with `execution-duplicate`" without saying
+    in which field (design.md §6.3, §6.5), so the code is looked for in `event.action` and
+    in `event.reason` (logging.md §2)."""
+    found = []
+    for f in lines:
+        if code not in (f.get("event.action"), f.get("event.reason")):
+            continue
+        if all(f.get(f"labels.{k}") == v for k, v in labels.items()):
+            found.append(f)
+    return found

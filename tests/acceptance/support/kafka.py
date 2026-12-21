@@ -238,6 +238,50 @@ def publish(topic: str, key: str, value: dict[str, Any]) -> tuple[int, int]:
     return asyncio.run(_publish(topic, key, value))
 
 
+async def _publish_many(
+    topic: str, items: list[tuple[str, dict[str, Any]]], gap_s: float
+) -> list[tuple[int, int]]:
+    producer = AIOKafkaProducer(bootstrap_servers=config.KAFKA_BOOTSTRAP, acks="all")
+    await producer.start()
+    try:
+        out: list[tuple[int, int]] = []
+        for i, (key, value) in enumerate(items):
+            if i and gap_s > 0:
+                await asyncio.sleep(gap_s)
+            meta = await producer.send_and_wait(
+                topic, value=json.dumps(value).encode("utf-8"), key=key.encode("utf-8")
+            )
+            out.append((meta.partition, meta.offset))
+        return out
+    finally:
+        await producer.stop()
+
+
+def publish_many(
+    topic: str, items: list[tuple[str, dict[str, Any]]], gap_s: float = 0.0
+) -> list[tuple[int, int]]:
+    """Publish several events in order from one producer, each acknowledged before the next
+    is sent (`gap_s` real seconds apart). Events with the same key land on one partition in
+    this order. Returns (partition, offset) of each."""
+    return asyncio.run(_publish_many(topic, items, gap_s))
+
+
+def publish_raw(topic: str, key: str, payload: bytes) -> tuple[int, int]:
+    """Publish bytes that need not be a valid event (to check that invalid events are
+    skipped)."""
+
+    async def run() -> tuple[int, int]:
+        producer = AIOKafkaProducer(bootstrap_servers=config.KAFKA_BOOTSTRAP, acks="all")
+        await producer.start()
+        try:
+            meta = await producer.send_and_wait(topic, value=payload, key=key.encode("utf-8"))
+            return meta.partition, meta.offset
+        finally:
+            await producer.stop()
+
+    return asyncio.run(run())
+
+
 def cloudevent(
     type_: str,
     source: str,

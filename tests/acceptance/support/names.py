@@ -33,3 +33,32 @@ TASK_TOPIC = "passplan.task.v1"
 TASK_EXECUTE = "passplan.task.execute.v1"
 FORECAST_TOPIC = "passplan.forecast.v1"
 FORECAST_UPDATE = "passplan.forecast.update.v1"
+
+# Task events (design.md §6.3, event-catalog.md §2.2), keyed by SCID. passplan-executive's
+# requests are published by the tests as a stand-in from increment 3 on.
+TASK_CANCEL = "passplan.task.cancel.v1"
+COMMAND_CONTROL = "command-control"
+CC_TASK_TOPIC = "command-control.task.v1"
+TASK_BEGIN = "command-control.task.begin.v1"
+TASK_ADVANCE = "command-control.task.advance.v1"
+TASK_PROMPT = "command-control.task.prompt.v1"
+TASK_FINISH = "command-control.task.finish.v1"
+CC_TASK_TYPES = (TASK_BEGIN, TASK_ADVANCE, TASK_PROMPT, TASK_FINISH)
+
+# Telemetry (design.md §6.3, event-catalog.md §2.1), keyed by SCID.
+STATE_TOPIC = "command-control.spacecraft-state.v1"
+STATE_REPORT = "command-control.spacecraft-state.report.v1"
+
+# ground's signals (design.md §6.5, event-catalog.md §2.1), keyed by SCID.
+GROUND = "ground"
+SPACECRAFT = "spacecraft"
+CONTACT_STATUS_TOPIC = "ground.contact-status.v1"
+SIGNAL_ACQUIRE = "ground.signal.acquire.v1"
+SIGNAL_LOSE = "ground.signal.lose.v1"
+
+# The emulated RF path (design.md §2.2, §6.3 to §6.5), keyed by SCID. Its event types are not
+# named in the spec, so the tests never check them.
+UPLINK_TOPIC = "command-control.uplink.v1"
+SPACE_UPLINK_TOPIC = "ground.space-uplink.v1"
+SPACE_DOWNLINK_TOPIC = "spacecraft.space-downlink.v1"
+DOWNLINK_TOPIC = "ground.downlink.v1"

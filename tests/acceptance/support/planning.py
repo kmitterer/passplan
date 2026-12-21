@@ -1,6 +1,9 @@
 """Mission Planning's inputs and outputs (design.md §6.1): the scenario file, the visibility
 CSV, and `mission-planning.contact-schedule.update.v1` events.
 
+Schedules for the tests' own `zz-test-…` SCIDs (stand-in snapshots of the ground tests,
+support/rf.py) are not Mission Planning's and are left out by `schedule_events`.
+
 Open points in the spec, handled here so they are easy to find:
 - "the end of that day" is accepted as either midnight of the next day or 23:59:59.999;
 - the visibility CSV may or may not start with a header row `scid,site,aos,los[,contact_type]`.
@@ -127,13 +130,24 @@ def daily_time(scenario: dict[str, Any]) -> timedelta:
     return timedelta(hours=h, minutes=m, seconds=s)
 
 
-def schedule_events(records: list[kafka.Record] | None = None) -> dict[str, list[kafka.Record]]:
-    """Every schedule event now on the topic, by SCID, in schedule_version order."""
+def is_test_scid(scid: str | None) -> bool:
+    """The ground tests stand in for Mission Planning with schedules for SCIDs of their own,
+    `zz-test-…`, outside the scenario (support/rf.py). They are not Mission Planning's."""
+    return scid is not None and scid.startswith(content.TEST_PREFIX)
+
+
+def schedule_events(
+    records: list[kafka.Record] | None = None, include_test_scids: bool = False
+) -> dict[str, list[kafka.Record]]:
+    """Every schedule event now on the topic, by SCID, in schedule_version order. The tests'
+    own stand-in schedules (`zz-test-…` SCIDs) are left out unless asked for."""
     if records is None:
         records = kafka.read_topic(names.SCHEDULE_TOPIC)
     by_scid: dict[str, list[kafka.Record]] = {}
     for rec in records:
         if rec.type == names.SCHEDULE_UPDATE and rec.key is not None:
+            if is_test_scid(rec.key) and not include_test_scids:
+                continue
             by_scid.setdefault(rec.key, []).append(rec)
     for recs in by_scid.values():
         recs.sort(key=lambda r: (r.data.get("schedule_version") or 0, r.offset))

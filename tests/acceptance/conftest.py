@@ -15,7 +15,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from support import admin, clock, config, content
+from support import admin, clock, config, content, procs, rf
 from support import http as web
 
 _TC = re.compile(r"^TC-\d{2}$")
@@ -112,3 +112,38 @@ def list_cleanup(stack_ready: None) -> Iterator[list[tuple[str, str]]]:
                 listed = wanted
             for activity_id in sorted(wanted & listed):
                 admin.remove(scid, activity_id, reason="acceptance-test cleanup")
+
+
+@pytest.fixture(scope="session")
+def cc_procs(content_guard: None) -> Iterator[procs.Procedures]:
+    """The tests' own procedures for command-control (support/procs.py), written once per
+    session and served by passplan-administrator before the first test uses them."""
+    written = procs.Procedures()
+    try:
+        written.write()
+        written.wait_served()
+        yield written
+    finally:
+        written.remove()
+
+
+@pytest.fixture
+def standins(stack_ready: None) -> Iterator[list[rf.StandIn]]:
+    """Stand-in schedules for SCIDs of the tests' own (support/rf.py). Teardown publishes an
+    empty snapshot for each, so no link is left."""
+    made: list[rf.StandIn] = []
+    try:
+        yield made
+    finally:
+        for s in made:
+            s.close()
+
+
+@pytest.fixture
+def load_files(stack_ready: None) -> Iterator[rf.LoadFiles]:
+    """Load files a test writes into `data/loads/zz-test-…/`, removed afterwards."""
+    files = rf.LoadFiles()
+    try:
+        yield files
+    finally:
+        files.close()
