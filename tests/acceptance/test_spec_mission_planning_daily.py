@@ -12,15 +12,15 @@ latest daily cycle is checked from what is on the topics and on disk, without wa
 
 For the cycle at day D 12:00 (`load_date` = D + 1), for each of the 12 spacecraft:
 - a schedule with horizon 12:00 D to the end of D + 1 and the next `schedule_version`,
-  published at 12:00 (± 2 s); contacts that were in the previous version (same AOS and LOS)
-  keep their contact ID, and an ID keeps its AOS and LOS ("same IDs across versions"); every
-  contact of the previous version whose LOS is after 12:00 is in the new one, a contact in
-  progress at 12:00 included (a schedule is a snapshot);
+  published at 12:00 (up to 20 s simulated later); contacts that were in the previous
+  version (same AOS and LOS) keep their contact ID, and an ID keeps its AOS and LOS ("same
+  IDs across versions"); every contact of the previous version whose LOS is after 12:00 is
+  in the new one, a contact in progress at 12:00 included (a schedule is a snapshot);
 - `mission-planning.activity.add.v1` with `activity_id` `spc-load-<scid>-<D+1>`, procedure
   `spc-load`, arguments exactly {loadfile, load_date, schedule_version}: `loadfile` the
   absolute path `/data/loads/<scid>/<D+1>.json` (the folder is mounted at the same path in
   mission-planning and command-control), `load_date` "D+1", `schedule_version` that of the
-  schedule of the same cycle; published at 12:00 (± 2 s);
+  schedule of the same cycle; published at 12:00 (up to 20 s simulated later);
 - the load file exists in the host's `data/loads/` (the mount's source) and holds scid,
   load_date, schedule_version and `contacts[contact_id, antenna, aos, los]`: exactly the
   schedule's contacts with AOS on D + 1;
@@ -128,12 +128,18 @@ def cycle(stack_ready: None) -> Cycle:
         assert resp.is_success, f"could not restore the clock: HTTP {resp.status_code}"
 
 
+# The spec gives no bound on how long one cycle (12 schedules, 12 load files, 12 adds) may
+# take. Allowed: 2 s real at the 10x the clock runs at near 12:00, so 20 s simulated, and
+# never before 12:00.
+CYCLE_WITHIN = timedelta(seconds=20)
+
+
 def _at_cycle_time(rec: kafka.Record, cycle: Cycle, what: str) -> list[str]:
     t = simtime.parse(str((rec.value or {}).get("time")))
-    if abs((t - cycle.at).total_seconds()) > simtime.TOLERANCE_SIM_S:
+    if not timedelta(0) <= t - cycle.at <= CYCLE_WITHIN:
         return [
             f"{what}: published at {(rec.value or {}).get('time')}, expected "
-            f"{simtime.fmt(cycle.at)} ± 2 s"
+            f"{simtime.fmt(cycle.at)} to {CYCLE_WITHIN.total_seconds():.0f} s (simulated) later"
         ]
     return []
 

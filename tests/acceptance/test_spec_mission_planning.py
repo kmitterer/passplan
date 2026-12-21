@@ -36,6 +36,8 @@ from support import http as web
 
 pytestmark = [pytest.mark.req("REQ-703")]
 
+FIRST_PUBLISH_WITHIN = timedelta(seconds=60)  # simulated; startup, not a scheduled time
+
 
 @pytest.fixture(scope="module")
 def scenario(stack_ready: None) -> dict[str, Any]:
@@ -256,11 +258,14 @@ def test_spec_first_schedule_is_computed_from_the_visibilities(
             )
         if not planning.is_end_of_day(str(h.get("end")), planning.day_start(start)):
             problems.append(f"{scid} v1: horizon.end {h.get('end')} is not the end of that day")
+        # Published when mission-planning has started, which the clock doesn't wait for: a
+        # few simulated seconds after the scenario start (test-cases.md §1's 2 s tolerance is
+        # for events at a scheduled time, not for startup).
         t = simtime.parse(str((rec.value or {}).get("time")))
-        if abs((t - start).total_seconds()) > simtime.TOLERANCE_SIM_S:
+        if not timedelta(0) <= t - start <= FIRST_PUBLISH_WITHIN:
             problems.append(
-                f"{scid} v1: published at {(rec.value or {}).get('time')}, not at "
-                f"the scenario start"
+                f"{scid} v1: published at {(rec.value or {}).get('time')}, not within "
+                f"{FIRST_PUBLISH_WITHIN.total_seconds():.0f} s (simulated) of the scenario start"
             )
     assert not problems, "\n".join(problems)
 
