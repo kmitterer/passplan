@@ -33,3 +33,6 @@ Thumbs.db
 
 # Agent worktrees
 .worktrees/
+
+# Temporary content written by acceptance tests
+content/**/zz-test-*

@@ -1,0 +1,2 @@
+# Staging folder for atomic writes into content/ and backups of changed content files
+.staging/

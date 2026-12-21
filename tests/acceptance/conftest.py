@@ -1,8 +1,11 @@
 """Acceptance tests for passplan (docs/test-cases.md), run against the Docker Compose stack.
 
 They drive the stack only from outside (docs/test-cases.md §1): HTTP on the 127.0.0.1 host
-ports, Kafka on its external listener and the docker compose CLI. Every test carries
-`@pytest.mark.tc("TC-nn")` and `@pytest.mark.req("REQ-nnn")` (docs/design.md §12).
+ports, Kafka on its external listener, the docker compose CLI and the mounted folders
+(`content/`, `data/loads/`). Every test carries `@pytest.mark.req("REQ-nnn")` and either
+`@pytest.mark.tc("TC-nn")` (docs/design.md §12) or, for a supporting check of the spec that
+is not a test case, `@pytest.mark.spec("design §5.3")`, naming the section it checks. A test
+never carries both: a supporting check is not evidence for a test case.
 """
 
 from __future__ import annotations
@@ -12,27 +15,34 @@ from collections.abc import Iterator
 
 import pytest
 
-from support import clock, config
+from support import admin, clock, config, content
 from support import http as web
 
 _TC = re.compile(r"^TC-\d{2}$")
 _REQ = re.compile(r"^REQ-\d{3}$")
+_SPEC = re.compile(r"^(design|event-catalog|redis-keys|conops|test-cases|logging) §\d+(\.\d+)*")
 
 _REPORT: list[str] = []
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Every test must name its test case and requirements (design.md §12)."""
+    """Every test must name its requirements and either its test case or the spec section it
+    checks (design.md §12)."""
     bad: list[str] = []
     for item in items:
         tcs = [m.args for m in item.iter_markers("tc")]
+        specs = [m.args for m in item.iter_markers("spec")]
         reqs = [m.args for m in item.iter_markers("req")]
-        tc_ok = len(tcs) == 1 and len(tcs[0]) == 1 and _TC.match(tcs[0][0])
+        tc_ok = len(tcs) == 1 and len(tcs[0]) == 1 and bool(_TC.match(tcs[0][0]))
+        spec_ok = bool(specs) and all(
+            len(args) == 1 and isinstance(args[0], str) and bool(_SPEC.match(args[0]))
+            for args in specs
+        )
         req_ok = bool(reqs) and all(args and all(_REQ.match(a) for a in args) for args in reqs)
-        if not (tc_ok and req_ok):
+        if not ((tc_ok and not specs) or (spec_ok and not tcs)) or not req_ok:
             bad.append(item.nodeid)
     if bad:
-        raise pytest.UsageError("tests without valid tc/req markers: " + ", ".join(bad))
+        raise pytest.UsageError("tests without valid tc/spec/req markers: " + ", ".join(bad))
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
@@ -66,3 +76,39 @@ def restore_clock(stack_ready: None) -> Iterator[tuple[float, bool]]:
     finally:
         resp = clock.put_clock(before.speed, before.paused)
         assert resp.is_success, f"could not restore the clock: HTTP {resp.status_code}"
+
+
+@pytest.fixture(scope="session")
+def content_guard(stack_ready: None) -> Iterator[None]:
+    """For tests that write into the mounted `content/` folder: before and after the session,
+    put back any tracked file a test changed and remove every `zz-test-*` item, including
+    those of an interrupted earlier run (support/content.py)."""
+    content.restore_backups()
+    content.sweep()
+    try:
+        yield
+    finally:
+        content.restore_backups()
+        content.sweep()
+
+
+@pytest.fixture
+def list_cleanup(stack_ready: None) -> Iterator[list[tuple[str, str]]]:
+    """(scid, activity_id) of every activity a test put on a dynamic list. Teardown removes
+    those still listed, so that no test activity is left for passplan-executive to run in
+    later increments. Removing one publishes `activity.remove`, which Mission Planning
+    ignores for IDs it didn't issue (design.md §6.1)."""
+    added: list[tuple[str, str]] = []
+    try:
+        yield added
+    finally:
+        by_scid: dict[str, set[str]] = {}
+        for scid, activity_id in added:
+            by_scid.setdefault(scid, set()).add(activity_id)
+        for scid, wanted in by_scid.items():
+            try:
+                listed = set(admin.ids(admin.get_list(scid)))
+            except Exception:  # cleanup must try every spacecraft
+                listed = wanted
+            for activity_id in sorted(wanted & listed):
+                admin.remove(scid, activity_id, reason="acceptance-test cleanup")

@@ -1,0 +1,8 @@
+procedure_id: no-operation
+version: 1
+description: Send a no-operation command and verify the counter
+scope: spacecraft
+arguments: []
+constraints: []
+expected_duration_s: 10
+hazardous: false

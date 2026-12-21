@@ -1,0 +1,8 @@
+procedure_id: tx-off
+version: 1
+description: Turn off the transmitter
+scope: spacecraft
+arguments: []
+constraints: []
+expected_duration_s: 15
+hazardous: false

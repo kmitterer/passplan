@@ -6,6 +6,7 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "contracts",
     "simclock",
+    "pyyaml>=6.0",
     "service-kit",
 ]
 

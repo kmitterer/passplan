@@ -277,41 +277,208 @@ strategy `Recreate`. Keying by SCID leaves room to shard by spacecraft later.
 
 ---
 
-## 5. passplan-administrator — *tables detailed before increment 2*
+## 5. passplan-administrator
 
-- **Content** (ADR 0010): `content/procedures/<procedure_id>/procedure.yaml` and
-  `<procedure_id>.py`, and `content/templates/<contact_type>.yaml`, mounted read-only. The
-  folder is checked every 2 s (real). A new or changed file publishes `procedure.update` or
-  `template.update`; a removed one publishes `retire` and a tombstone (REQ-101).
-- `procedure.yaml` holds the ID, version, description, scope (spacecraft or ground),
-  argument names, constraints, `expected_duration_s` and `hazardous`.
-- A template holds the contact type, version, its activities (procedure, arguments,
-  earliest start relative to AOS or LOS, phase) and the dynamic window.
-- **Dynamic lists** are in database `passplan_administrator`. Each edit (add, remove, move)
-  is applied in one transaction to the list as it is, and publishes the whole list as
-  `dynamic-list.update` through an outbox (REQ-102, REQ-103). An `activity.add` from Mission
-  Planning whose activity ID is already listed or completed is ignored (BD-53). An
-  `activity.complete` drops the activity (REQ-104). An operator's removal publishes
-  `activity.remove` (REQ-105).
+### 5.1 Content files (ADR 0010, REQ-101)
+
+Procedures and templates are files under `content/`, mounted read-only. They are YAML on disk
+and JSON in events and the API.
+
+```yaml
+# content/procedures/<procedure_id>/procedure.yaml, next to <procedure_id>.py
+procedure_id: tx-on            # must equal the folder name
+version: 1                     # bumped by the author
+description: Turn on the transmitter
+scope: spacecraft              # spacecraft | ground (BD-14)
+arguments: []                  # argument names only in v1 (BD-32)
+constraints: ["battery_soc >= 20"]   # grammar in §4.4
+expected_duration_s: 20
+hazardous: false
+```
+
+```yaml
+# content/templates/<contact_type>.yaml
+contact_type: nominal          # must equal the file name; lowercase with '-'
+version: 1
+description: Nominal contact
+activities:                    # in order (BD-27)
+  - activity_id: gep-check     # unique in the template; the activity's ID in every contact
+    procedure_id: gep-check
+    arguments: {}
+    earliest_start: {ref: aos, offset_s: -30}   # ref aos or los; also sets the phase (BD-48)
+dynamic_window:
+  start: {ref: aos, offset_s: 60}
+  end:   {ref: los, offset_s: -60}
+```
+
+- The script is `async def run(ctx, args)`; its API belongs to command-control (§6.2). The
+  administrator only stores and serves it.
+- Every **2 s (real)** the folders are read again. A **revision** (SHA-256 of the YAML and,
+  for a procedure, the script) tells whether an item changed. A new or changed item publishes
+  `procedure.update` or `template.update`; a removed one publishes `procedure.retire` or
+  `template.retire` and then a tombstone (null value) for its key.
+- On startup, the administrator compares the files with the revisions it last published
+  (table `catalog_item`) and publishes only the differences.
+- **An invalid file** (bad YAML, a missing field, an ID that doesn't match its folder or file
+  name) is logged as `warn` with action `content-rejected` and treated as absent: a valid
+  earlier revision is retired. A template that names an unknown procedure is still
+  published; passplan-executive marks that activity invalid (REQ-005, REQ-007).
+
+### 5.2 Events (payload `data`)
+
+| Event | Key | Fields |
+|---|---|---|
+| `passplan.procedure.update.v1` | procedure_id | procedure_id, version, revision, description, scope, arguments[], constraints[], expected_duration_s, hazardous |
+| `passplan.procedure.retire.v1` | procedure_id | procedure_id, version, revision |
+| `passplan.template.update.v1` | contact_type | contact_type, version, revision, description, activities[activity_id, procedure_id, arguments{}, earliest_start{ref, offset_s}], dynamic_window{start{ref, offset_s}, end{ref, offset_s}} |
+| `passplan.template.retire.v1` | contact_type | contact_type, version, revision |
+| `passplan.dynamic-list.update.v1` | SCID | scid, list_version, activities[activity_id, procedure_id, arguments{}, added_at, source (`mission-planning` or `operator`)] in priority order, change{kind (`add`, `remove`, `move`, `complete`), activity_id}, changed_by, reason |
+| `passplan.activity.remove.v1` | SCID | scid, activity_id, procedure_id, actor, reason |
+
+Argument values are strings, numbers or booleans. `list_version` goes up by one with every
+change to that spacecraft's list. The envelope's `time` is the simulated time of the change.
+
+### 5.3 Dynamic lists (REQ-102 to REQ-105)
+
+- **Mission Planning** adds with `mission-planning.activity.add`: at the end of the list,
+  `added_at` = the event's `time`, source `mission-planning`. An activity ID that is listed,
+  completed or removed is ignored, so each ID is added once (BD-53).
+- **Operators** edit over HTTP (§2.3), with `X-Demo-User` and `X-Demo-Role` (`operator` or
+  `ops-lead`; anything else 403):
+  - **add**: `{procedure_id, arguments, position?, reason?}` → 201 with the new
+    `activity_id` (UUID). `position` is 0-based, default the end. An unknown or retired
+    procedure is refused with 422;
+  - **remove**: `DELETE …/activities/{activity_id}?reason=` → 204, and `activity.remove`;
+  - **move**: `{position, reason?}` → 200.
+  - An activity that isn't listed gives 404.
+- **`passplan.activity.complete`** marks the activity completed and drops it (REQ-104), with
+  `changed_by` `passplan-executive`. If it was already removed, only the record changes.
+- **Every change** is one transaction: it locks the spacecraft's list row, applies the
+  change to the list as it is, records the edit, bumps `list_version` and writes the
+  `dynamic-list.update` (and `activity.remove`) to the outbox. A relay publishes the outbox.
+- `GET …/dynamic-list` returns the same body as the latest `dynamic-list.update`. A
+  spacecraft with no list yet returns an empty list with `list_version` 0.
+- DynamicListMode doesn't affect any of this (REQ-102, REQ-103).
+
+### 5.4 Tables (database `passplan_administrator`, Alembic)
+
+| Table | Columns |
+|---|---|
+| `dynamic_list` | scid (PK), list_version |
+| `dynamic_activity` | activity_id (PK), scid, procedure_id, arguments (jsonb), source, added_at, added_by, position (null unless listed), state (`listed`, `completed`, `removed`), closed_at, closed_by, reason |
+| `list_edit` | edit_id (PK), scid, kind, activity_id, actor, sim_time, reason, list_version |
+| `catalog_item` | kind (`procedure`, `template`), key, version, revision, retired, published_at; PK (kind, key) |
+| `outbox`, `inbox` | as in increment 1 |
+
+### 5.5 Details settled during increment 2
+
+- **IDs:** `procedure_id` and `contact_type` follow §2.4 and are lowercase letters, digits and
+  `-`, starting with a letter. Acceptance tests name their temporary items `zz-test-…`.
+- **`revision`:** lowercase hex SHA-256 (64 characters) of the YAML bytes followed, for a
+  procedure, by the script bytes. A retire carries the version and revision last published.
+- **Not found:** an unknown or retired procedure or template (and its script) gives 404
+  problem+json. GETs need no role headers; edits need both `X-Demo-User` (non-empty) and
+  `X-Demo-Role`, otherwise 403.
+- **Any valid SCID** has a list; the administrator doesn't check SCIDs against the scenario.
+- **Positions:** `position` beyond the end of the list means the end; a negative one is 422.
+- **Arguments** are not checked against the procedure's argument names (BD-32).
+- **`Idempotency-Key`** on an add: a repeated key returns the first response (same
+  `activity_id`) and changes nothing. Keys are kept 24 h (simulated).
+- **Latency:** a list change is published within 2 s (real) of the edit or of the event that
+  caused it. Tests allow 5 s.
+- `changed_by` is the operator's `X-Demo-User`, `mission-planning` or `passplan-executive`.
 
 ---
 
-## 6. Emulators — *details before increments 2 and 3*
+## 6. Emulators
 
 They trade fidelity for simplicity: they only need to exercise passplan.
 
 | Emulator | Design |
 |---|---|
-| **mission-planning** | Reads the scenario's visibility file (per spacecraft: antenna, AOS, LOS, contact type). Publishes one schedule per spacecraft at the start and again for each replan in the scenario, leaving the turnaround time on each antenna (BD-91). Adds the daily `spc-load` activity, with the path of a load file it writes in `data/loads/` (BD-37). Ignores activity IDs it didn't issue (BD-83) |
-| **command-control** | On `task.execute`, fetches the script from passplan-administrator and runs it as an asyncio task bound to the SCID, publishing `task.begin`, `task.advance` per step, `task.prompt` and `task.finish`. On `task.cancel` it cancels the run and confirms with `task.finish` (cancelled, or pass if it passed first). The procedure API is `ctx.send(command, **params)`, `ctx.wait_for(condition, timeout_s)`, `ctx.prompt(text)` and `ctx.log(...)`; commands and their verification are mocked against the spacecraft emulator (BD-97). Decodes downlink telemetry into `spacecraft-state.report` |
-| **spacecraft** | One small state machine per vehicle: transmitter, battery, storage, the on-board load and its `schedule_version`, a command counter. Executes `NOOP`, `TX_ON`, `TX_OFF`, `LOAD_SPC`, `DUMP` and a few more, and sends state and command verification every few simulated seconds while transmitting |
-| **ground** | Follows the latest schedule: publishes `signal.acquire` and `signal.lose` at AOS and LOS (or not, or early, if a fault says so) and gates the RF topics |
+| **mission-planning** | §6.1 |
+| **command-control** | On `task.execute`, fetches the script from passplan-administrator and runs it as an asyncio task bound to the SCID, publishing `task.begin`, `task.advance` per step, `task.prompt` and `task.finish`. On `task.cancel` it cancels the run and confirms with `task.finish` (cancelled, or pass if it passed first). The procedure API is `ctx.send(command, **params)`, `ctx.wait_for(condition, timeout_s)`, `ctx.prompt(text)` and `ctx.log(...)`; commands and their verification are mocked against the spacecraft emulator (BD-97). Decodes downlink telemetry into `spacecraft-state.report`. *Details before increment 3* |
+| **spacecraft** | One small state machine per vehicle: transmitter, battery, storage, the on-board load and its `schedule_version`, a command counter. Executes `NOOP`, `TX_ON`, `TX_OFF`, `LOAD_SPC`, `DUMP` and a few more, and sends state and command verification every few simulated seconds while transmitting. *Details before increment 3* |
+| **ground** | Follows the latest schedule: publishes `signal.acquire` and `signal.lose` at AOS and LOS (or not, or early, if a fault says so) and gates the RF topics. *Details before increment 3* |
 | **sim-clock** | Publishes the anchor; `PUT /v1/clock`; runs the scenario |
 
 **Faults** (REQ-704), from the scenario or `POST /v1/faults`: a procedure fails at step *k*,
 prompts, stalls for *t* seconds, overruns by *t* seconds or never confirms a cancel
 (command-control); the link never comes up, drops early or comes up late (ground); a command
 is rejected (spacecraft).
+
+### 6.1 Scenario and mission-planning
+
+```yaml
+# content/scenarios/<name>.yaml (REQ-703)
+scenario: default
+clock: {start_time: "2027-01-04T00:00:00.000Z", speed: 10, paused: false}
+spacecraft:                    # SCIDs "101" to "112", two planes
+  - {scid: "101", dynamic_list_mode: automated, passplan_mode: operating}
+sites:
+  - {site: svalbard,  antennas: [SVB-1, SVB-2, SVB-3]}
+  - {site: fairbanks, antennas: [FBK-1, FBK-2, FBK-3]}
+visibilities: default/visibilities.csv   # relative to this file
+planning:
+  daily_at: "12:00:00"         # when the next day's schedule and loads are made
+  turnaround_s: 240            # BD-91: LOS + 2 min to next AOS − 2 min on one antenna
+  contact_type: nominal        # unless the visibility row names one
+activities: []                 # extra activities Mission Planning adds: {at, scid, procedure_id, arguments}
+faults: []                     # increment 7
+```
+
+- **Visibilities** stand in for Flight Dynamics (BD-33): a CSV `scid,site,aos,los[,contact_type]`
+  in simulated UTC. The default file covers three days for 12 spacecraft over both sites. It
+  is made once by `tools/scenario/make_visibilities.py` from a fixed seed (synthetic polar
+  orbits, about 95 min period, Svalbard on most orbits, Fairbanks on some), and committed.
+- **Scheduling** is deterministic. Visibilities are taken in order of AOS (then SCID). Each
+  gets the first antenna at its site that is free with the turnaround time; a visibility
+  that would overlap the same spacecraft's previous contact (LOS₁ > AOS₂) or finds no antenna
+  is left out. Contact IDs are `C-<scid>-<nnnn>`, numbered per spacecraft by AOS, and stay
+  the same in every later version. Numbers count scheduled contacts only, so they have no gaps.
+- **Daily cycle (BD-36):** at the scenario start, Mission Planning publishes for each
+  spacecraft a schedule from the start to the end of that day. Every day at `daily_at` it
+  publishes a schedule from then to the end of the next day, writes the next day's load file
+  and adds the `spc-load` activity. A schedule is a snapshot: it lists every contact whose LOS is
+  after the horizon start and whose AOS is before its end, so a contact in progress is
+  included (BD-08). After a restart Mission Planning doesn't publish again what it already
+  published for the current cycle.
+- **Timing:** the first schedules follow the scenario start within 60 s (simulated), and a
+  daily cycle's schedules and `spc-load` additions follow `daily_at` within 20 s (simulated). `schedule_version` counts per spacecraft from 1.
+- **`mission-planning.contact-schedule.update.v1`** (key SCID): scid, schedule_version,
+  horizon{start, end}, contacts[contact_id, antenna, aos, los, contact_type].
+- **Load files** (BD-37): `data/loads/<scid>/<yyyy-mm-dd>.json`, holding scid, load_date,
+  schedule_version and `contacts[contact_id, antenna, aos, los]`, the contacts with AOS on that
+  day (transmitter on at AOS, off at LOS). The folder
+  is mounted at `/data/loads` in both containers, so the path is absolute and the same.
+- **`mission-planning.activity.add.v1`** (key SCID): scid, activity_id, procedure_id,
+  arguments{}. The daily load is `activity_id` `spc-load-<scid>-<yyyy-mm-dd>`, procedure
+  `spc-load`, arguments `{loadfile, load_date, schedule_version}`. Extra activities from the
+  scenario get `act-<scid>-<nnnn>`.
+- Mission Planning keeps the IDs it issued in Redis and reads `passplan.activity.v1`; an
+  `activity.complete` or `activity.remove` for an ID it didn't issue is ignored (BD-83), and
+  one it did is logged and recorded.
+- Contact requests (REQ-045) come in increment 6, faults in increment 7.
+
+### 6.2 Demo content
+
+| Procedure | Scope | Expected (s) | Hazardous | Constraints | Used by |
+|---|---|---|---|---|---|
+| `gep-check` | ground | 10 | no | | templates |
+| `tx-on` | spacecraft | 20 | no | `battery_soc >= 20` | nominal, blind-acquisition |
+| `no-operation` | spacecraft | 10 | no | | templates |
+| `health-check` | spacecraft | 20 | no | | templates |
+| `tx-off` | spacecraft | 15 | no | | nominal, blind-acquisition |
+| `archive-telemetry` | ground | 20 | no | | templates |
+| `spc-load` | spacecraft | 60 | no | `battery_soc >= 30` | daily load (dynamic) |
+| `dump-storage` | spacecraft | 120 | no | `storage_used_pct > 0` | dynamic |
+| `set-heater` | spacecraft | 15 | no | | dynamic, argument `state` |
+| `thruster-burn` | spacecraft | 90 | **yes** | `battery_soc >= 50` | dynamic (approvals) |
+
+Templates: **`nominal`** as in CONOPS §4.3 and test-cases.md §1, and **`blind-acquisition`**
+(`gep-check` at AOS − 30 s, `tx-on` at AOS + 0 s, `no-operation` and `health-check` at AOS + 30 s, dynamic window
+AOS + 60 s to LOS − 60 s, `tx-off` at LOS − 30 s, `archive-telemetry` at LOS). The scripts
+written now are placeholders that follow §6 command-control's API; increment 3 makes them run.
 
 ---
 
@@ -471,9 +638,9 @@ cases and all earlier ones passing ([ways-of-working.md](ways-of-working.md)).
 | # | Increment | Test cases |
 |---|---|---|
 | 1 | **Walking skeleton.** Workspace, `contracts`, `simclock`, `service-kit`; all eight applications with health, metrics, ECS logs, graceful shutdown and the shared clock; sim-clock's `PUT /v1/clock`; Compose with Kafka, topics, PostgreSQL, Redis with ACLs; one Dockerfile; Make targets; coverage check | TC-50, TC-53, TC-54, TC-55; TC-49 and TC-56 for what exists |
-| 2 | **Reference data and planning input.** passplan-administrator: content, catalog events, dynamic lists. mission-planning: scenario, schedules, `activity.add`, load files | TC-08, TC-09, TC-10; TC-06 for the catalog side |
+| 2 | **Reference data and planning input.** passplan-administrator: content, catalog events, dynamic lists. mission-planning: scenario, visibilities, schedules, `activity.add`, load files. Demo content. OpenAPI documents exported to `api/` | TC-08 and TC-09 for passplan-administrator's part; TC-06 for the catalog side |
 | 3 | **Emulated execution.** command-control's procedure runner, spacecraft, ground and the RF path; the demo procedures and Nominal template | Driven by `task.execute` directly: begin, advance, prompt, finish, cancel |
-| 4 | **passplan-executive core.** Contact building, overlap rejection, contact window, template and dynamic tasks, bounds, grading, outbox, inbox, Redis cache | TC-01 to TC-05, TC-11 to TC-17, TC-21, TC-45, TC-48 |
+| 4 | **passplan-executive core.** Contact building, overlap rejection, contact window, template and dynamic tasks, bounds, grading, outbox, inbox, Redis cache | TC-01 to TC-05, TC-10, TC-11 to TC-17, TC-21, TC-45, TC-48 |
 | 5 | **UI.** The four screens with live updates and the operator's requests | TC-41, TC-42, TC-43 |
 | 6 | **The rest of the behavior.** Prompts and retry, watchdog, hold, manual mode, pause, approvals and roles, `spc-load` and contact requests, alerts, forecasts, operator-action records | TC-06, TC-07, TC-18 to TC-20, TC-22 to TC-40 |
 | 7 | **Hardening.** Restarts and Redis, scenarios and faults, clock-speed changes, memory, Kubernetes on kind | TC-44, TC-46, TC-47, TC-49, TC-51, TC-52, TC-56, TC-59, TC-61, TC-62 |
@@ -484,7 +651,7 @@ TC-57, TC-58 and TC-60 are deferred (BD-93, BD-94).
 
 ## 14. Open items
 
-- Database tables (§4.6, §5), demo content and emulator details (§6), and UI details (§7)
-  are written before the increment that needs them.
+- passplan-executive's tables (§4.6), the RF emulators (§6) and the UI (§7) are detailed
+  before the increment that needs them.
 - Verification cases in `model/verification.sysml` are added for each requirement as its
   test lands.

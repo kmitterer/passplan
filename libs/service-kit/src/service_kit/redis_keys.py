@@ -168,6 +168,14 @@ class MissionPlanning:
     def spacecraft_activities(scid: str) -> str:
         return _key(MISSION_PLANNING, "spacecraft", check_id(scid), "activities")
 
+    @staticmethod
+    def spacecraft_outcomes(scid: str) -> str:
+        return _key(MISSION_PLANNING, "spacecraft", check_id(scid), "outcomes")
+
+    @staticmethod
+    def offset(topic: str, partition: int) -> str:
+        return offset(MISSION_PLANNING, topic, partition)
+
 
 class Spacecraft:
     """spacecraft (redis-keys.md §6)."""

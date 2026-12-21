@@ -199,7 +199,12 @@ def test_configure_logging_writes_json_lines() -> None:
             {"scheme": "http", "host": "0.0.0.0", "port": 8080},
         ),
         ("Lame duck for %d seconds", (3,), "Draining before shutdown", {"drain_s": 3}),
-        ("Something new [%s] happened to %d", ("x", 2), "Something new happened to", None),
+        (
+            "Something new [%s] happened to %d",
+            ("x", 2),
+            "Something new happened to",
+            {"text": "Something new [x] happened to 2"},
+        ),
         ("Shutting down", (), "Shutting down", None),
     ],
 )
@@ -216,3 +221,72 @@ def test_uvicorn_messages_are_constant(
 def test_other_loggers_keep_their_message() -> None:
     rec = logging.LogRecord("ground", logging.INFO, __file__, 1, "Started [%d]", (1,), None)
     assert render(rec)["message"] == "Started [1]"
+
+
+@pytest.mark.parametrize(
+    ("logger", "template", "args", "message", "details"),
+    [
+        (
+            "alembic.runtime.migration",
+            "Context impl %s.",
+            ("PostgresqlImpl",),
+            "Migration context ready",
+            {"impl": "PostgresqlImpl"},
+        ),
+        (
+            "alembic.runtime.migration",
+            "Will assume %s DDL.",
+            ("transactional",),
+            "Migration DDL mode chosen",
+            {"ddl": "transactional"},
+        ),
+        (
+            "alembic.runtime.migration",
+            "Running %s",
+            ("upgrade  -> 0001, Outbox and inbox",),
+            "Migration step running",
+            {"step": "upgrade  -> 0001, Outbox and inbox"},
+        ),
+        (
+            "uvicorn.error",
+            'Error loading ASGI app. Could not import module "x".',
+            (),
+            "Error loading ASGI app",
+            {"text": 'Error loading ASGI app. Could not import module "x".'},
+        ),
+        (
+            "aiokafka.consumer",
+            "Unknown %s with %d parts",
+            ("thing", 3),
+            "Unknown with parts",
+            {"text": "Unknown thing with 3 parts"},
+        ),
+    ],
+)
+def test_library_messages_are_constant(
+    logger: str,
+    template: str,
+    args: tuple[object, ...],
+    message: str,
+    details: dict[str, object] | None,
+) -> None:
+    """Issue #7: every logger that isn't ours, not only uvicorn's."""
+    rec = logging.LogRecord(logger, logging.INFO, __file__, 1, template, args, None)
+    out = render(rec)
+    assert out["message"] == message
+    assert out.get("details") == details
+
+
+def test_library_logging_an_exception_object_gets_a_constant_message() -> None:
+    rec = logging.LogRecord(
+        "uvicorn.error", logging.ERROR, __file__, 1, OSError("port 8080 in use"), (), None
+    )
+    out = render(rec)
+    assert out["message"] == "Library error"
+    assert out["details"] == {"text": "port 8080 in use"}
+
+
+def test_own_packages_keep_their_message() -> None:
+    for name in ("service_kit.http", "passplan_administrator.catalog", "mission_planning"):
+        rec = logging.LogRecord(name, logging.INFO, __file__, 1, "Started [%d]", (1,), None)
+        assert render(rec)["message"] == "Started [1]"
