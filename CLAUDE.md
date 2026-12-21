@@ -27,7 +27,7 @@ Docker must be running. No local Java or Jupyter is needed.
   - `verification.sysml` (`PassPlanVerification`): verification cases that `verify` requirements
 - `tools/sysml/`: validator image (OMG Pilot Implementation 2026-10 / kernel 0.64.0, pinned by SHA-256) and `validate.sh`.
 - `docs/conops.md`: Concept of Operations. Scenarios `OS-nn` and capabilities `CAP-nn` are the root of traceability: use cases trace to OS IDs, requirements to CAP IDs.
-- `docs/sequences.md`: the eleven key sequences of `behavior.sysml` drawn in Mermaid. Update it when a sequence in the model changes.
+- `docs/sequences.md`: the fourteen key sequences of `behavior.sysml` drawn in Mermaid; NominalContact has three views (automation, operator, combined). Update it when a sequence in the model changes.
 - `docs/design.md`: architecture and design (topics, APIs, simulated time, passplan-executive internals, emulators, failure modes, build order).
 - `docs/adr/`: architecture decision records (`NNNN-title.md`).
 

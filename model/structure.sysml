@@ -89,15 +89,29 @@ package PassPlanStructure {
              * grade, contact rejection and watchdog), with time, actor and reason. */
     }
     item def ActivityRemoval {
-        doc /* An activity an Operator or external automation removed from a dynamic
+        doc /* An activity an Operator removed from a dynamic
              * list, with its unique ID, the actor and the reason (BD-73). */
     }
     item def PassplanView {
         doc /* Read model for the UI: the passplan (upcoming contact executions with
-             * forecast tasks, active ones live, complete ones as executed). */
+             * forecast tasks, active ones live, complete ones as executed). The UI
+             * asks for the part it needs: contacts in progress when it opens, and the
+             * as-executed history when an Operator asks for it (BD-75). */
+    }
+    item def ContactDetailsRequest {
+        doc /* An Operator opens a contact in the UI to see its details, such as its
+             * forecast. It only reads, so it is not an OperatorAction and is not
+             * recorded (BD-75). */
+    }
+    item def Forecast {
+        doc /* The predicted passplan of ONE spacecraft: for each future contact, and
+             * for what is left of an active one, its template activities and the dynamic activities projected into its dynamic
+             * window, with projected times, or why an activity won't fit. A prediction,
+             * never a result (BD-39, BD-40, BD-76). */
+        attribute scid : String { doc /* The spacecraft the forecast is for. */ }
     }
     item def OperatorAction {
-        doc /* A request from an Operator, Ops Lead or external automation:
+        doc /* A request from an Operator or Ops Lead:
              * DynamicListMode change, dynamic-list edit, hold, resume, command (start,
              * cancel), prompt response (retry, cancel), approval decision, or
              * PassplanMode change; mode changes name a selection of spacecraft (BD-44).
@@ -130,7 +144,8 @@ package PassPlanStructure {
     }
     port def DynamicListFeed {
         doc /* Events. passplan-administrator publishes the complete dynamic list allocated to
-             * a spacecraft after every change (BD-51). */
+             * a spacecraft after every change (BD-51), to passplan-executive and the UI
+             * (BD-74). */
         out item dynamicList : DynamicList;
     }
     port def ActivityFeed {
@@ -139,8 +154,8 @@ package PassPlanStructure {
         out item activity : DynamicActivity;
     }
     port def ActivityRemovalFeed {
-        doc /* Events. passplan-administrator reports each activity an Operator or external
-             * automation removes from a dynamic list (BD-73). */
+        doc /* Events. passplan-administrator reports each activity an Operator
+             * removes from a dynamic list (BD-73). */
         out item activityRemoval : ActivityRemoval;
     }
     port def ContactRequestIntake {
@@ -148,7 +163,7 @@ package PassPlanStructure {
         in item contactRequest : ContactRequest;
     }
     port def DynamicListApi {
-        doc /* HTTP. passplan-administrator's API for the UI and external automation to edit
+        doc /* HTTP. passplan-administrator's API for the UI to edit
              * dynamic lists (add, remove, reorder), in either DynamicListMode (BD-51,
              * BD-52). */
         in item listEdit : OperatorAction;
@@ -169,6 +184,12 @@ package PassPlanStructure {
         in item cancelRequest : TaskCancelRequest;
         out item status : TaskExecutionStatus;
     }
+    port def TaskProgressFeed {
+        doc /* Events. The task execution status command-control publishes, for
+             * applications that only follow it, such as the UI (BD-74). The same
+             * events as TaskExecutionService's status. */
+        out item status : TaskExecutionStatus;
+    }
     port def SpacecraftStateFeed {
         doc /* Events. command-control publishes decoded spacecraft state. */
         out item spacecraftState : SpacecraftState;
@@ -178,11 +199,11 @@ package PassPlanStructure {
         out item status : ContactStatus;
     }
     port def OperatorApi {
-        doc /* HTTP + server-sent events. passplan-executive's API for the UI and external
-             * automation. */
+        doc /* HTTP. passplan-executive's API for the UI:
+             * requests, and the passplan as it stands now. Changes are published as
+             * events (ContactExecutionFeed, BD-74). */
         in item operatorAction : OperatorAction;
         out item passplanView : PassplanView;
-        out item update : ContactExecutionStatus;
     }
     port def ContactExecutionFeed {
         doc /* Events. passplan-executive publishes contact.start/contact.stop, every contact
@@ -191,6 +212,11 @@ package PassPlanStructure {
         out item windowSignal : ContactWindowSignal;
         out item status : ContactExecutionStatus;
         out item operatorActionRecord : OperatorActionRecord;
+    }
+    port def ForecastFeed {
+        doc /* Events. passplan-executive publishes forecasts, on a topic of their own so
+             * that a prediction can't be taken for an as-run result (BD-76). */
+        out item forecast : Forecast;
     }
     port def ClockFeed {
         doc /* Events (compacted topic) and HTTP. sim-clock publishes the clock anchor. */
@@ -229,6 +255,7 @@ package PassPlanStructure {
         port contactStatus : ~ContactStatusFeed;
         port operatorApi : OperatorApi;
         port executionEvents : ContactExecutionFeed;
+        port forecasts : ForecastFeed;
         port clock : ~ClockFeed;
         port ops : OpsPort;
     }
@@ -236,9 +263,20 @@ package PassPlanStructure {
     part def PassPlanUi {
         doc /* Operator web UI over the passplan: upcoming, active and as-executed
              * contacts; prompts, holds and task commands; dynamic list edits, sent to
-             * passplan-administrator (BD-51). */
+             * passplan-administrator (BD-51). Consumes events to keep the Operator's
+             * view current, and sends the Operator's requests over HTTP (BD-74).
+             * Lists contacts from Mission Planning's schedule and reads a contact's
+             * forecast only on request (BD-75), showing predictions differently from
+             * as-run results (BD-76). */
+        port forecasts : ~ForecastFeed;
+        port contactSchedule : ~ContactScheduleFeed;
         port backend : ~OperatorApi;
         port listEditor : ~DynamicListApi;
+        port executionEvents : ~ContactExecutionFeed;
+        port dynamicLists : ~DynamicListFeed;
+        port taskProgress : ~TaskProgressFeed;
+        port spacecraftState : ~SpacecraftStateFeed;
+        port contactStatus : ~ContactStatusFeed;
         port clock : ~ClockFeed;
     }
 
@@ -264,7 +302,9 @@ package PassPlanStructure {
         doc /* Emulator: reads scenario visibility files (no Flight Dynamics service in
              * v1, BD-33), builds a non-overlapping contact schedule with
              * antenna and contact type, the daily SPC load and its spc-load dynamic
-             * activity (BD-36), other dynamic activities; answers contact requests. */
+             * activity (BD-36), other dynamic activities; answers contact requests.
+             * Ignores activity.complete and activity.remove for an activity it did not
+             * add, such as one an Operator added (BD-83). */
         port scheduleFeed : ContactScheduleFeed;
         port addedActivities : ActivityFeed;
         port activityRemovals : ~ActivityRemovalFeed;
@@ -281,6 +321,7 @@ package PassPlanStructure {
              * results per task execution, accepts cancels,
              * decodes telemetry, publishes spacecraft state. */
         port taskExecution : TaskExecutionService;
+        port taskProgress : TaskProgressFeed;
         port catalog : ~CatalogService;
         port spacecraftState : SpacecraftStateFeed;
         port rf : ~RfLink;
@@ -311,15 +352,6 @@ package PassPlanStructure {
     part def SimClock {
         doc /* Shared simulated time with adjustable speed and pause. */
         port clock : ClockFeed;
-    }
-
-    part def ExternalAutomation {
-        doc /* Optional software outside passplan that answers prompts and manages
-             * dynamic lists under the same authorization rules as an operator. Not
-             * part of the demo deployment. */
-        port backend : ~OperatorApi;
-        port listEditor : ~DynamicListApi;
-        port executionEvents : ~ContactExecutionFeed;
     }
 
     // ------------------------------------------------------------------
@@ -383,8 +415,15 @@ package PassPlanStructure {
         connect spacecraft.rf to ground.spaceLink;
 
         // Operator UI
+        connect missionPlanning.scheduleFeed to ui.contactSchedule;
         connect passplanExecutive.operatorApi to ui.backend;
         connect passplanAdministrator.dynamicListApi to ui.listEditor;
+        connect passplanExecutive.executionEvents to ui.executionEvents;
+        connect passplanExecutive.forecasts to ui.forecasts;
+        connect passplanAdministrator.dynamicLists to ui.dynamicLists;
+        connect commandControl.taskProgress to ui.taskProgress;
+        connect commandControl.spacecraftState to ui.spacecraftState;
+        connect ground.contactStatus to ui.contactStatus;
 
         // Simulated time
         connect simClock.clock to passplanExecutive.clock;

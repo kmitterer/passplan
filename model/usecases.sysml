@@ -123,13 +123,12 @@ package PassPlanUseCases {
 
     use case def <'UC-15'> RespondToPrompt {
         doc /* Publish a procedure's prompt and apply the response (retry or cancel)
-             * from an operator or external automation; the contact's task sequence
+             * from an operator; the contact's task sequence
              * waits meanwhile. */
         @ConopsTrace { refs = "OS-15"; }
         subject passplanExecutive : PassPlanExecutive;
         actor commandControl : CommandControlEmulator;
         actor operator : SpacecraftOperator;
-        actor automation : ExternalAutomation;
     }
 
     use case def <'UC-16'> HoldContactExecution {

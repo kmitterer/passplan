@@ -30,7 +30,7 @@ Each application owns its own data. No databases are shared.
 | Application | Owns | Does not do |
 |---|---|---|
 | **passplan-executive** | Passes, activities, approvals, waiting SPC load references, execution modes, pause state, a cached copy of the catalog | Scheduling, commanding, telemetry decoding, procedure authoring |
-| **passplan-ui** | Nothing (stateless backend-for-frontend) | Business logic; it only renders passplan-executive's API |
+| **passplan-ui** | Nothing (stateless backend-for-frontend) | Business logic; it only renders the events it consumes and passplan-executive's API (BD-74) |
 | **passplan-administrator** | Sole owner of the list and content of procedures (scripts and metadata) and contact templates (BD-50); content of the dynamic lists (BD-51) | Running procedures or dynamic activities |
 | **mission-planning** (emulator) | Orbits, visibilities, contact schedule, template assignment, SPC loads, the dynamic activities it adds to the lists | Execution; ordering or removing dynamic activities |
 | **command-control** (emulator) | Procedure runs, decoded spacecraft state | Deciding *when* to run procedures |

@@ -222,7 +222,10 @@ package PassPlanRequirements {
              * complete and whenever no task is running, passplan-executive shall start a task for
              * the first dynamic activity, in the order of the list allocated to the
              * spacecraft (BD-53), that passes REQ-021 to REQ-023, REQ-026 and
-             * REQ-027. A failed task shall not stop the next dynamic activity from starting. */
+             * REQ-027. A failed task shall not stop the next dynamic activity from starting.
+             * passplan-executive shall not start a dynamic activity again in a contact
+             * execution in which its task failed or was cancelled; it may in a later one.
+             * An Operator may still start it in the same contact (BD-77). */
         @ConopsTrace { refs = ("CAP-06", "CAP-07"); }
     }
 
@@ -314,8 +317,8 @@ package PassPlanRequirements {
         doc /* When command-control reports that a task execution is prompting,
              * passplan-executive shall move the task to prompting, publish the prompt, and start
              * no further task in that contact execution until it is answered. It shall
-             * accept one response, retry or cancel, from an Operator or external
-             * automation. Retry shall cancel the prompting execution and, only after
+             * accept one response, retry or cancel, from an Operator (BD-80).
+             * Retry shall cancel the prompting execution and, only after
              * command-control reports that execution finished, start a new
              * task execution of the same task (BD-56). Cancel shall cancel the execution and
              * complete the task as cancelled once the cancel is confirmed (REQ-032);
@@ -347,7 +350,9 @@ package PassPlanRequirements {
              * and SCID, with antenna, AOS, LOS, contact type, forecast template activities
              * with scope, hazard markers and approval state, the dynamic activities
              * projected into its dynamic window marked distinctly from template activities,
-             * and the current dynamic list allocated to each spacecraft (BD-39). */
+             * and the current dynamic list allocated to each spacecraft (BD-39).
+             * The UI lists upcoming contacts from the contact schedule and reads the
+             * forecast only when an Operator opens a contact (BD-75, BD-76). */
         @ConopsTrace { refs = "CAP-10"; }
     }
 
@@ -355,7 +360,8 @@ package PassPlanRequirements {
         doc /* For each active contact execution passplan-executive shall serve the contact window,
              * AOS and LOS, tasks with state, result and step progress, the running
              * task, any open prompt, whether it is held, and remaining time to LOS in
-             * seconds. */
+             * seconds. The UI shows this for every active contact by default, and keeps
+             * it current from events, without a forecast (BD-75). */
         @ConopsTrace { refs = "CAP-10"; }
     }
 
@@ -366,35 +372,46 @@ package PassPlanRequirements {
     }
 
     requirement <'REQ-053'> liveUpdates : ServiceRequirement {
-        doc /* passplan-executive shall stream contact execution, task, prompt, hold,
-             * DynamicListMode and PassplanMode changes to the UI within 1 s (wall clock) of the change. */
+        doc /* passplan-executive shall publish contact execution, task, prompt, hold,
+             * DynamicListMode and PassplanMode changes as events, which the UI
+             * consumes, within 1 s (wall clock) of the change (BD-74). */
         @ConopsTrace { refs = "CAP-10"; }
     }
 
     requirement <'REQ-054'> roles : ServiceRequirement {
         doc /* passplan-executive shall allow approvals and PassplanMode changes only for the
              * Ops Lead role; and DynamicListMode changes, holds, task commands
-             * and prompt responses for the Operator or Ops Lead role. External
-             * automation acts under one of these roles. */
+             * and prompt responses for the Operator or Ops Lead role. */
         @ConopsTrace { refs = ("CAP-07", "CAP-08", "CAP-10", "CAP-14"); }
     }
 
     requirement <'REQ-055'> forecast : ServiceRequirement {
         doc /* passplan-executive shall maintain the passplan: for each future contact execution,
-             * forecast start and end times for its template activities (from earliest
+             * and for what is left of an active one, forecast start and end times for its template activities (from earliest
              * starts and expected_duration_s) and for the dynamic activities projected
              * into its dynamic window (BD-39, BD-40), recomputed within 5 s of a change
              * to the contact schedule, a template, a dynamic list or a task result; for
              * past ones, the actual times and results. The forecast is provisional and
-             * shall be presented as subject to change. */
+             * shall be presented as subject to change. It is computed in the background
+             * and published, so that it is ready when an Operator asks for it (BD-76). */
         @ConopsTrace { refs = ("CAP-02", "CAP-10"); }
+    }
+
+    requirement <'REQ-056'> forecastSeparate : ServiceRequirement {
+        doc /* passplan-executive shall publish forecasts, and the results of any simulation,
+             * only on topics of their own, never on a topic that carries as-run contact,
+             * task or activity events, so that a prediction can't be taken for a result.
+             * The UI shall show predictions visibly differently from as-run results
+             * (BD-76). */
+        @ConopsTrace { refs = ("CAP-10", "CAP-11"); }
     }
 
     // ---------------- Recording and state (CAP-11) ----------------
 
     requirement <'REQ-060'> publishStatus : ServiceRequirement {
         doc /* passplan-executive shall publish every contact execution and task state change as
-             * an event keyed by SCID, with time, actor and reason. */
+             * an event keyed by SCID, with time, actor and reason, except a cancelled
+             * contact, which the newer contact schedule already shows (BD-82). */
         @ConopsTrace { refs = "CAP-11"; }
     }
 
@@ -413,7 +430,7 @@ package PassPlanRequirements {
     }
 
     requirement <'REQ-063'> publishOperatorActions : ServiceRequirement {
-        doc /* passplan-executive shall publish every operator or automation action (DynamicListMode
+        doc /* passplan-executive shall publish every operator action (DynamicListMode
              * change, hold, resume, task command, prompt response,
              * approval decision, PassplanMode change) as an event with actor, time and
              * reason. */
@@ -442,8 +459,7 @@ package PassPlanRequirements {
 
     requirement <'REQ-103'> editDynamicLists : AdministratorRequirement {
         doc /* At any time and in either DynamicListMode, passplan-administrator shall let an
-             * Operator, an Ops Lead, or external automation acting under one of these
-             * roles add, remove and reorder activities on a dynamic list, entering each
+             * Operator or an Ops Lead add, remove and reorder activities on a dynamic list, entering each
              * added one's arguments as key/value pairs, and shall record every edit
              * with actor, time and reason (BD-32, BD-51 to BD-53). */
         @ConopsTrace { refs = "CAP-15"; }
@@ -456,10 +472,10 @@ package PassPlanRequirements {
     }
 
     requirement <'REQ-105'> reportRemovedActivity : AdministratorRequirement {
-        doc /* When an Operator or external automation removes an activity from a dynamic
+        doc /* When an Operator or an Ops Lead removes an activity from a dynamic
              * list, passplan-administrator shall publish activity.remove with the activity
-             * ID, SCID, procedure ID, actor, time and reason, for Mission Planning and
-             * the archive (BD-73). */
+             * ID, SCID, procedure ID, actor, time and reason, for Mission Planning
+             * (BD-73). */
         @ConopsTrace { refs = ("CAP-11", "CAP-15"); }
     }
 
