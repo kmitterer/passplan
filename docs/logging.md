@@ -67,7 +67,8 @@ A new field is added here first. IDs are strings in every application, including
 - Log an error once, where it is handled.
 - Successful `/healthz`, `/readyz` and `/metrics` requests aren't logged.
 - Each step's progress is `debug`. At 60x it would drown everything else.
-- `ctx.log()` in a procedure is logged by command-control with action `procedure-logged`.
+- `ctx.log()` text in a procedure goes to the execution's record (design §6.3), never to the
+  log, so argument values stay out of it.
 - `LOG_LEVEL` sets the level for each application.
 
 **Never logged:** passwords, tokens, connection strings, request or event bodies, and the
