@@ -132,6 +132,7 @@ This is the consolidated record. Each decision `BD-nn` names the questions it co
 | BD-95 | **Files are kept as simply as possible.** Procedures, templates and scenarios are files in the repository, mounted into the containers. Load files are in a local mounted folder. Dynamic lists, which change while running, are in passplan-administrator's own database (ADR 0010). Closes O-4 and O-5. | User, 2026-12-21; the database is Claude's choice |
 | BD-96 | **passplan-ui is a very simple web page,** rendered on the server with HTMX (ADR 0011). | User, 2026-12-21; the stack is Claude's choice |
 | BD-97 | **Procedures run inside the command-control emulator,** which may mock much of it in v1: the Python procedures run, but what they command and measure is simulated. | User, 2026-12-21 |
+| BD-98 | **The contact executor runs inside passplan-executive.** It decides what starts and when, and grades the contact. The procedures run in command-control (BD-97). There are no separate workers in v1. Closes O-3. | User, 2026-12-21 |
 
 ## Assumptions added while consolidating
 
@@ -158,7 +159,7 @@ These weren't asked directly. Each follows from the decisions above; correct any
 |---|---|
 | O-1 | Closed: BA-02 confirmed as BD-27. |
 | O-2 | Closed: the applications have their own names, so "passplan" is the system and "the passplan" is the schedule (BD-55). |
-| O-3 | Where the contact executor runs. **Proposed, to be confirmed:** inside passplan-executive, which decides what starts and when and grades the contact; the procedures run in command-control (BD-97). No separate workers in v1. |
+| O-3 | Closed: the contact executor runs inside passplan-executive (BD-98). |
 | O-4 | Closed: load files are in a local folder mounted into the containers (BD-95, ADR 0010). |
 | O-5 | Closed: dynamic lists are in passplan-administrator's own database, changed one edit at a time (BD-95, ADR 0010). |
 | O-6 | Closed: a task that passes while it is being cancelled counts as pass (BD-60). |

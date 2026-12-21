@@ -1,7 +1,7 @@
 package PassPlanBehavior {
     doc /* Behavior of contact and task execution: the events that drive the system,
          * the state machines that react to them, and the key sequences. Written from
-         * docs/behavior-decisions.md (BD-01 to BD-97) and CONOPS rev. 7.
+         * docs/behavior-decisions.md (BD-01 to BD-98) and CONOPS rev. 7.
          * Terms (BD-35): a procedure is the static script in command-control (C2);
          * a task is an instance of a procedure call (procedure, arguments,
          * constraints, timing); a task execution is one attempt by C2 to execute a
@@ -254,6 +254,31 @@ package PassPlanBehavior {
              * progress again (BD-43), or when a late confirmation lets a retry go ahead
              * (BD-56). Not published if the task completes instead: task.complete ends
              * the stall. */
+    }
+
+    // ---- Approvals and alerts (E-9) ----
+
+    item def ApprovalRequest :> ContactExecutionStatus {
+        doc /* approval.request: published by passplan-executive on passplan.contact.v1 when
+             * a hazardous activity of an upcoming contact needs an Ops Lead's approval, at
+             * least the approval lead time (15 min) before contact.start (REQ-023). */
+        attribute activityId : String;
+        attribute deadline : String { doc /* Simulated UTC time by which it must be granted. */ }
+    }
+    item def ApprovalDecision :> OperatorAction {
+        doc /* approval.grant or approval.deny: an Ops Lead answers an approval request over
+             * HTTP. Recorded as an operator-action.record; only a granted activity may
+             * start (REQ-023, REQ-054). */
+        attribute granted : Boolean;
+    }
+    item def AlertRaise {
+        doc /* alert.raise: published by passplan-executive on passplan.alert.v1 when an
+             * operator should know of something passplan handled or can't handle: a
+             * rejected contact, a missing template, a missing daily load, a contact held
+             * up by an unconfirmed cancel (BD-90). Carries a code from a fixed list
+             * (design.md section 4.5), a severity and IDs. */
+        attribute code : String;
+        attribute severity : String;
     }
 
     // ---- Execution controls ----

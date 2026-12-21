@@ -1,9 +1,8 @@
 # passplan event catalog and topic allocation (proposal)
 
-> **Status: proposal for review.** This catalog is derived from
-> `model/behavior.sysml` and `model/structure.sysml` (BD-01 to BD-97). Decisions
-> in §5 marked approved are applied to the model. The others are still to be
-> reviewed, and nothing here has been applied to `docs/design.md` §2.2 yet.
+> **Status: approved for the build (2026-12-21).** Derived from `model/behavior.sysml` and
+> `model/structure.sysml` (BD-01 to BD-98). Every decision in §5 is settled and applied to
+> the model and to `docs/design.md` §2. Field conventions are in `docs/design.md` §2.4.
 
 ## 1. Conventions
 
@@ -80,14 +79,14 @@ as-run results. Predictions never go on these topics (BD-76, §2.4).
 | `passplan.task.prompt.v1` | `command-control.task.prompt` received; responders answer over HTTP | scid, task_id, execution_id, prompt_id, failed_step (only if a step failed, BD-87), text | `TaskPromptNotice` | `passplan.task.v1` |
 | `passplan.task.stall.v1` / `passplan.task.recover.v1` | Watchdog (BD-43): no begin, progress or cancel confirmation for 30 s / the task goes on. If it completes instead, `task.complete` ends the stall | scid, task_id, execution_id, since; stall also waiting_for (begin, advance, finish, BD-89) | `TaskStall` / `TaskRecover` | `passplan.task.v1` |
 | `passplan.task.complete.v1` | Task finished | scid, task_id, activity_id, kind, contact_id, result, failed_step (only if a step failed, BD-78), reason, executions | `TaskComplete` | `passplan.task.v1` |
-| `passplan.approval.request.v1` | Hazardous task, at the approval lead time (REQ-023) | scid, contact_execution_id, contact_id, activity_id, procedure_id, deadline | *new* | `passplan.contact.v1` |
+| `passplan.approval.request.v1` | Hazardous task, at the approval lead time (REQ-023) | scid, contact_execution_id, contact_id, approval_id, activity_id, procedure_id, deadline | `ApprovalRequest` | `passplan.contact.v1` |
 
 ### 2.4 Requests, alerts and forecasts (published by passplan-executive)
 
 | Event | Consumers | Trigger | Payload | Model item | Topic |
 |---|---|---|---|---|---|
 | `passplan.contact.request.v1` | mission-planning | Contact needed, e.g. daily load missing (REQ-045) | scid, reason, window_start, window_end | `ContactRequest` | `passplan.contact-request.v1` |
-| `passplan.alert.raise.v1` | passplan-ui | Contact rejected, daily load missing, contact held up by an earlier task that isn't confirmed as finished (BD-90), others to be listed | scid, code, severity, message, refs | *new* | `passplan.alert.v1` |
+| `passplan.alert.raise.v1` | passplan-ui | One of the codes in `docs/design.md` §4.5: contact rejected, template missing, activity invalid, daily load at risk, contact held up (BD-90), approval missing | scid, alert_id, code, severity, message, refs{contact_id, activity_id, ...} | `AlertRaise` | `passplan.alert.v1` |
 | `passplan.forecast.update.v1` | passplan-ui (on request) | Forecast recomputed in the background after a new schedule, template, dynamic list or task result (REQ-055, BD-76) | scid, computed_at, schedule_version, list_version, contacts[contact_id, activities[activity_id, kind (template or dynamic), projected_start, projected_end, or why it won't fit; hazardous, approval]] | `ForecastUpdate` | `passplan.forecast.v1` |
 
 ### 2.5 Operator actions
@@ -104,7 +103,7 @@ never shares a type with the state change it causes (`contact.hold` on
 | `activity.start` | Operator | `ActivityStartCommand` | `task.execute` |
 | `activity.cancel` | Operator | `CancelCommand` | For a task: `task.cancel`, then `task.complete` once its execution's `task.finish` arrives (BD-57): cancelled, or pass if the execution passed first (BD-60). For a planned template activity: none; its result is in `contact.complete` (BD-71) |
 | `prompt.respond` | Operator | `PromptRespond` | `task.cancel`; once the cancelled execution's `task.finish` arrives, `task.execute` (retry, BD-56) or `task.complete` (cancel, BD-57). A retry that fails the pre-start checks is refused (BD-85) |
-| `approval.grant` / `approval.deny` | Ops Lead | (not yet modeled) | none |
+| `approval.grant` / `approval.deny` | Ops Lead | `ApprovalDecision` | none; a denied activity is cancelled (design §4.5) |
 | `passplan.pause` / `passplan.resume` | Ops Lead | `PassplanPause` / `PassplanResume` | none (record only) |
 | `dynamic-list-mode.set` | Operator | `DynamicListModeSet` | none (record only) |
 
@@ -235,11 +234,11 @@ The emulated RF topics (`command-control.uplink.v1`, `ground.space-uplink.v1`, `
 | E-2 | **Approved (BD-88), and applied here and in behavior.sysml.** Watchdog events passplan-executive publishes are `task.stall` and `task.recover`, like every other task event (BD-58) | behavior.sysml, BD-43, REQ-031, CONOPS |
 | E-3 | **Approved (BD-92), and applied here and in behavior.sysml.** Operator commands are `activity.start` and `activity.cancel`; `task.cancel` is only passplan-executive to command-control. This resolves the `CancelCommand` vs `task.cancel` naming | behavior.sysml |
 | E-4 | **Approved (BD-58), and applied here and in behavior.sysml.** `procedure-run.v1` becomes `passplan.task.v1`, for every task event passplan-executive publishes, and `command-control.task.v1`, for every one command-control publishes | behavior.sysml, design §2.2 |
-| E-5 | Replace the rest of `pass.v1` with `passplan.contact.v1` (contact and approval events; topic name approved, BD-63). Task events go to `passplan.task.v1` (E-4) | design §2.2 |
-| E-6 | Operator actions over HTTP only; audit records typed `operator-action.record`; selections fanned out per SCID | design §2.2, §2.3 |
-| E-7 | Retire `spc-load.v1` and `spacecraft-mode.v1` | design §2.2, §2.2 retraction notes |
-| E-8 | `passplan.template.v1` keyed by contact type | design §2.2 |
-| E-9 | Add model items for the events marked *new* | behavior.sysml |
+| E-5 | **Settled by the lead (2026-12-21).** Replace the rest of `pass.v1` with `passplan.contact.v1` (contact and approval events; topic name approved, BD-63). Task events go to `passplan.task.v1` (E-4) | design §2.2 |
+| E-6 | **Settled.** Operator actions over HTTP only; audit records typed `operator-action.record`; selections fanned out per SCID | design §2.2, §2.3 |
+| E-7 | **Settled.** Retire `spc-load.v1` and `spacecraft-mode.v1` | design §2.2, §2.2 retraction notes |
+| E-8 | **Settled.** `passplan.template.v1` keyed by contact type | design §2.2 |
+| E-9 | **Settled.** Model items added: `ApprovalRequest`, `ApprovalDecision`, `AlertRaise` | behavior.sysml |
 | E-10 | **Approved as `activity.add` (BD-64), and applied here and in behavior.sysml.** One activity per event, on `mission-planning.activity.v1` (7 d, not compacted). It replaces `dynamic-list.update`, whose complete list no longer fits a first in, first out list (BD-53) | behavior.sysml (applied), design §2.2 |
 | E-11 | **Approved (BD-79), and applied here and in behavior.sysml.** Drop `passplan.task.start.v1`, which said the same as `task.execute` on the same topic | §2.2, §2.3 |
 | E-12 | **Replaced by BD-72.** passplan-executive issues `passplan.activity.complete.v1` to passplan-administrator and Mission Planning; there is no relay | behavior.sysml (applied) |
@@ -250,7 +249,3 @@ The emulated RF topics (`command-control.uplink.v1`, `ground.space-uplink.v1`, `
 | E-17 | **Approved (BD-74), and applied here and in behavior.sysml.** passplan-ui reads step progress straight from `command-control.task.v1`. The alternative, passplan-executive republishing each step, would keep the UI off command-control's topic but double the step events | behavior.sysml (applied), §2.7 |
 | E-18 | **Approved (BD-75), and applied here and in behavior.sysml.** Drop `passplan.contact.schedule.v1` and `passplan.contact.forecast.v1`: the UI lists contacts from Mission Planning's schedule and loads a contact's forecast on request. A forecast event on a topic of its own came back with BD-76 (E-19) | behavior.sysml (applied), §2.3, §2.7 |
 | E-19 | **Approved (BD-76), and applied here and in behavior.sysml.** The forecast event is named `passplan.forecast.update.v1`, on its own topic, `passplan.forecast.v1` | behavior.sysml (applied), §2.4, §3 |
-
-Once these are approved: update `docs/design.md` §2.2, §2.3 and §4.7 (and drop its
-out-of-date banner for those sections), the event items in `behavior.sysml`,
-and validate.
