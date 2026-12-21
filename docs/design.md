@@ -33,7 +33,7 @@ Each application owns its own data. No databases are shared.
 | **passplan-ui** | Nothing (stateless backend-for-frontend) | Business logic; it only renders passplan's API |
 | **procedure-manager** | Procedures (scripts and metadata) and pass templates | Running procedures |
 | **mission-planning** (emulator) | Orbits, visibilities, contact schedule, template assignment, SPC loads, dynamic lists | Execution |
-| **command-telemetry** (emulator) | Procedure runs, decoded spacecraft state | Deciding *when* to run procedures |
+| **command-control** (emulator) | Procedure runs, decoded spacecraft state | Deciding *when* to run procedures |
 | **spacecraft** (emulator) | Vehicle state for *n* spacecraft, on-board SPC loads | Anything on the ground |
 | **ground** (emulator) | Sites, antennas, link state | Scheduling (it follows the schedule) |
 | **sim-clock** | Simulated time; scenario runner (scripted faults) | |
@@ -54,7 +54,7 @@ this prototype.
   schedules, SPC loads, dynamic lists, catalog changes, spacecraft state,
   AOS/LOS, run status, pass status, the clock.
 - **HTTP** is used for commands with a single owner and for queries:
-  - starting a procedure run (command-telemetry);
+  - starting a procedure run (command-control);
   - reading the catalog (procedure-manager);
   - the operator API (passplan);
   - clock control and fault injection (demo).
@@ -80,11 +80,11 @@ Compacted topics keep the latest value per key.
 | `spc-load.v1` | mission-planning | passplan | SCID | compacted |
 | `dynamic-list.v1` | mission-planning | passplan | SCID | compacted: the latest list for each spacecraft |
 | `contact-request.v1` | passplan | mission-planning | SCID | 12 h |
-| `procedure-catalog.v1` | procedure-manager | passplan, mission-planning, command-telemetry | procedure ID | compacted (full definitions) |
+| `procedure-catalog.v1` | procedure-manager | passplan, mission-planning, command-control | procedure ID | compacted (full definitions) |
 | `template-catalog.v1` | procedure-manager | passplan, mission-planning | template name | compacted (full definitions) |
-| `procedure-run.v1` | command-telemetry | passplan | SCID | 12 h |
-| `spacecraft-state.v1` | command-telemetry | passplan, mission-planning | SCID | compacted (latest state) |
-| `spacecraft-mode.v1` | command-telemetry | passplan, mission-planning | SCID | 12 h (each mode change) |
+| `procedure-run.v1` | command-control | passplan | SCID | 12 h |
+| `spacecraft-state.v1` | command-control | passplan, mission-planning | SCID | compacted (latest state) |
+| `spacecraft-mode.v1` | command-control | passplan, mission-planning | SCID | 12 h (each mode change) |
 | `contact-status.v1` | ground | passplan | SCID | 12 h |
 | `pass.v1` | passplan | mission-planning (dynamic item completions), archive | SCID | 12 h |
 | `operator-action.v1` | passplan | archive, other consumers | SCID (`global` for pause/resume) | 12 h |
@@ -93,10 +93,10 @@ Compacted topics keep the latest value per key.
 
 The emulated RF path is internal to the emulators and not part of passplan's
 contract. Its topics also have 12 h retention:
-- `uplink.v1`: command-telemetry → ground
+- `uplink.v1`: command-control → ground
 - `space-uplink.v1`: ground → spacecraft
 - `space-downlink.v1`: spacecraft → ground
-- `downlink.v1`: ground → command-telemetry
+- `downlink.v1`: ground → command-control
 
 The ground emulator forwards uplink traffic only while a contact is up, and
 downlink traffic only while the contact is up *and* the transmitter is on.
@@ -136,7 +136,7 @@ errors use RFC 9457 `application/problem+json`.
 | Service | Main routes |
 |---|---|
 | **passplan** | `GET /v1/passes?from&to&scid&state`, `GET /v1/passes/{id}`, `GET /v1/spacecraft`, `PUT /v1/spacecraft/{scid}/execution-mode`, `PUT /v1/spacecraft/{scid}/dynamic-list`, `POST /v1/spacecraft/{scid}/dynamic-list/{item_id}/start`, `POST /v1/approvals/{id}/grant`, `POST /v1/approvals/{id}/deny`, `POST /v1/control/pause`, `POST /v1/control/resume`, `GET /v1/stream` (server-sent events) |
-| **command-telemetry** | `POST /v1/procedure-runs` (`procedure_id`, `args`, `scid`, header `Idempotency-Key`) → `202` with run ID; `GET /v1/procedure-runs/{id}`; `GET /v1/procedure-runs?idempotency_key=` |
+| **command-control** | `POST /v1/procedure-runs` (`procedure_id`, `args`, `scid`, header `Idempotency-Key`) → `202` with run ID; `GET /v1/procedure-runs/{id}`; `GET /v1/procedure-runs?idempotency_key=` |
 | **procedure-manager** | `GET /v1/procedures`, `GET /v1/procedures/{id}`, `GET /v1/procedures/{id}/script`, `GET /v1/templates`, `GET /v1/templates/{name}` |
 | **sim-clock** | `GET /v1/clock`, `PUT /v1/clock` (speed, paused) |
 | **emulators** | `POST /v1/faults` (demo fault injection) |
@@ -185,7 +185,7 @@ mounted read-only into every container, and each one reads its own section.
                    ▼                       ▼
    ┌──────── domain (pure, no I/O) ────────┐   ┌──────── adapters (out) ─────────┐
    │ Pass, Activity, state machines        │   │ PostgreSQL repositories + outbox │
-   │ start-rule resolution, pre-start      │   │ command-telemetry HTTP client    │
+   │ start-rule resolution, pre-start      │   │ command-control HTTP client      │
    │ checks, constraint evaluator,         │   │ Kafka producer (outbox relay)    │
    │ dynamic-list rules                    │   │ simclock                         │
    └───────────────────────────────────────┘   └──────────────────────────────────┘
@@ -234,7 +234,7 @@ changes (REQ-046).
   `Skipped` with a reason.
 - **Pause** is a global flag checked before every start (REQ-040). On resume,
   overdue template activities are skipped; dynamic items just stay in the list (REQ-041).
-- A start calls command-telemetry with `Idempotency-Key = activity ID` (REQ-030).
+- A start calls command-control with `Idempotency-Key = activity ID` (REQ-030).
   The run is tracked from `procedure-run` events, with a timeout fallback query
   (REQ-031).
 - **Pass state machine:** `Planned → Ready → Active → Completed | Partial | Failed | Missed`, or `Cancelled`.
@@ -312,7 +312,7 @@ procedures/tx-on/
 templates/nominal.yaml   # procedures (id, args, start rule, blocking), dynamic window
 ```
 
-A procedure script uses only the small `ctx` API that command-telemetry
+A procedure script uses only the small `ctx` API that command-control
 provides:
 - `await ctx.send("TX_ON", **params)`: sends a command and waits for its
   command verification in telemetry, or fails;
@@ -321,9 +321,9 @@ provides:
 - `ctx.log(...)`.
 
 Because the script only ever sees `ctx` and `args`, it is spacecraft-agnostic:
-command-telemetry binds `ctx` to the target SCID.
+command-control binds `ctx` to the target SCID.
 
-**Trust model (demo):** scripts are trusted code reviewed in git. command-telemetry
+**Trust model (demo):** scripts are trusted code reviewed in git. command-control
 runs them in its own process as asyncio tasks. Production would need a sandbox,
 such as a subprocess per run with resource limits.
 
@@ -334,7 +334,7 @@ such as a subprocess per run with resource limits.
 | Emulator | Design |
 |---|---|
 | **mission-planning** | Builds TLEs for *n* spacecraft from the scenario, and uses Skyfield (SGP4) to find rise/set times above each antenna's elevation mask (default 5°). It assigns antennas greedily (earliest AOS first, one spacecraft per antenna, turnaround gap), and picks a template from each spacecraft's last known mode (LEOP / Nominal / Contingency; blind-acquisition for ad-hoc contacts). It publishes one schedule per spacecraft, one SPC load per spacecraft (transmitter on/off at AOS/LOS), and one dynamic list per spacecraft drawn from a scenario-defined pool. It drops items that `pass.v1` reports completed. Contact requests trigger a rescheduled version |
-| **command-telemetry** | `POST /v1/procedure-runs` loads the script (cached by version) and runs it as an asyncio task bound to the SCID. It publishes run status (started, step progress, succeeded or failed with the step). It decodes downlink telemetry into `spacecraft-state` |
+| **command-control** | `POST /v1/procedure-runs` loads the script (cached by version) and runs it as an asyncio task bound to the SCID. It publishes run status (started, step progress, succeeded or failed with the step). It decodes downlink telemetry into `spacecraft-state` |
 | **spacecraft** | One state machine per vehicle: mode, battery (charge and discharge), storage, transmitter, the on-board SPC load and a command counter. It executes commands from a small command dictionary (`NOOP`, `TX_ON`, `TX_OFF`, `LOAD_SPC`, `SET_MODE`, `DUMP`, …), runs SPC timed actions, and emits SOH plus command verification (`cmd_seq`, `accepted`, `executed`) every few simulated seconds while transmitting |
 | **ground** | Follows the latest contact schedule: emits AOS/LOS at the scheduled times (or not, or early, if a fault is injected) and gates the RF topics as in §2.2 |
 | **sim-clock** | Publishes the clock anchor; `PUT /v1/clock` changes speed or pauses; runs the scenario runner |
@@ -348,7 +348,7 @@ exercise passplan's behavior.
 
 | Failure | Detection | Handling |
 |---|---|---|
-| command-telemetry unreachable on start | HTTP error or timeout (2 s connect, 5 s total) | Retry the same idempotency key with backoff while it still fits (REQ-022); otherwise `Failed` with the reason |
+| command-control unreachable on start | HTTP error or timeout (2 s connect, 5 s total) | Retry the same idempotency key with backoff while it still fits (REQ-022); otherwise `Failed` with the reason |
 | Run outcome never reported | No terminal event by expected duration + timeout | Query the run; mark `Failed` if unresolved (REQ-031) |
 | Duplicate or replayed events | Event ID already in `inbox` | Ignore |
 | No AOS | AOS tolerance timer | Pass `Missed`; dynamic items stay in the list (OS-11) |
@@ -370,7 +370,7 @@ exercise passplan's behavior.
     skips by reason, consumer lag.
 - **Tracing:** OpenTelemetry. W3C `traceparent` goes in HTTP headers and in the
   CloudEvents `traceparent` extension, so a pass's trace follows a procedure run
-  through command-telemetry.
+  through command-control.
 - An optional Compose profile `observability` adds Prometheus, Grafana and
   Jaeger, so the default demo stays within the laptop budget.
 
@@ -412,7 +412,7 @@ apps/
   passplan-ui/
   procedure-manager/
   mission-planning/
-  command-telemetry/
+  command-control/
   spacecraft/
   ground/
   sim-clock/
@@ -462,7 +462,7 @@ Each step ends with something runnable and tested:
 1. **Walking skeleton:** uv workspace, `contracts`, `simclock`, `service-kit`; passplan with health, metrics and Kafka + PostgreSQL connectivity; sim-clock; Compose with kafka, postgres, sim-clock and passplan.
 2. **Catalog:** procedure-manager plus the first procedures and the Nominal template.
 3. **Planning input:** mission-planning visibilities, schedule, SPC loads, dynamic lists.
-4. **RF path and execution:** ground, spacecraft and command-telemetry with the procedure runner.
+4. **RF path and execution:** ground, spacecraft and command-control with the procedure runner.
 5. **passplan core:** pass building, sequential execution engine in automated mode, outbox.
 6. **UI:** upcoming, active and history views with live updates.
 7. **Remaining behavior:** manual mode, approvals, pause/resume, SPC handling and retraction, dynamic-list completion, failure handling.

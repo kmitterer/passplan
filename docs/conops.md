@@ -41,7 +41,7 @@ ground antenna, passplan:
    ones. Everything in the forecast may change with the performance of
    preceding contacts;
 2. **orchestrates execution**: issues `contact.start` and `contact.stop`, and
-   during the contact window asks command-telemetry to run each task's
+   during the contact window asks command-control to run each task's
    procedure, after checking the procedure's constraints, hazard flag, scope
    and fit in the remaining time;
 3. **reports**: publishes contact execution and task status as it happens,
@@ -65,7 +65,7 @@ which an operator or external automation answers.
   dynamic lists. passplan executes that plan and does not change it. It can
   *request* a contact from Mission Planning, but it cannot schedule one.
 - **Individual commands.** passplan never builds or sends telecommands. It calls
-  procedures, and the command-telemetry service runs the commands and telemetry
+  procedures, and the command-control service runs the commands and telemetry
   checks inside them.
 - **Procedure and template management.** The procedure-manager application owns
   the procedures, their metadata and the contact templates.
@@ -114,7 +114,7 @@ A loosely coupled, event-driven contact orchestrator:
                                 │                                              │  │
                                 │ procedure scripts   task execute/cancel     ▼  │  task execution status (steps, prompts, results), spacecraft state
                                 └──────────────────────▶ ┌───────────────────┐
-                                                         │ command-telemetry │ ── commands ──▶ ground ──▶ spacecraft (n)
+                                                         │  command-control  │ ── commands ──▶ ground ──▶ spacecraft (n)
                                                          │                   │ ◀── telemetry ── ground ◀── (incl. command verification)
                                                          └───────────────────┘
 ```
@@ -133,11 +133,11 @@ behavior model (see `docs/design.md` §13).
 | A-01 | **Flight Director / Ops Lead** | Owns operations; approves hazardous procedures; pauses and resumes passplan for a selection of spacecraft |
 | A-02 | **Spacecraft Operator** | Watches contact executions in the UI; switches a selection of spacecraft between automated and manual DynamicListMode; manages the dynamic list in manual mode; holds a contact execution and starts or cancels or skips its tasks; answers prompts |
 | A-03 | **Mission Planning** (system) | Requests contacts from GEP providers over the visibilities computed by Flight Dynamics, and schedules them; maps each to an antenna; assigns each a contact type; builds per-spacecraft SPC loads; fills dynamic lists in automated mode; answers contact requests |
-| A-04 | **Command-telemetry service** (system) | Runs procedures on request: steps through each procedure's commands and telemetry checks against the target spacecraft; reports step progress, prompts and results; sends commands; receives and decodes telemetry; reports spacecraft state |
+| A-04 | **Command-control service** (system) | Runs procedures on request: steps through each procedure's commands and telemetry checks against the target spacecraft; reports step progress, prompts and results; sends commands; receives and decodes telemetry; reports spacecraft state |
 | A-05 | **Ground Station Network** (system) | Sites with antennas (GEPs); provides the link during a contact; reports AOS and LOS |
 | A-06 | **Spacecraft** (system, *n*) | Executes commands and its on-board schedule; produces telemetry, including SOH and command verification (whether each command was accepted and executed), while its transmitter is on |
 | A-07 | **Demo Operator** (demo only) | Starts and resets the demo, sets the scenario and clock speed, injects faults |
-| A-08 | **Procedure Manager** (system) | Maintains the catalog of procedures (scripts and metadata) and contact templates; serves them to passplan, Mission Planning and command-telemetry; publishes catalog changes |
+| A-08 | **Procedure Manager** (system) | Maintains the catalog of procedures (scripts and metadata) and contact templates; serves them to passplan, Mission Planning and command-control; publishes catalog changes |
 | A-09 | **External automation** (system) | Optional software outside passplan that responds to prompts and manages dynamic lists on the operator's behalf, under the same authorization rules as an operator |
 
 ### 4.3 Key concepts
@@ -230,7 +230,7 @@ publishes `execution.stall` once. When progress resumes, it returns to
 `executing` and passplan publishes `execution.recover`. A stalled task doesn't
 fail, and cancel, prompts and forced cancels still apply.
 
-A **task execution** (BD-35) is one attempt by command-telemetry (C2) to execute
+A **task execution** (BD-35) is one attempt by command-control (C2) to execute
 a task. It reports **step progress** k/N (N is reported when the execution
 begins and is fixed for that execution), any prompt, and a final pass, fail or
 cancelled. A task has several task executions if it is retried; the as-run
@@ -243,7 +243,7 @@ with the reason recorded, and passplan moves on to the next task. A cancelled
 task counts as fail.
 
 **Procedure** (BD-35): a static, spacecraft-agnostic Python script with a sequence of commands
-and telemetry checks. command-telemetry runs it step by step: it sends a
+and telemetry checks. command-control runs it step by step: it sends a
 command, waits for the spacecraft's telemetry to confirm it, and moves to the
 next step. If a step goes wrong the procedure tries to recover itself; if it
 can't, it fails with a descriptive message (or, if written to, prompts for
@@ -262,7 +262,7 @@ key/value pairs (e.g. `state: enable`). In v1 the arguments are **user
 defined**: when an operator or external automation adds a task to the dynamic
 list, or a task to a contact template, it enters the key/value pairs
 directly. passplan stores them with the task and passes them unchanged to
-command-telemetry; it does not check them against the procedure. A wrong
+command-control; it does not check them against the procedure. A wrong
 argument shows up as a failed task execution.
 
 *v2:* each procedure publishes **argument definitions** in its metadata: a key,
@@ -366,7 +366,7 @@ spacecraft's **on-board schedule**. Where load files are hosted is open (O-4).
   4. It flags template activities that can't fit the contact, or whose procedure is missing from the catalog, and records why.
   5. It cancels contact executions whose contacts are no longer in the schedule, unless they are already `active` (BD-08).
 - **Outcome:** every upcoming scheduled contact has a contact execution in the passplan, visible in the UI.
-- **Events (indicative):** `contact-schedule.publish`, `contact.reject`, `contact-execution.schedule|update|cancel`.
+- **Events (indicative):** `contact-schedule.update`, `contact.reject`, `contact-execution.schedule|update|cancel`.
 
 ### OS-02 Receive or edit a dynamic list
 - **Trigger:** Mission Planning publishes a spacecraft's dynamic list (automated spacecraft), or an operator or external automation edits it (manual spacecraft).
@@ -405,9 +405,9 @@ spacecraft's **on-board schedule**. Where load files are hosted is open (O-4).
 - **Outcome:** the operator controls the one-off work while the routine template still runs.
 
 ### OS-06 A task fails
-- **Trigger:** command-telemetry reports a task execution failed (e.g. a command not verified in telemetry), or a pre-start check fails.
+- **Trigger:** command-control reports a task execution failed (e.g. a command not verified in telemetry), or a pre-start check fails.
 - **Flow:**
-  1. passplan records the failure and its reason: the failed step and message from command-telemetry, or the failing check and its value.
+  1. passplan records the failure and its reason: the failed step and message from command-control, or the failing check and its value.
   2. The contact continues: remaining template activities and the dynamic window run (BD-16).
   3. A failed dynamic activity stays on the list for a later contact.
   4. If a task execution reports no progress for 30 s, or doesn't begin within 30 s, the task becomes `stalled` and passplan raises one watchdog event for operators and automation, and a clearing event when progress resumes. The task doesn't fail (BD-19, BD-43).
@@ -424,7 +424,7 @@ Retired in rev. 7: spacecraft modes are out of scope for v1 (BD-45). The ID is n
 - **Trigger:** the Ops Lead pauses passplan for a selection of spacecraft (one, several or all), e.g. to recover from a bad schedule distribution. This is expected in well under 10% of operations (BD-44).
 - **Flow:**
   1. For a paused spacecraft, passplan starts **no** tasks of any kind. `contact.start` and `contact.stop` still fire at their predicted times (BD-42).
-  2. Procedures already running are not touched. They run to completion in command-telemetry, and passplan records their results. Forced cancels at task bounds still apply.
+  2. Procedures already running are not touched. They run to completion in command-control, and passplan records their results. Forced cancels at task bounds still apply.
   3. On resume, contact executions in progress (between `contact.start` and `contact.stop`) continue: planned template activities follow the late-start rule; dynamic activities stay on the list. Contact executions whose `contact.stop` came while paused, with no task run, completed as **skipped** at that moment, their template activities cancelled with reason "paused" (BD-28, BD-42).
 - **Outcome:** operators can stop passplan automation for some or all spacecraft at once and restart it cleanly. The on-board schedule's timed transmitter off still applies.
 
@@ -464,7 +464,7 @@ Retired in rev. 7: spacecraft modes are out of scope for v1 (BD-45). The ID is n
   1. The containers start and the simulation clock begins.
   2. procedure-manager loads the procedure and template catalog.
   3. Mission Planning publishes the contact schedule and dynamic lists, including each spacecraft's daily `spc-load` activity.
-  4. passplan executes contacts through command-telemetry.
+  4. passplan executes contacts through command-control.
   5. The spacecraft emulator answers with telemetry.
   6. Scripted events (procedure failures and prompts, schedule changes, missed contacts) fire at set simulated times.
 - **Outcome:** a repeatable demo that runs faster than real time and doubles as a system test.
@@ -506,7 +506,7 @@ system, and nothing outside the laptop is needed.
 | **passplan-ui** | Operator web UI (OS-12), served to the laptop's browser |
 | **procedure-manager** | Procedure and template catalog: spacecraft-agnostic Python procedures, their metadata, and contact templates. Serves them by API and publishes catalog changes |
 | **mission-planning** (emulator) | Reads the scenario's **visibility files** (predicted AOS and LOS for each spacecraft–antenna pair) in place of Flight Dynamics (BD-33); schedules non-overlapping contacts with antenna and contact type; builds the daily SPC load per spacecraft and adds an `spc-load` activity to its dynamic list (BD-36); builds dynamic lists; answers contact requests |
-| **command-telemetry** (emulator) | Combined commanding and telemetry. Runs procedures from procedure-manager (sequences of commands and telemetry checks) on request events, given task and execution IDs, procedure ID, arguments and SCID; reports step progress, prompts and results for each task execution; accepts cancel; can run several in parallel; sends commands through ground; decodes telemetry; publishes spacecraft state; can inject procedure failures and prompts |
+| **command-control** (emulator) | Combined commanding and telemetry. Runs procedures from procedure-manager (sequences of commands and telemetry checks) on request events, given task and execution IDs, procedure ID, arguments and SCID; reports step progress, prompts and results for each task execution; accepts cancel; can run several in parallel; sends commands through ground; decodes telemetry; publishes spacecraft state; can inject procedure failures and prompts |
 | **spacecraft** (emulator) | *n* vehicles. Each one executes commands and its on-board schedule, models its battery, storage and transmitter, and generates telemetry: SOH and **command verification**. Can inject faults (command rejection) |
 | **ground** (emulator) | Ground sites and antennas. Raises AOS/LOS for scheduled contacts; carries commands and telemetry only while a contact is up and the transmitter is on; can inject a missed contact or an early LOS |
 | **sim-clock** | Shared simulated time; adjustable speed; pause. Every container reads time from it |
@@ -596,7 +596,7 @@ forced cancel at a task's bound.
 | CAP-02 | Build contact executions from contacts and contact templates (ordered tasks, earliest starts, dynamic window) and forecast them in the passplan; maintain per-spacecraft dynamic lists | OS-01, OS-02, OS-10 |
 | CAP-03 | Upload the daily SPC load through the dynamic list and track it to activation | OS-03 |
 | CAP-04 | Check procedure constraints, scope, time fit and approvals before every start | OS-04, OS-05, OS-06, OS-07 |
-| CAP-05 | Start, track and cancel task executions in command-telemetry for a target spacecraft | OS-04, OS-05, OS-06 |
+| CAP-05 | Start, track and cancel task executions in command-control for a target spacecraft | OS-04, OS-05, OS-06 |
 | CAP-06 | Drive the contact execution and task lifecycles from `contact.start`/`contact.stop`, task bounds and procedure results, and grade each contact | OS-04, OS-06, OS-11 |
 | CAP-07 | Per-spacecraft automated and manual execution of the dynamic list | OS-05, §7.2 |
 | CAP-08 | Pause and resume execution for a selection of spacecraft (PassplanMode) | OS-09 |
@@ -629,10 +629,10 @@ These capabilities are decided as out of scope for v1. They get CAP IDs and requ
 1. The v1 demo has no Flight Dynamics service. The scenario provides visibility files (predicted AOS and LOS per spacecraft–antenna pair), and the Mission Planning emulator builds the contact schedule from them directly (BD-33). The visibility files therefore fix the spacecraft and antennas a scenario can use.
 2. Each antenna serves one spacecraft at a time. Contacts of one spacecraft don't overlap (BD-09).
 3. Mission Planning assigns contact types; procedure-manager holds the templates, one per contact type.
-4. command-telemetry can run several procedures in parallel, including for the same spacecraft. passplan's first version runs one task at a time per contact execution.
-5. passplan checks start constraints against the latest telemetry before every start. command-telemetry runs the in-procedure telemetry checks.
-6. Task executions are asynchronous: passplan requests an execution or a cancel by event, and command-telemetry reports progress, prompts and results by event (BD-23).
-7. command-telemetry fetches the procedure script from procedure-manager when it runs it. passplan sends only the task and execution IDs, the procedure ID, the arguments and the SCID.
+4. command-control can run several procedures in parallel, including for the same spacecraft. passplan's first version runs one task at a time per contact execution.
+5. passplan checks start constraints against the latest telemetry before every start. command-control runs the in-procedure telemetry checks.
+6. Task executions are asynchronous: passplan requests an execution or a cancel by event, and command-control reports progress, prompts and results by event (BD-23).
+7. command-control fetches the procedure script from procedure-manager when it runs it. passplan sends only the task and execution IDs, the procedure ID, the arguments and the SCID.
 8. SPC loads and spacecraft state carry a `schedule_version` (BA-01).
 
 The full list of decisions and assumptions is in `docs/behavior-decisions.md`.
@@ -643,7 +643,7 @@ The full list of decisions and assumptions is in `docs/behavior-decisions.md`.
 - **O-3** Where the contact executor runs (inside passplan or a separate service); to be decided in an ADR.
 - **O-4** Where load files are hosted: recommended an object store in Docker reachable by every container for the demo, and AWS S3 in production; to be decided in the detailed design.
 
-Decided in rev. 7: everything in `docs/behavior-decisions.md` (BD-01 to BD-45),
+Decided in rev. 7: everything in `docs/behavior-decisions.md` (BD-01 to BD-47),
 including the contact execution and task lifecycles, contact windows,
 non-overlap, scope, prompts, holds, forced cancels, grading, skip-ahead
 dynamic lists, ordered template activities (former O-1), predicted AOS/LOS timing,
@@ -667,7 +667,7 @@ Decided in rev. 5:
 | **Ad-hoc contact** | A scheduled contact outside the spacecraft's on-board schedule; uses the Blind acquisition contact type |
 | **AOS / LOS** | Acquisition / loss of signal: when the spacecraft comes into and goes out of view of the antenna |
 | **Blind acquisition** | Contacting a spacecraft outside its on-board scheduled contacts by commanding its transmitter on from the ground; a contact type |
-| **C2** | Command and control. In the demo, the command-telemetry service |
+| **C2** | Command and control. In the demo, the command-control service |
 | **Cancel** | The one word for ending a task early: operator command, prompt response, forced cancel at the task's bound, or a task that can't start. The task completes as cancelled (counts as fail) and passplan moves on (BD-34) |
 | **Command verification** | Spacecraft telemetry confirming a command was accepted and executed |
 | **Constellation schedule** | The one active schedule: on-board schedules, dynamic lists, the contact schedule and the passplan |
@@ -693,7 +693,7 @@ Decided in rev. 5:
 | **The passplan** | Scheduled contacts overlaid with task times and status: forecast for future contacts (template activities and projected dynamic activities, subject to change), actual for completed ones |
 | **PassplanMode** | Per spacecraft, set on a selection: operating, or paused (passplan starts no task for that spacecraft until the Ops Lead resumes; running tasks are not affected) |
 | **Pause** | Setting PassplanMode to paused for a selection of spacecraft |
-| **Procedure** | A static, spacecraft-agnostic Python script of commands and telemetry checks, maintained by procedure-manager and run by command-telemetry, with metadata: scope, constraints, expected duration, hazardous flag |
+| **Procedure** | A static, spacecraft-agnostic Python script of commands and telemetry checks, maintained by procedure-manager and run by command-control, with metadata: scope, constraints, expected duration, hazardous flag |
 | **Procedure argument** | A key/value pair passed to a procedure; user defined in v1, typed by argument definitions in v2 (§9.1) |
 | **Procedure catalog** | The procedures, their metadata and the contact templates maintained by procedure-manager |
 | **Prompt** | A procedure asking for direction during a task execution; answered with retry or cancel |
@@ -703,7 +703,7 @@ Decided in rev. 5:
 | **Spacecraft task** | A task whose procedure has scope spacecraft; runs only between AOS and LOS |
 | **SPC load** | Stored program command load: the mechanism for loading a schedule onto one spacecraft. In v1 generated once per day for 00:00:00Z to 23:59:59Z and uploaded by an `spc-load` activity on the dynamic list; a successful load activates it |
 | **Task** | The run of one activity in one contact execution: `starting → running (prompting) → complete (pass, fail, cancelled)` |
-| **Task execution** | One attempt by command-telemetry to execute a task, reporting step progress k/N and a final result; a retry is a new task execution |
+| **Task execution** | One attempt by command-control to execute a task, reporting step progress k/N and a final result; a retry is a new task execution |
 | **Template activity** | An activity defined by the contact template; belongs to one contact execution and counts as fail if it doesn't run |
 | **Visibility** | A period when a spacecraft is above an antenna's horizon mask; geometry only |
 | **Visibility file** | Demo input listing predicted visibilities (spacecraft, antenna, AOS, LOS); read by the Mission Planning emulator in place of Flight Dynamics (v1) |

@@ -33,7 +33,7 @@ package PassPlanUseCases {
         @ConopsTrace { refs = "OS-03"; }
         subject passplan : PassPlanService;
         actor missionPlanning : MissionPlanningEmulator;
-        actor commandTelemetry : CommandTelemetryEmulator;
+        actor commandControl : CommandControlEmulator;
     }
 
     use case def <'UC-04'> ExecuteContactAutomated {
@@ -43,7 +43,7 @@ package PassPlanUseCases {
              * their bounds, and grade the contact. */
         @ConopsTrace { refs = "OS-04"; }
         subject passplan : PassPlanService;
-        actor commandTelemetry : CommandTelemetryEmulator;
+        actor commandControl : CommandControlEmulator;
     }
 
     use case def <'UC-05'> ExecuteContactManual {
@@ -51,7 +51,7 @@ package PassPlanUseCases {
         @ConopsTrace { refs = "OS-05"; }
         subject passplan : PassPlanService;
         actor operator : SpacecraftOperator;
-        actor commandTelemetry : CommandTelemetryEmulator;
+        actor commandControl : CommandControlEmulator;
     }
 
     use case def <'UC-06'> HandleTaskFailure {
@@ -60,7 +60,7 @@ package PassPlanUseCases {
              * watchdog event for a stalled task execution. */
         @ConopsTrace { refs = "OS-06"; }
         subject passplan : PassPlanService;
-        actor commandTelemetry : CommandTelemetryEmulator;
+        actor commandControl : CommandControlEmulator;
     }
 
     use case def <'UC-07'> ApproveHazardousProcedure {
@@ -125,7 +125,7 @@ package PassPlanUseCases {
              * waits meanwhile. */
         @ConopsTrace { refs = "OS-15"; }
         subject passplan : PassPlanService;
-        actor commandTelemetry : CommandTelemetryEmulator;
+        actor commandControl : CommandControlEmulator;
         actor operator : SpacecraftOperator;
         actor automation : ExternalAutomation;
     }
@@ -136,6 +136,6 @@ package PassPlanUseCases {
         @ConopsTrace { refs = "OS-16"; }
         subject passplan : PassPlanService;
         actor operator : SpacecraftOperator;
-        actor commandTelemetry : CommandTelemetryEmulator;
+        actor commandControl : CommandControlEmulator;
     }
 }

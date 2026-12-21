@@ -128,14 +128,14 @@ package PassPlanStructure {
         out item templateChange : TemplateCatalogChange;
     }
     port def TaskExecutionService {
-        doc /* Events. Provided by command-telemetry: accepts task execute and cancel requests,
+        doc /* Events. Provided by command-control: accepts task execute and cancel requests,
              * reports task execution status. */
         in item executeRequest : TaskExecuteRequest;
         in item cancelRequest : TaskCancelRequest;
         out item status : TaskExecutionStatus;
     }
     port def SpacecraftStateFeed {
-        doc /* Events. command-telemetry publishes decoded spacecraft state. */
+        doc /* Events. command-control publishes decoded spacecraft state. */
         out item spacecraftState : SpacecraftState;
     }
     port def ContactStatusFeed {
@@ -181,7 +181,7 @@ package PassPlanStructure {
     part def PassPlanService {
         doc /* The contact orchestrator (system under demonstration). Builds contact
              * executions from contacts, contact templates and dynamic lists, maintains
-             * the passplan, and orchestrates task executions through command-telemetry.
+             * the passplan, and orchestrates task executions through command-control.
              * Includes the contact executor (where it runs is open item O-3). */
         port contactSchedule : ~ContactScheduleFeed;
         port plan : ~PlanFeed;
@@ -220,7 +220,7 @@ package PassPlanStructure {
         port clock : ~ClockFeed;
     }
 
-    part def CommandTelemetryEmulator {
+    part def CommandControlEmulator {
         doc /* Emulator: executes tasks by running their procedures (commands and
              * telemetry checks) for a target SCID, reports step progress, prompts and
              * results per task execution, accepts cancels,
@@ -296,7 +296,7 @@ package PassPlanStructure {
         part ui : PassPlanUi;
         part procedureManager : ProcedureManager;
         part missionPlanning : MissionPlanningEmulator;
-        part commandTelemetry : CommandTelemetryEmulator;
+        part commandControl : CommandControlEmulator;
         part spacecraft : SpacecraftEmulator;
         part ground : GroundEmulator;
         part simClock : SimClock;
@@ -309,17 +309,17 @@ package PassPlanStructure {
         // Catalog
         connect procedureManager.catalog to passplan.catalog;
         connect procedureManager.catalog to missionPlanning.catalog;
-        connect procedureManager.catalog to commandTelemetry.catalog;
+        connect procedureManager.catalog to commandControl.catalog;
 
         // Execution and state
-        connect commandTelemetry.taskExecution to passplan.taskExecution;
-        connect commandTelemetry.spacecraftState to passplan.spacecraftState;
-        connect commandTelemetry.spacecraftState to missionPlanning.spacecraftState;
+        connect commandControl.taskExecution to passplan.taskExecution;
+        connect commandControl.spacecraftState to passplan.spacecraftState;
+        connect commandControl.spacecraftState to missionPlanning.spacecraftState;
         connect ground.contactStatus to passplan.contactStatus;
         connect passplan.executionEvents to missionPlanning.executionEvents;
 
         // Emulated RF path
-        connect ground.groundLink to commandTelemetry.rf;
+        connect ground.groundLink to commandControl.rf;
         connect spacecraft.rf to ground.spaceLink;
 
         // Operator UI
@@ -329,7 +329,7 @@ package PassPlanStructure {
         connect simClock.clock to passplan.clock;
         connect simClock.clock to ui.clock;
         connect simClock.clock to missionPlanning.clock;
-        connect simClock.clock to commandTelemetry.clock;
+        connect simClock.clock to commandControl.clock;
         connect simClock.clock to spacecraft.clock;
         connect simClock.clock to ground.clock;
     }

@@ -6,7 +6,7 @@
 ## Context
 
 The demo has several containerized applications: passplan, passplan-ui,
-procedure-manager and the mission-planning, command-telemetry, spacecraft,
+procedure-manager and the mission-planning, command-control, spacecraft,
 ground and sim-clock emulators. Operations procedures are already Python
 scripts, and orbit propagation (SGP4) has a mature Python library. This is a
 quick prototype, so speed of development matters more than raw performance.

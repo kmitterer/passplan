@@ -73,7 +73,7 @@ package PassPlanRequirements {
         doc /* For a spacecraft in manual mode, passplan shall let an Operator or
              * external automation add, remove and reorder dynamic activities in the spacecraft's
              * dynamic list, entering each task's arguments as key/value pairs that
-             * passplan stores and passes to command-telemetry unchanged, and shall record, but not apply, dynamic lists from Mission
+             * passplan stores and passes to command-control unchanged, and shall record, but not apply, dynamic lists from Mission
              * Planning. */
         @ConopsTrace { refs = "CAP-07"; }
     }
@@ -165,13 +165,13 @@ package PassPlanRequirements {
 
     requirement <'REQ-030'> executeTask : ServiceRequirement {
         doc /* passplan shall start a task execution by publishing a task.execute event
-             * to command-telemetry with the task ID, a new execution ID (idempotency
+             * to command-control with the task ID, a new execution ID (idempotency
              * key), the procedure ID, the arguments and the SCID. */
         @ConopsTrace { refs = "CAP-05"; }
     }
 
     requirement <'REQ-031'> trackTaskExecution : ServiceRequirement {
-        doc /* passplan shall track each task execution from command-telemetry status
+        doc /* passplan shall track each task execution from command-control status
              * events (step progress k/N, prompts, final result) to a final result, and
              * shall keep each task's execution history. If a task execution reports no
              * progress, or a started task receives no execution.begin, for the watchdog
@@ -289,7 +289,7 @@ package PassPlanRequirements {
     // ---------------- Intervention (CAP-14) ----------------
 
     requirement <'REQ-042'> prompt : ServiceRequirement {
-        doc /* When command-telemetry reports that a task execution is prompting,
+        doc /* When command-control reports that a task execution is prompting,
              * passplan shall move the task to prompting, publish the prompt, and start
              * no further task in that contact execution until it is answered. It shall
              * accept one response, retry or cancel, from an Operator or external
@@ -384,7 +384,7 @@ package PassPlanRequirements {
         doc /* After a restart passplan shall keep the passplan (scheduled, active and
              * complete contact executions), holds, open prompts, and each
              * spacecraft's DynamicListMode and PassplanMode, and shall reconcile task executions that were in progress
-             * with command-telemetry by execution ID. */
+             * with command-control by execution ID. */
         @ConopsTrace { refs = "CAP-11"; }
     }
 
