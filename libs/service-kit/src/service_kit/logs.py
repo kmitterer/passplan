@@ -1,0 +1,242 @@
+"""ECS JSON logs on stdout (docs/logging.md, ADR 0009).
+
+- One JSON object per line, with only the fields of logging.md §2; anything else is dropped.
+- ``sim.time`` once the clock is known; ``trace.id`` and ``span.id`` whenever there is a span.
+- Logging never blocks: lines go through a queue of 10,000; when it is full, new lines are
+  dropped and counted in ``log_records_dropped_total``.
+- Web server logs (uvicorn) go through the same logger.
+
+Pass fields with ``extra``, for example::
+
+    log.info("Clock set", extra={"event.action": "clock-set", "labels": {"scid": "101"}})
+"""
+
+from __future__ import annotations
+
+import logging
+import logging.handlers
+import queue
+import sys
+from collections.abc import Callable, Mapping
+from datetime import datetime
+from typing import Any, ClassVar
+
+import ecs_logging
+from contracts.fields import format_time
+
+from service_kit import tracing
+from service_kit.metrics import LOG_RECORDS_DROPPED
+
+ECS_VERSION = "8.11.0"
+QUEUE_SIZE = 10_000
+
+LEVELS: Mapping[int, str] = {
+    logging.DEBUG: "debug",
+    logging.INFO: "info",
+    logging.WARNING: "warn",
+    logging.ERROR: "error",
+    logging.CRITICAL: "error",
+}
+
+EXTRA_FIELDS = frozenset(
+    {
+        "event.action",
+        "event.outcome",
+        "event.reason",
+        "event.duration",
+        "http.request.method",
+        "http.response.status_code",
+        "url.path",
+        "user.name",
+        "user.roles",
+    }
+)
+"""Fields an application may pass with ``extra``. The others are set by the logger."""
+
+LABEL_KEYS = frozenset(
+    {
+        "scid",
+        "contact_id",
+        "contact_execution_id",
+        "activity_id",
+        "task_id",
+        "execution_id",
+        "procedure_id",
+        "prompt_id",
+        "cloudevent_id",
+        "cloudevent_type",
+        "topic",
+    }
+)
+"""``labels.*``: IDs only."""
+
+OUTCOMES = frozenset({"success", "failure", "unknown"})
+_INT_FIELDS = frozenset({"event.duration", "http.response.status_code"})
+
+
+class EcsFormatter(ecs_logging.StdlibFormatter):
+    """Builds the logging.md record from a ``LogRecord`` and drops every other field."""
+
+    _SERVICE_FIELDS: ClassVar[tuple[str, ...]] = (
+        "service.name",
+        "service.version",
+        "service.environment",
+    )
+
+    def __init__(
+        self,
+        *,
+        service_name: str,
+        service_version: str,
+        environment: str,
+        sim_time: Callable[[], datetime | None] | None = None,
+    ) -> None:
+        super().__init__()
+        self._service = dict(
+            zip(self._SERVICE_FIELDS, (service_name, service_version, environment), strict=True)
+        )
+        self._sim_time = sim_time
+
+    def format_to_ecs(self, record: logging.LogRecord) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "@timestamp": self._record_timestamp(record),
+            "ecs.version": ECS_VERSION,
+            "log.level": LEVELS.get(record.levelno, "info"),
+            "log.logger": record.name,
+            "message": record.getMessage(),
+            **self._service,
+        }
+        sim_now = self._safe_sim_time()
+        if sim_now is not None:
+            result["sim.time"] = format_time(sim_now)
+        ids = getattr(record, "trace_ids", None)
+        if isinstance(ids, tuple) and len(ids) == 2:
+            result["trace.id"], result["span.id"] = ids
+        for field in EXTRA_FIELDS:
+            value = _field_value(field, getattr(record, field, None))
+            if value is not None:
+                result[field] = value
+        labels = getattr(record, "labels", None)
+        if isinstance(labels, Mapping):
+            kept = {k: str(v) for k, v in labels.items() if k in LABEL_KEYS and v is not None}
+            if kept:
+                result["labels"] = kept
+        details = getattr(record, "details", None)
+        if isinstance(details, Mapping) and details:
+            result["details"] = {str(k): _plain(v) for k, v in details.items()}
+        if record.exc_info and record.exc_info[0] is not None:
+            result["error.type"] = record.exc_info[0].__name__
+            result["error.message"] = str(record.exc_info[1])
+            result["error.stack_trace"] = self.formatException(record.exc_info)
+        elif record.exc_text:
+            result["error.stack_trace"] = record.exc_text
+        return result
+
+    def _safe_sim_time(self) -> datetime | None:
+        if self._sim_time is None:
+            return None
+        try:
+            return self._sim_time()
+        except Exception:
+            return None
+
+
+def _field_value(field: str, value: Any) -> Any:
+    """The value of an allowed extra field in its ECS type, or None to leave it out."""
+    if value is None:
+        return None
+    if field in _INT_FIELDS:
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+    if field == "user.roles":
+        roles = [value] if isinstance(value, str) else value
+        return [str(role) for role in roles] if isinstance(roles, list | tuple) else None
+    if field == "event.outcome":
+        return value if value in OUTCOMES else None
+    return str(value)
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, str | int | float | bool) or value is None:
+        return value
+    return str(value)
+
+
+class DroppingQueueHandler(logging.handlers.QueueHandler):
+    """Formats in the caller (to capture the trace and sim time), never blocks."""
+
+    def enqueue(self, record: logging.LogRecord) -> None:
+        try:
+            self.queue.put_nowait(record)
+        except queue.Full:
+            LOG_RECORDS_DROPPED.inc()
+
+    def prepare(self, record: logging.LogRecord) -> logging.LogRecord:
+        prepared = logging.makeLogRecord({"msg": self.format(record), "levelno": record.levelno})
+        return prepared
+
+    def emit(self, record: logging.LogRecord) -> None:
+        ids = tracing.current_ids()
+        if ids is not None:
+            record.trace_ids = ids
+        try:
+            self.enqueue(self.prepare(record))
+        except Exception:
+            self.handleError(record)
+
+
+class _LineFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        return record.getMessage()
+
+
+_listener: logging.handlers.QueueListener | None = None
+
+
+def configure_logging(
+    *,
+    service_name: str,
+    service_version: str,
+    environment: str,
+    level: str = "INFO",
+    sim_time: Callable[[], datetime | None] | None = None,
+    stream: Any = None,
+    queue_size: int = QUEUE_SIZE,
+) -> logging.handlers.QueueListener:
+    """Send every log record, uvicorn's included, through the ECS queue to stdout."""
+    global _listener  # noqa: PLW0603 - one log pipeline per process
+    stop_logging()
+    log_queue: queue.Queue[logging.LogRecord] = queue.Queue(maxsize=queue_size)
+    handler = DroppingQueueHandler(log_queue)
+    handler.setFormatter(
+        EcsFormatter(
+            service_name=service_name,
+            service_version=service_version,
+            environment=environment,
+            sim_time=sim_time,
+        )
+    )
+    out = logging.StreamHandler(stream or sys.stdout)
+    out.setFormatter(_LineFormatter())
+    listener = logging.handlers.QueueListener(log_queue, out)
+    root = logging.getLogger()
+    for existing in list(root.handlers):
+        root.removeHandler(existing)
+    root.addHandler(handler)
+    root.setLevel(level.upper())
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        uvicorn_logger = logging.getLogger(name)
+        uvicorn_logger.handlers.clear()
+        uvicorn_logger.propagate = True
+    # aiokafka logs every reconnect attempt as an error; outages are reported by readiness.
+    logging.getLogger("aiokafka").setLevel(logging.CRITICAL)
+    listener.start()
+    _listener = listener
+    return listener
+
+
+def stop_logging() -> None:
+    """Flush the queue and stop the writer thread."""
+    global _listener  # noqa: PLW0603 - one log pipeline per process
+    if _listener is not None:
+        _listener.stop()
+        _listener = None
