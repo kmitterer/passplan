@@ -1,7 +1,7 @@
 package PassPlanBehavior {
     doc /* Behavior of contact and task execution: the events that drive the system,
          * the state machines that react to them, and the key sequences. Written from
-         * docs/behavior-decisions.md (BD-01 to BD-92) and CONOPS rev. 7.
+         * docs/behavior-decisions.md (BD-01 to BD-97) and CONOPS rev. 7.
          * Terms (BD-35): a procedure is the static script in command-control (C2);
          * a task is an instance of a procedure call (procedure, arguments,
          * constraints, timing); a task execution is one attempt by C2 to execute a

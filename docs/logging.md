@@ -1,0 +1,96 @@
+# Log format and logging stack
+
+- Status: approved. The format (§1 to §3) applies from the first application. The stack (§4)
+  is deferred (BD-93); until then, read logs with `docker compose logs`
+- Decision: [ADR 0009](adr/0009-elk-for-container-logs.md)
+
+```
+application → stdout (ECS JSON) → Filebeat → Elasticsearch → Kibana
+```
+
+## 1. Example
+
+```json
+{
+  "@timestamp": "2026-12-21T14:03:22.418Z",
+  "ecs.version": "8.11.0",
+  "log.level": "warn",
+  "log.logger": "passplan_executive.app.execution",
+  "message": "Task cancelled before starting: pre-start check failed",
+  "service.name": "passplan-executive",
+  "service.version": "0.1.0",
+  "service.environment": "demo",
+  "trace.id": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "span.id": "00f067aa0ba902b7",
+  "event.action": "task-cancelled",
+  "event.outcome": "failure",
+  "event.reason": "time-fit",
+  "sim.time": "2026-12-22T03:14:10.000Z",
+  "labels": { "contact_id": "C-1042", "scid": "42", "activity_id": "A-7" }
+}
+```
+
+## 2. Fields
+
+| Field | Type | When |
+|---|---|---|
+| `@timestamp` | date | Always. Real time, UTC |
+| `sim.time` | date | Always, once the clock is known. Simulated time, UTC |
+| `log.level`, `log.logger` | keyword | Always |
+| `message` | text | Always. Constant text; the variables go in fields |
+| `service.name`, `service.version`, `service.environment` | keyword | Always. `service.name` is the application, such as `command-control` |
+| `trace.id`, `span.id` | keyword | Whenever there is a trace. Carried in HTTP headers and the CloudEvents `traceparent` extension |
+| `event.action` | keyword | Business events: `<item>-<past verb>`, from the list in the code |
+| `event.outcome` | keyword | `success`, `failure` or `unknown` |
+| `event.reason` | keyword | Why, as a short code such as `time-fit`, `bound-reached` or `approval-missing` |
+| `event.duration` | long | Nanoseconds, for requests and task executions |
+| `http.request.method`, `http.response.status_code`, `url.path` | keyword, long, keyword | HTTP requests |
+| `error.type`, `error.message`, `error.stack_trace` | keyword, text, text | Exceptions. The whole stack trace is one field, so one exception is one entry |
+| `user.name`, `user.roles` | keyword | Operator actions. `user.name` is the demo user, never a real name or email |
+| `labels.*` | keyword | IDs only: `scid`, `contact_id`, `contact_execution_id`, `activity_id`, `task_id`, `execution_id`, `procedure_id`, `prompt_id`, `cloudevent_id`, `cloudevent_type`, `topic` |
+| `details` | flattened | Anything free-form. Never searched by default |
+
+A new field is added here first. IDs are strings in every application, including SCID.
+
+## 3. What to log
+
+| Level | Use for | Examples |
+|---|---|---|
+| `error` | An operation failed and someone may need to act | Can't write to PostgreSQL; unhandled exception |
+| `warn` | Unexpected, but handled | Task failed, stalled or cancelled at its bound; contact rejected; event ignored because its execution isn't current |
+| `info` | Business events and lifecycle changes | Contact started; task passed; operator action; application started |
+| `debug` | Diagnostics; off by default | Pre-start check values; forecast timings |
+
+- **A failed procedure is a `warn`,** because passplan handles it. The operator learns of it
+  from the UI, not the log.
+- Log an error once, where it is handled.
+- Successful `/healthz`, `/readyz` and `/metrics` requests aren't logged.
+- Each step's progress is `debug`. At 60x it would drown everything else.
+- `ctx.log()` in a procedure is logged by command-control with action `procedure-logged`.
+- `LOG_LEVEL` sets the level for each application.
+
+**Never logged:** passwords, tokens, connection strings, request or event bodies, and the
+values of procedure arguments (their names are fine). The shared logger accepts only the
+fields in §2 and drops the rest.
+
+**Logging never blocks an application.** Lines go through a queue of 10,000. If it fills,
+new lines are dropped and counted in `log_records_dropped_total`.
+
+## 4. The stack (deferred)
+
+| Part | Setting |
+|---|---|
+| **Shared logger** | `libs/service-kit`, on Python's `logging` with Elastic's `ecs-logging` formatter. Web server logs use it too |
+| **Filebeat** | Reads the Docker log files, mounted read-only, and has no access to the Docker socket. Keeps only lines whose `service.name` is one of our eight applications, so logs of other containers on the laptop are discarded, not sent |
+| **Data stream** | `logs-passplan-demo` |
+| **Index template** | The fields in §2, with `dynamic: false`: an unknown field is stored but not indexed. `labels.*` is keyword. No replicas, because there is one node |
+| **Retention** | New index each day or at 1 GB; deleted after 7 days. Real time, not simulated |
+| **Kibana** | One data view, and saved searches for one contact, one trace, and warnings and errors |
+| **Security** | Elasticsearch security on. Passwords come from a local `.env` that is never committed; `.env.example` has placeholders. Ports open only on `127.0.0.1`. Filebeat can only write; the Kibana demo user can only read |
+
+Kafka, PostgreSQL, Redis and the stack's own logs aren't collected in v1. Use
+`docker compose logs`.
+
+**Watching the pipeline:** the time between `@timestamp` and arrival, rejected documents
+and disk use. TC-57 and TC-58 check the stack; TC-56 checks the
+format.

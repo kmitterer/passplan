@@ -1,7 +1,7 @@
 # passplan event catalog and topic allocation (proposal)
 
 > **Status: proposal for review.** This catalog is derived from
-> `model/behavior.sysml` and `model/structure.sysml` (BD-01 to BD-92). Decisions
+> `model/behavior.sysml` and `model/structure.sysml` (BD-01 to BD-97). Decisions
 > in §5 marked approved are applied to the model. The others are still to be
 > reviewed, and nothing here has been applied to `docs/design.md` §2.2 yet.
 

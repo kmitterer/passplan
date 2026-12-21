@@ -22,7 +22,8 @@ package PassPlanStructure {
              * a schedule on board. In v1 generated once per day for 00:00:00Z to
              * 23:59:59Z (BD-36). Carries schedule_version and the timed transmitter
              * on/off. A file whose absolute path is the spc-load task's argument
-             * (BD-37); where it is hosted is open (O-4). */
+             * (BD-37), in a folder mounted into mission-planning and command-control
+             * (BD-95). */
     }
     item def DynamicActivity {
         doc /* One planned procedure call for one spacecraft (activity ID, procedure ID,

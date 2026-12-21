@@ -1,0 +1,98 @@
+# Redis key catalog
+
+- Status: approved
+- Decision: [ADR 0008](adr/0008-redis-for-restart-state.md)
+
+## 1. Naming
+
+Pattern: `<service>:<entity>:<id>[:<attribute>]`, from general to specific.
+
+- **`<service>` is the application that owns the key**: `passplan-executive`, `passplan-ui`
+  and so on, not `passplan`. Three applications are part of passplan, and each may reach
+  only its own prefix (`~passplan-executive:*`).
+- Lowercase, singular nouns, `-` inside a name and `:` between parts. IDs keep their case.
+  Index sets are the exception and are plural: `contacts:active`.
+- **IDs come from events and requests, so they are checked before use:** letters, digits,
+  `-`, `_` and `.`, at most 64 characters. Anything else is rejected.
+- No personal data or secrets in keys. No environment name: each environment has its own
+  Redis.
+- **Keys are built only in one module,** `libs/service-kit/src/service_kit/redis_keys.py`.
+  A pattern goes in this catalog before it goes in that module.
+
+## 2. Rules
+
+- **Never `KEYS`,** and no `SCAN` in application code. Lookups go through an index, such as
+  `passplan-executive:contacts:active`.
+- **Cached values carry a format version** (`cache:v1:`). A new format gets a new version,
+  and old entries expire.
+- **TTLs are in real time.** At 60x, a 5-minute TTL is 5 simulated hours. Caches get up to
+  10% random extra time so that they don't all expire at once.
+- **An index and what it points to change in the same `MULTI`/`EXEC`.**
+- **Redis Cluster isn't used in v1.** It would need hash tags on keys written together,
+  such as `passplan-ui:{42}:...` by SCID. The key module is the only place to change.
+
+`{id}` below is a placeholder, not a hash tag. "None" means the owner deletes the key.
+
+## 3. passplan-executive
+
+A cache in front of PostgreSQL, except where the last column says otherwise.
+
+| Pattern | Type | TTL | Written by | If lost |
+|---|---|---|---|---|
+| `passplan-executive:contact:{contact_id}` | hash: one contact execution | 1 h once complete | outbox relay | Reload from PostgreSQL |
+| `passplan-executive:contact:{contact_id}:tasks` | sorted set: task IDs by start time | 1 h once complete | outbox relay | Reload from PostgreSQL |
+| `passplan-executive:task:{task_id}` | hash: state, step progress, result | 1 h once its contact is complete | outbox relay | Reload from PostgreSQL |
+| `passplan-executive:contacts:active` | set: contact IDs | None | outbox relay | Reload from PostgreSQL |
+| `passplan-executive:spacecraft:{scid}:dynamic-list` | sorted set: activity IDs in priority order | None | outbox relay | Reload from PostgreSQL |
+| `passplan-executive:spacecraft:{scid}:state` | hash: latest telemetry values and their times | None | spacecraft-state consumer | Read the compacted topic |
+| `passplan-executive:cache:v1:forecast:{scid}` | string (JSON): the spacecraft's forecast | 5 min + jitter | forecaster | Recompute |
+| `passplan-executive:offset:{topic}:{partition}` | string: last event applied to a key above that has no PostgreSQL copy | None | spacecraft-state consumer | Read the compacted topic |
+| `passplan-executive:lock:contact:{contact_id}` | string | 30 s | contact worker | Another worker may acquire it |
+
+The lock is **reserved**. It is needed only if contacts run in separate workers (O-3).
+
+## 4. passplan-ui
+
+Its only store. Everything here can be rebuilt.
+
+| Pattern | Type | TTL | Written by | If lost |
+|---|---|---|---|---|
+| `passplan-ui:contact:{contact_id}` | hash: schedule details and status | 1 h once complete | contact consumers | passplan-executive's API |
+| `passplan-ui:contact:{contact_id}:tasks` | sorted set: task IDs by start time | 1 h once complete | task consumers | passplan-executive's API |
+| `passplan-ui:task:{task_id}` | hash: state, step k of N, result, stall | 1 h once its contact is complete | task consumers | passplan-executive's API |
+| `passplan-ui:contacts:active` | set: contact IDs | None | contact consumer | passplan-executive's API |
+| `passplan-ui:spacecraft:{scid}:contacts` | sorted set: upcoming contact IDs by AOS | None | schedule consumer | Read the compacted topic |
+| `passplan-ui:spacecraft:{scid}:dynamic-list` | string (JSON): the list | None | list consumer | Read the compacted topic |
+| `passplan-ui:spacecraft:{scid}:status` | hash: PassplanMode, DynamicListMode, active `schedule_version` | None | operator-action and state consumers | passplan-executive's API |
+| `passplan-ui:prompt:{prompt_id}` | hash: an open prompt | None | task consumer | passplan-executive's API |
+| `passplan-ui:prompts:open` | set: prompt IDs | None | task consumer | passplan-executive's API |
+| `passplan-ui:alerts:recent` | list: the last 200 alerts | None | alert consumer | Lost; alerts still in the topic are read again |
+| `passplan-ui:cache:v1:forecast:{scid}` | string (JSON) | 5 min + jitter | forecast consumer | passplan-executive's API |
+| `passplan-ui:offset:{topic}:{partition}` | string: last event applied | None | every consumer | Rebuild as above, then continue from now |
+
+## 5. passplan-administrator
+
+None in v1. Dynamic lists must not be lost, so they go in a database, and a restart reads
+them from there (ADR 0010).
+
+## 6. Emulators
+
+They have no database, so Redis is their only store. If it is lost, the scenario has to be
+restarted, except where stated.
+
+| Pattern | Type | TTL | Written by | If lost |
+|---|---|---|---|---|
+| `command-control:execution:{execution_id}` | hash: task, SCID, step k of N, state | 1 h once finished | procedure runner | Execution can't be reported; the watchdog flags it |
+| `command-control:executions:active` | set: execution IDs | None | procedure runner | As above |
+| `command-control:spacecraft:{scid}:state` | hash: decoded telemetry | None | telemetry decoder | Rebuilt from the next telemetry |
+| `mission-planning:spacecraft:{scid}:schedule` | string (JSON): latest schedule and version | None | scheduler | Rebuilt from the visibility files |
+| `mission-planning:spacecraft:{scid}:activities` | set: activity IDs it issued (BD-83) | None | scheduler | Restart the scenario |
+| `spacecraft:vehicle:{scid}` | hash: transmitter, battery, storage, on-board load | None | vehicle model | Restart the scenario |
+| `ground:contact:{contact_id}` | hash: link state | 1 h once over | link model | Rebuilt from the schedule |
+| `sim-clock:clock:anchor` | hash: epoch, wall-clock anchor, speed, paused | None | clock | Restart the scenario |
+| `{service}:offset:{topic}:{partition}` | string: last event applied | None | every consumer | Read compacted topics again; continue others from now |
+
+A Python procedure can't resume halfway through. When command-control restarts, it
+publishes `task.finish` with result fail and message "command-control restarted" for every
+execution in `executions:active`. That also confirms any cancel passplan-executive is
+waiting for.

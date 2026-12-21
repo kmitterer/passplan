@@ -188,7 +188,8 @@ It is made of four parts:
 - **Dynamic window**: the part of the contact when dynamic activities may run, from
   AOS + 60 s to LOS − 60 s by default, set per template.
 - **Non-overlap** (BD-09): contacts of the same spacecraft must not overlap
-  (AOS₂ − LOS₁ ≥ minimum gap, default 0). passplan-executive rejects the second contact of
+  (AOS₂ − LOS₁ ≥ minimum gap, default 0, so one can start at the exact moment the previous one
+  ends). passplan-executive rejects the second contact of
   an overlapping pair. Contact windows may overlap, and different spacecraft
   may be in contact at the same time.
 
@@ -413,7 +414,8 @@ spacecraft's load is available for upload, Mission Planning adds an
 an activity, with the **absolute path of the loadfile** as an argument (BD-37).
 passplan-executive runs it like any other dynamic activity and never handles load contents.
 A successful SPC load activates the schedule it contains, which becomes the
-spacecraft's **on-board schedule**. Where load files are hosted is open (O-4).
+spacecraft's **on-board schedule**. Load files are in a folder
+mounted into the containers that need them (BD-95).
 
 ---
 
@@ -720,11 +722,11 @@ The full list of decisions and assumptions is in `docs/behavior-decisions.md`.
 
 ## 11. Open questions
 
-- **O-3** Where the contact executor runs (inside passplan-executive or in separate workers); to be decided in an ADR.
-- **O-4** Where load files are hosted: recommended an object store in Docker reachable by every container for the demo, and AWS S3 in production; to be decided in the detailed design.
-- **O-5** How passplan-administrator stores dynamic lists so that operator edits survive a restart, and how it handles an operator's edit that crosses an activity Mission Planning just added; to be decided in the detailed design.
+- **O-3** Where the contact executor runs: proposed inside passplan-executive, with the procedures running in command-control (BD-97); to be confirmed.
+- **O-4** Closed: a local folder mounted into the containers (BD-95).
+- **O-5** Closed: dynamic lists are in passplan-administrator's own database (BD-95).
 
-Decided in rev. 7: everything in `docs/behavior-decisions.md` (BD-01 to BD-92),
+Decided in rev. 7: everything in `docs/behavior-decisions.md` (BD-01 to BD-97),
 including the contact execution and task lifecycles, contact windows,
 non-overlap, scope, prompts, holds, forced cancels, grading, skip-ahead
 dynamic lists, ordered template activities (former O-1), predicted AOS/LOS timing,

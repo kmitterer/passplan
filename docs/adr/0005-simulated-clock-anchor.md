@@ -5,7 +5,7 @@
 
 ## Context
 
-The demo runs faster than real time (default 60x, up to 600x) and can be paused.
+The demo runs faster than real time (default 60x, at most 60x since BD-94) and can be paused.
 Every component (pass timing, AOS/LOS, SPC timed actions, battery models, UI
 countdowns) must agree on the simulated time.
 
@@ -32,4 +32,4 @@ or resume) re-arms all timers.
 - No per-tick traffic, and accuracy is limited only by host clock skew, which is negligible on one laptop.
 - Code must never call `datetime.now()` directly for simulated time. A lint rule bans it outside `simclock`.
 - The domain logic takes `now` as a parameter, which also makes it deterministic in tests.
-- Very high speeds shrink the wall time available for each step. 600x is the tested maximum.
+- Very high speeds shrink the wall time available for each step. 60x is the tested maximum (BD-94).
