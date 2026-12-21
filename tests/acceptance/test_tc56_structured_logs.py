@@ -67,7 +67,7 @@ def canaries(stack_ready: None) -> dict[str, str]:
     }
     with web.client("sim-clock") as c:
         current = clock.get_clock(c, "sim-clock")
-    # Unknown field in a request body: accepted or refused, its value must not be logged.
+    # Unknown field in a request body (refused with 422): its value must not be logged.
     clock.put_clock(current.speed, current.paused, extra={"note": marks["body"]})
     clock.put_clock(config.MAX_SPEED + 1, current.paused, extra={"note": marks["body"]})
     clock.put_clock(current.speed, current.paused)  # leave the clock as it was
@@ -140,3 +140,41 @@ def test_tc56_successful_probes_are_not_logged(app: str, all_logs: dict[str, lis
         if path in PROBES and status == 200:
             logged.append(f"line {number}: {path} 200")
     assert not logged, f"{app}: {len(logged)} successful probe requests logged, e.g. {logged[:5]}"
+
+
+# A value formatted into a message: a number (PID, port, count, version), an address or URL,
+# a bracketed or quoted value. A heuristic: logging.md §2 says `message` is constant text and
+# the variables go in fields, which can't be proved from outside, but these are the usual
+# signs of a formatted-in value.
+VARIABLE_IN_MESSAGE = {
+    "number": re.compile(r"\d"),
+    "URL": re.compile(r"://"),
+    "bracketed value": re.compile(r"\[[^\]]*\]"),
+    "quoted value": re.compile(r"'[^']*'|\"[^\"]*\""),
+}
+CONSTANT_MESSAGES_WITH_DIGITS: frozenset[str] = frozenset()
+"""Messages known to be constant although they match a pattern above (none yet)."""
+
+
+@pytest.mark.parametrize("app", config.APPS)
+def test_tc56_messages_are_constant_text(
+    app: str, all_logs: dict[str, list[str]], report: list[str]
+) -> None:
+    """logging.md §2: `message` is constant text; the variables go in fields."""
+    messages: Counter[tuple[str, str]] = Counter()
+    for line in all_logs[app]:
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue  # reported by the format test
+        if isinstance(obj, dict) and isinstance(obj.get("message"), str):
+            messages[(str(obj.get("log.logger")), obj["message"])] += 1
+    problems = [
+        f"{count} lines from {logger}: message contains a {kind}: {message[:120]!r}"
+        for (logger, message), count in sorted(messages.items())
+        if message not in CONSTANT_MESSAGES_WITH_DIGITS
+        for kind, pattern in VARIABLE_IN_MESSAGE.items()
+        if pattern.search(message)
+    ]
+    report.append(f"TC-56 {app}: {len(messages)} distinct (logger, message) pairs")
+    assert not problems, f"{app}:\n" + "\n".join(problems)

@@ -296,3 +296,33 @@ def test_tc50_put_clock_refuses_speed_out_of_range(
         or after[app].speed != before[app].speed
     }
     assert not changed, f"a refused PUT changed the clock (version before, after, speed): {changed}"
+
+
+@pytest.mark.parametrize("unknown", ["pasued", "sped", "note"])
+def test_tc50_put_clock_refuses_unknown_body_field(
+    unknown: str, clients: dict[str, httpx.Client], restore_clock
+) -> None:
+    """design.md §2.4: HTTP request bodies refuse unknown fields with 422, so a mistyped field
+    is never silently dropped. The body otherwise repeats the current clock, so the only thing
+    wrong with it is the unknown field. Errors are problem+json; a refused request changes
+    nothing."""
+    before = {app: clock.get_clock(c, app) for app, c in clients.items()}
+    current = before["sim-clock"]
+    value = (not current.paused) if unknown == "pasued" else 1.0
+    resp = clock.put_clock(current.speed, current.paused, extra={unknown: value})
+    assert resp.status_code == 422, (
+        f"PUT /v1/clock with unknown field {unknown!r}: expected 422, got HTTP {resp.status_code}"
+    )
+    assert resp.headers.get("content-type", "").startswith("application/problem+json"), (
+        f"refusal is not application/problem+json: {resp.headers.get('content-type')}"
+    )
+    time.sleep(1.0)
+    after = {app: clock.get_clock(c, app) for app, c in clients.items()}
+    changed = {
+        app: (before[app].clock_version, after[app].clock_version)
+        for app in config.APPS
+        if after[app].clock_version != before[app].clock_version
+        or after[app].speed != before[app].speed
+        or after[app].paused != before[app].paused
+    }
+    assert not changed, f"a refused PUT changed the clock (version before, after): {changed}"
