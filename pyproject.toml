@@ -97,6 +97,7 @@ files = [
     "apps/ground/src",
     "apps/spacecraft/src",
     "tests/tools/coverage_check.py",
+    "tools/scenario/make_visibilities.py",
 ]
 strict = true
 warn_unreachable = true
