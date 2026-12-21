@@ -10,13 +10,13 @@
 > and terminology: "pass" is now *contact execution*, "activity" is now *task*,
 > templates are selected by contact type, procedure runs are started and
 > cancelled by Kafka events (not HTTP), and contacts have prompts, holds and
-> forced cancels. Sections 2 (topics and APIs), 4 (passplan internals) and 5
+> forced cancels. Sections 2 (topics and APIs), 4 (passplan-executive internals) and 5
 > (procedures and templates) still describe the earlier design. They will be
 > revised after the behavior model and event catalog are done; until then, the
 > CONOPS and the model take precedence.
 
 This note describes how the demo is built: the applications, how they talk,
-how simulated time works, passplan's internal design, the emulators, failure
+how simulated time works, passplan-executive's internal design, the emulators, failure
 handling, deployment and the build order. The logical structure (applications,
 ports, items) is the `PassPlanStructure` package in `model/structure.sysml`.
 This document describes the same system and adds the implementation choices.
@@ -29,16 +29,16 @@ Each application owns its own data. No databases are shared.
 
 | Application | Owns | Does not do |
 |---|---|---|
-| **passplan** | Passes, activities, approvals, waiting SPC load references, execution modes, pause state, a cached copy of the catalog | Scheduling, commanding, telemetry decoding, procedure authoring |
-| **passplan-ui** | Nothing (stateless backend-for-frontend) | Business logic; it only renders passplan's API |
-| **procedure-manager** | Procedures (scripts and metadata) and pass templates | Running procedures |
-| **mission-planning** (emulator) | Orbits, visibilities, contact schedule, template assignment, SPC loads, dynamic lists | Execution |
+| **passplan-executive** | Passes, activities, approvals, waiting SPC load references, execution modes, pause state, a cached copy of the catalog | Scheduling, commanding, telemetry decoding, procedure authoring |
+| **passplan-ui** | Nothing (stateless backend-for-frontend) | Business logic; it only renders passplan-executive's API |
+| **passplan-administrator** | Sole owner of the list and content of procedures (scripts and metadata) and contact templates (BD-50); content of the dynamic lists (BD-51) | Running procedures or dynamic activities |
+| **mission-planning** (emulator) | Orbits, visibilities, contact schedule, template assignment, SPC loads, the dynamic activities it adds to the lists | Execution; ordering or removing dynamic activities |
 | **command-control** (emulator) | Procedure runs, decoded spacecraft state | Deciding *when* to run procedures |
 | **spacecraft** (emulator) | Vehicle state for *n* spacecraft, on-board SPC loads | Anything on the ground |
 | **ground** (emulator) | Sites, antennas, link state | Scheduling (it follows the schedule) |
 | **sim-clock** | Simulated time; scenario runner (scripted faults) | |
 
-**Bounded context check.** passplan stays one service: building a pass and
+**Bounded context check.** passplan-executive stays one service: building a pass and
 executing it share the same aggregate (the pass and its activities) and the
 same timing rules. If it grows, the natural split is a *pass builder* (schedule
 → passes) and a *pass executor* (passes → runs). The split is not needed for
@@ -55,8 +55,8 @@ this prototype.
   AOS/LOS, run status, pass status, the clock.
 - **HTTP** is used for commands with a single owner and for queries:
   - starting a procedure run (command-control);
-  - reading the catalog (procedure-manager);
-  - the operator API (passplan);
+  - reading the catalog (passplan-administrator);
+  - the operator API (passplan-executive);
   - clock control and fault injection (demo).
 - Every event uses a **CloudEvents 1.0** envelope (structured JSON mode):
   - `id`, `source`, `type`, `time` (simulated), `subject` (usually the SCID);
@@ -76,19 +76,19 @@ Compacted topics keep the latest value per key.
 
 | Topic | Producer | Consumers | Key | Retention |
 |---|---|---|---|---|
-| `contact-schedule.v1` | mission-planning | passplan, ground | SCID | compacted: the latest complete schedule for each spacecraft |
-| `spc-load.v1` | mission-planning | passplan | SCID | compacted |
-| `dynamic-list.v1` | mission-planning | passplan | SCID | compacted: the latest list for each spacecraft |
-| `contact-request.v1` | passplan | mission-planning | SCID | 12 h |
-| `procedure-catalog.v1` | procedure-manager | passplan, mission-planning, command-control | procedure ID | compacted (full definitions) |
-| `template-catalog.v1` | procedure-manager | passplan, mission-planning | template name | compacted (full definitions) |
-| `procedure-run.v1` | command-control | passplan | SCID | 12 h |
-| `spacecraft-state.v1` | command-control | passplan, mission-planning | SCID | compacted (latest state) |
-| `spacecraft-mode.v1` | command-control | passplan, mission-planning | SCID | 12 h (each mode change) |
-| `contact-status.v1` | ground | passplan | SCID | 12 h |
-| `pass.v1` | passplan | mission-planning (dynamic item completions), archive | SCID | 12 h |
-| `operator-action.v1` | passplan | archive, other consumers | SCID (`global` for pause/resume) | 12 h |
-| `alert.v1` | passplan | operators, other consumers | SCID | 12 h |
+| `contact-schedule.v1` | mission-planning | passplan-executive, ground | SCID | compacted: the latest complete schedule for each spacecraft |
+| `spc-load.v1` | mission-planning | passplan-executive | SCID | compacted |
+| `dynamic-list.v1` | mission-planning | passplan-executive | SCID | compacted: the latest list for each spacecraft |
+| `contact-request.v1` | passplan-executive | mission-planning | SCID | 12 h |
+| `procedure-catalog.v1` | passplan-administrator | passplan-executive, mission-planning, command-control | procedure ID | compacted (full definitions) |
+| `template-catalog.v1` | passplan-administrator | passplan-executive, mission-planning | template name | compacted (full definitions) |
+| `procedure-run.v1` | command-control | passplan-executive | SCID | 12 h |
+| `spacecraft-state.v1` | command-control | passplan-executive, mission-planning | SCID | compacted (latest state) |
+| `spacecraft-mode.v1` | command-control | passplan-executive, mission-planning | SCID | 12 h (each mode change) |
+| `contact-status.v1` | ground | passplan-executive | SCID | 12 h |
+| `pass.v1` | passplan-executive | mission-planning (dynamic item completions), archive | SCID | 12 h |
+| `operator-action.v1` | passplan-executive | archive, other consumers | SCID (`global` for pause/resume) | 12 h |
+| `alert.v1` | passplan-executive | operators, other consumers | SCID | 12 h |
 | `sim-clock.v1` | sim-clock | all | `clock` | compacted |
 
 The emulated RF path is internal to the emulators and not part of passplan's
@@ -117,16 +117,20 @@ schedules, dynamic lists, catalog, spacecraft state and the clock.
 
 #### Dynamic list ownership
 
-The dynamic list is **per spacecraft and independent of contacts**:
-- **Mission Planning owns its content.** It publishes the full ordered list (each
-  item: item ID, procedure ID, arguments).
-- **passplan owns execution.** It runs items in order in the dynamic window of
-  the spacecraft's passes. When an item succeeds, passplan removes it locally,
+passplan allocates **one dynamic list to each spacecraft, independent of
+contacts**. The list is a ground construct that the spacecraft neither owns nor
+knows of (BD-52):
+- **passplan-administrator owns its content** (BD-51) and is passplan-executive's only source. It
+  publishes the full ordered list (each activity: activity ID, procedure ID,
+  arguments) after every change.
+- **Mission Planning only adds,** at the end of the list (first in, first out).
+  Repeated deliveries of the same activity ID add it once (BD-53).
+- **Operators add, remove and reorder** at any time. The list order is the
+  priority. The execution mode (DynamicListMode) has no effect here (BD-52).
+- **passplan-executive owns execution.** It runs items in list order (skip-ahead) in the dynamic window of
+  the spacecraft's passes. When an item succeeds, passplan-executive removes it locally,
   publishes the completion on `pass.v1`, and never starts that item ID again.
-- **Mission Planning reads completions** from `pass.v1` and leaves completed items
-  out of its next list.
-- **In manual mode** passplan keeps the operator's edited list and does not apply
-  Mission Planning's lists.
+- **passplan-administrator reads completions** and drops the activity from the list.
 
 ### 2.3 HTTP APIs (summary)
 
@@ -135,9 +139,9 @@ errors use RFC 9457 `application/problem+json`.
 
 | Service | Main routes |
 |---|---|
-| **passplan** | `GET /v1/passes?from&to&scid&state`, `GET /v1/passes/{id}`, `GET /v1/spacecraft`, `PUT /v1/spacecraft/{scid}/execution-mode`, `PUT /v1/spacecraft/{scid}/dynamic-list`, `POST /v1/spacecraft/{scid}/dynamic-list/{item_id}/start`, `POST /v1/approvals/{id}/grant`, `POST /v1/approvals/{id}/deny`, `POST /v1/control/pause`, `POST /v1/control/resume`, `GET /v1/stream` (server-sent events) |
+| **passplan-executive** | `GET /v1/passes?from&to&scid&state`, `GET /v1/passes/{id}`, `GET /v1/spacecraft`, `PUT /v1/spacecraft/{scid}/execution-mode`, `POST /v1/spacecraft/{scid}/dynamic-list/{item_id}/start`, `POST /v1/approvals/{id}/grant`, `POST /v1/approvals/{id}/deny`, `POST /v1/control/pause`, `POST /v1/control/resume`, `GET /v1/stream` (server-sent events) |
 | **command-control** | `POST /v1/procedure-runs` (`procedure_id`, `args`, `scid`, header `Idempotency-Key`) → `202` with run ID; `GET /v1/procedure-runs/{id}`; `GET /v1/procedure-runs?idempotency_key=` |
-| **procedure-manager** | `GET /v1/procedures`, `GET /v1/procedures/{id}`, `GET /v1/procedures/{id}/script`, `GET /v1/templates`, `GET /v1/templates/{name}` |
+| **passplan-administrator** | `GET /v1/procedures`, `GET /v1/procedures/{id}`, `GET /v1/procedures/{id}/script`, `GET /v1/templates`, `GET /v1/templates/{name}`, `GET` and `PUT /v1/spacecraft/{scid}/dynamic-list` |
 | **sim-clock** | `GET /v1/clock`, `PUT /v1/clock` (speed, paused) |
 | **emulators** | `POST /v1/faults` (demo fault injection) |
 
@@ -167,7 +171,7 @@ mounted read-only into every container, and each one reads its own section.
 
 ---
 
-## 4. passplan design
+## 4. passplan-executive design
 
 ### 4.1 Internal structure (ports and adapters)
 
@@ -257,7 +261,7 @@ changes (REQ-046).
 
 ### 4.5 Persistence (ADR 0006)
 
-passplan uses **PostgreSQL**, with schema migrations versioned by Alembic. The
+passplan-executive uses **PostgreSQL**, with schema migrations versioned by Alembic. The
 main tables are:
 - `contact`, `pass`, `activity` (with planned time, dependencies, status, reason, run ID);
 - `approval`, `spc_load`;
@@ -271,37 +275,37 @@ Every state change and its event go in **one transaction** with an `outbox` row.
 A relay publishes outbox rows to Kafka and marks them sent (REQ-061). Consumers
 record handled event IDs in `inbox`, so redelivery is harmless.
 
-On startup passplan:
+On startup passplan-executive:
 1. loads its state from PostgreSQL;
 2. replays compacted topics (catalog, spacecraft state, clock) to refresh its caches;
 3. reconciles `Running` activities with `GET /v1/procedure-runs?idempotency_key=` (REQ-062).
 
 ### 4.6 Scaling
 
-passplan runs as a **single active instance**, because two instances would run
+passplan-executive runs as a **single active instance**, because two instances would run
 the same timers. On Kubernetes this means `replicas: 1` with a `Recreate`
 strategy. Keying by SCID leaves room to shard by spacecraft later, with each
 instance owning a set of Kafka partitions.
 
 ### 4.7 Operator API and UI
 
-passplan serves the read models (upcoming, active, history) and a **server-sent
+passplan-executive serves the read models (upcoming, active, history) and a **server-sent
 events** stream of changes (REQ-050 to REQ-053).
 
 **passplan-ui** is a FastAPI app using Jinja2 templates, HTMX and SSE, acting
 as a backend-for-frontend. The browser talks only to passplan-ui, which calls
-passplan. Countdowns are computed in the browser from LOS and the clock anchor.
+passplan-executive. Countdowns are computed in the browser from LOS and the clock anchor.
 
 **Roles (demo level, REQ-054):** the user picks a role in the UI, and passplan-ui
-sends `X-Demo-User` and `X-Demo-Role` headers. passplan trusts them only because
+sends `X-Demo-User` and `X-Demo-Role` headers. passplan-executive trusts them only because
 the Compose network is private. In production this would be OIDC at the edge,
-with passplan checking token claims.
+with passplan-executive checking token claims.
 
 ---
 
 ## 5. Procedures and templates
 
-Procedures live in the procedure-manager catalog directory, one folder per
+Procedures live in the passplan-administrator catalog directory, one folder per
 procedure:
 
 ```
@@ -340,7 +344,7 @@ such as a subprocess per run with resource limits.
 | **sim-clock** | Publishes the clock anchor; `PUT /v1/clock` changes speed or pauses; runs the scenario runner |
 
 The emulators deliberately trade fidelity for simplicity. They only need to
-exercise passplan's behavior.
+exercise passplan-executive's behavior.
 
 ---
 
@@ -355,7 +359,7 @@ exercise passplan's behavior.
 | Early LOS | LOS before the scheduled end | Pass closes `Partial`; the running activity stays tracked to its result |
 | Unknown template / procedure | Lookup at build time | Pass or activity flagged invalid and an alert raised (REQ-004) |
 | Stale telemetry | Value age > staleness limit | Constraint counts as false → `Skipped` (REQ-021) |
-| passplan restart | Startup | Reload, replay, reconcile (REQ-062) |
+| passplan-executive restart | Startup | Reload, replay, reconcile (REQ-062) |
 | Kafka or PostgreSQL down | Readiness check | `/readyz` returns 503; clients reconnect with backoff. Degraded operations are otherwise out of scope (CONOPS §1.3) |
 
 ---
@@ -382,7 +386,7 @@ exercise passplan's behavior.
 - containers:
   - the eight applications;
   - `kafka` (official `apache/kafka` image, single KRaft node);
-  - `postgres` (passplan's database only);
+  - `postgres` (passplan-executive's database only);
   - a one-shot `kafka-init` that creates the topics;
 - every container has CPU and memory limits within the laptop budget (REQ-701);
 - `depends_on` with health conditions sets the start order;
@@ -395,7 +399,7 @@ exercise passplan's behavior.
 runs as a non-root user with a read-only root filesystem (plus a tmpfs for
 `/tmp`). Dependencies are installed from the lockfile with uv in the build stage.
 
-**Kubernetes (passplan only):** Kustomize base plus `dev` and `prod` overlays,
+**Kubernetes (passplan-executive only):** Kustomize base plus `dev` and `prod` overlays,
 covering the REQ-9xx platform requirements:
 - Deployment (replicas 1, Recreate) with probes and securityContext;
 - Service, ConfigMap, Secret reference, NetworkPolicy, ServiceAccount.
@@ -408,9 +412,9 @@ The emulators are Compose-only.
 
 ```
 apps/
-  passplan/            src/passplan/{domain,app,adapters,api}/, tests/, Dockerfile
+  passplan-executive/  src/passplan_executive/{domain,app,adapters,api}/, tests/, Dockerfile
+  passplan-administrator/
   passplan-ui/
-  procedure-manager/
   mission-planning/
   command-control/
   spacecraft/
@@ -420,17 +424,17 @@ libs/
   contracts/           CloudEvents envelope, event and API payload models, topic names
   simclock/            simulated time and timers
   service-kit/         logging, metrics, tracing, health, Kafka helpers
-catalog/               procedures/ and templates/ served by procedure-manager
+catalog/               procedures/ and templates/ served by passplan-administrator
 scenarios/             default.yaml, fault scenarios
 deploy/compose/        docker-compose.yml
-deploy/k8s/            passplan Kustomize base and overlays
+deploy/k8s/            passplan-executive Kustomize base and overlays
 model/  docs/  tools/sysml/
 ```
 
 **Tooling:**
 - one **uv workspace** with a single lockfile;
 - Python 3.13;
-- ruff (lint and format) and mypy (strict for `passplan`, `contracts`, `simclock`);
+- ruff (lint and format) and mypy (strict for `passplan-executive`, `contracts`, `simclock`);
 - pytest with pytest-asyncio, and Testcontainers for Kafka and PostgreSQL;
 - main libraries: FastAPI, Pydantic v2, aiokafka, SQLAlchemy 2 (async) with asyncpg, Alembic, httpx, Skyfield, prometheus-client, OpenTelemetry.
 
@@ -447,7 +451,7 @@ The Makefile and `scripts/dev.ps1` gain `build`, `test`, `lint`, `run`,
 | Integration | Repositories and outbox against PostgreSQL; consumers and producers against Kafka (Testcontainers) | `apps/*/tests/integration` |
 | Contract | Event payloads against `contracts` JSON Schemas; HTTP against OpenAPI | `libs/contracts/tests`, per app |
 | System | Scenario runs in Compose at high clock speed, checking pass results (OS-04 to OS-11) | `tests/system` |
-| Smoke | passplan on kind: probes, `/metrics`, one API call | `tests/smoke` |
+| Smoke | passplan-executive on kind: probes, `/metrics`, one API call | `tests/smoke` |
 
 Tests carry the IDs they verify (pytest marker `@pytest.mark.req("REQ-022")`).
 A script lists requirements with no test, and verification cases in the model
@@ -459,14 +463,14 @@ map to these tests.
 
 Each step ends with something runnable and tested:
 
-1. **Walking skeleton:** uv workspace, `contracts`, `simclock`, `service-kit`; passplan with health, metrics and Kafka + PostgreSQL connectivity; sim-clock; Compose with kafka, postgres, sim-clock and passplan.
-2. **Catalog:** procedure-manager plus the first procedures and the Nominal template.
+1. **Walking skeleton:** uv workspace, `contracts`, `simclock`, `service-kit`; passplan-executive with health, metrics and Kafka + PostgreSQL connectivity; sim-clock; Compose with kafka, postgres, sim-clock and passplan-executive.
+2. **Catalog:** passplan-administrator plus the first procedures and the Nominal template.
 3. **Planning input:** mission-planning visibilities, schedule, SPC loads, dynamic lists.
 4. **RF path and execution:** ground, spacecraft and command-control with the procedure runner.
-5. **passplan core:** pass building, sequential execution engine in automated mode, outbox.
+5. **passplan-executive core:** pass building, sequential execution engine in automated mode, outbox.
 6. **UI:** upcoming, active and history views with live updates.
 7. **Remaining behavior:** manual mode, approvals, pause/resume, SPC handling and retraction, dynamic-list completion, failure handling.
-8. **Demo hardening:** scenarios, fault injection, system tests, passplan Kubernetes manifests and smoke test on kind.
+8. **Demo hardening:** scenarios, fault injection, system tests, passplan-executive Kubernetes manifests and smoke test on kind.
 
 ---
 

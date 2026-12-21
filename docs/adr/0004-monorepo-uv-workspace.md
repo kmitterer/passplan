@@ -15,8 +15,8 @@ other applications.
 - Keep every application in this repository under `apps/`, and the shared code under `libs/`.
 - Manage them as one **uv workspace** with a single lockfile.
 - Shared libraries hold only **contracts and plumbing** (`contracts`, `simclock`,
-  `service-kit`), never another application's domain logic. passplan imports
-  nothing from any emulator.
+  `service-kit`), never another application's domain logic. The passplan
+  applications import nothing from any emulator.
 
 ## Alternatives considered
 

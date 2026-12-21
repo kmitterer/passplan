@@ -1,22 +1,22 @@
-# ADR 0006: passplan stores its state in PostgreSQL and publishes events through an outbox
+# ADR 0006: passplan-executive stores its state in PostgreSQL and publishes events through an outbox
 
 - Status: Accepted
 - Date: 2026-12-13
 
 ## Context
 
-passplan must survive restarts without losing passes, activities, approvals,
+passplan-executive must survive restarts without losing passes, activities, approvals,
 execution modes or the pause state (REQ-062). Its state changes and the events
 announcing them must not diverge (REQ-061). The service process should stay
 stateless (twelve-factor), so it can run on Kubernetes.
 
 ## Decision
 
-- passplan owns a **PostgreSQL** database, with schema migrations versioned by Alembic.
+- passplan-executive owns a **PostgreSQL** database, with schema migrations versioned by Alembic.
 - State changes and their outgoing events are written in **one transaction**: an
   `outbox` row per event. A relay task publishes the rows to Kafka.
 - Consumers de-duplicate with an `inbox` table of handled event IDs.
-- passplan runs as a **single active instance** (`replicas: 1`, `Recreate`).
+- passplan-executive runs as a **single active instance** (`replicas: 1`, `Recreate`).
 
 ## Alternatives considered
 
@@ -29,6 +29,6 @@ stateless (twelve-factor), so it can run on Kubernetes.
 
 ## Consequences
 
-- One more container in the demo (PostgreSQL), used only by passplan.
+- One more container in the demo (PostgreSQL), used only by passplan-executive.
 - Events are delivered at least once, so consumers must be idempotent (they key on the CloudEvents `id`).
 - Single-instance execution avoids distributed timer coordination. Sharding by SCID can come later if needed.
