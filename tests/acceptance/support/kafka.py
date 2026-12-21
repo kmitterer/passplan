@@ -78,10 +78,12 @@ def _to_record(rec: Any, received: float) -> Record:
 
 
 async def _partitions(consumer: AIOKafkaConsumer, topics: list[str]) -> list[TopicPartition]:
-    await consumer.topics()  # fetches metadata
+    # consumer.topics() fetches metadata into a copy, so partitions_for_topic() on the consumer
+    # stays empty for unassigned topics; read the partitions from the fetched metadata.
+    cluster = await consumer._client.fetch_all_metadata()
     tps: list[TopicPartition] = []
     for topic in topics:
-        parts = consumer.partitions_for_topic(topic)
+        parts = cluster.partitions_for_topic(topic)
         if not parts:
             raise RuntimeError(f"topic {topic} does not exist (kafka-init creates every topic)")
         tps += [TopicPartition(topic, p) for p in sorted(parts)]
