@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import logging.handlers
 import queue
+import re
 import sys
 from collections.abc import Callable, Mapping
 from datetime import datetime
@@ -106,6 +107,11 @@ class EcsFormatter(ecs_logging.StdlibFormatter):
             "message": record.getMessage(),
             **self._service,
         }
+        constant = _constant_message(record)
+        if constant is not None:
+            result["message"], fixed_details = constant
+            if fixed_details:
+                result["details"] = fixed_details
         sim_now = self._safe_sim_time()
         if sim_now is not None:
             result["sim.time"] = format_time(sim_now)
@@ -123,7 +129,9 @@ class EcsFormatter(ecs_logging.StdlibFormatter):
                 result["labels"] = kept
         details = getattr(record, "details", None)
         if isinstance(details, Mapping) and details:
-            result["details"] = {str(k): _plain(v) for k, v in details.items()}
+            result["details"] = result.get("details", {}) | {
+                str(k): _plain(v) for k, v in details.items()
+            }
         if record.exc_info and record.exc_info[0] is not None:
             result["error.type"] = record.exc_info[0].__name__
             result["error.message"] = str(record.exc_info[1])
@@ -139,6 +147,45 @@ class EcsFormatter(ecs_logging.StdlibFormatter):
             return self._sim_time()
         except Exception:
             return None
+
+
+# uvicorn formats variables into its messages; logging.md §2 wants constant text. Its
+# lifecycle templates map to fixed messages, with the useful variables in ``details``.
+_UVICORN_MESSAGES: dict[str, tuple[str, tuple[str | None, ...]]] = {
+    "Started server process [%d]": ("Server process started", (None,)),
+    "Finished server process [%d]": ("Server process finished", (None,)),
+    "Uvicorn running on %s://%s:%d (Press CTRL+C to quit)": (
+        "Server listening",
+        ("scheme", "host", "port"),
+    ),
+    "Uvicorn running on %s://[%s]:%d (Press CTRL+C to quit)": (
+        "Server listening",
+        ("scheme", "host", "port"),
+    ),
+    "Lame duck for %d seconds": ("Draining before shutdown", ("drain_s",)),
+    "Cancel %s running task(s), timeout graceful shutdown exceeded": (
+        "Cancelling running tasks: graceful shutdown timed out",
+        ("tasks",),
+    ),
+}
+_PLACEHOLDER = re.compile(r"\s*\[?%[-#0 +]*\d*(?:\.\d+)?[sdrifxa]\]?")
+
+
+def _constant_message(record: logging.LogRecord) -> tuple[str, dict[str, Any]] | None:
+    """For uvicorn's records with arguments: a constant message and its details."""
+    if not record.name.startswith("uvicorn") or not record.args:
+        return None
+    template = str(record.msg)
+    args = record.args if isinstance(record.args, tuple) else (record.args,)
+    known = _UVICORN_MESSAGES.get(template)
+    if known is None:
+        # An unknown template: keep its constant text, drop the variables.
+        return _PLACEHOLDER.sub("", template).strip(), {}
+    message, names = known
+    details = {
+        name: _plain(value) for name, value in zip(names, args, strict=False) if name is not None
+    }
+    return message, details
 
 
 def _field_value(field: str, value: Any) -> Any:

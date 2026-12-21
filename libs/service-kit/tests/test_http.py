@@ -13,7 +13,9 @@ import uvicorn
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
+from pydantic import BaseModel
 from service_kit import ServiceRuntime, Settings, build_app
+from service_kit.bodies import RequestBody, lenient_body_models
 from service_kit.problem import ProblemError
 from service_kit.server import GracefulServer
 from simclock import Anchor
@@ -204,3 +206,26 @@ def test_components_start_and_stop() -> None:
     with TestClient(app):
         assert kafka.started
     assert kafka.stopped
+
+
+class StrictBody(RequestBody):
+    name: str
+
+
+class LenientBody(BaseModel):
+    name: str
+
+
+lenient_app = FastAPI()
+
+
+@lenient_app.post("/strict")
+async def post_strict(body: StrictBody) -> None: ...
+
+
+@lenient_app.post("/lenient")
+async def post_lenient(body: LenientBody) -> None: ...
+
+
+def test_lenient_request_bodies_are_found() -> None:
+    assert lenient_body_models(lenient_app) == ["POST /lenient: LenientBody"]

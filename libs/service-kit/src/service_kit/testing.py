@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from simclock import Anchor
 
+from service_kit.bodies import lenient_body_models
 from service_kit.runtime import ServiceRuntime
 from service_kit.settings import Settings
 
@@ -67,6 +68,9 @@ def smoke_check(
         missing = client.get("/no/such/path")
         assert missing.status_code == 404
         assert missing.headers["content-type"] == "application/problem+json"
+
+        # HTTP request bodies refuse unknown fields (design.md §2.4).
+        assert lenient_body_models(app) == []
 
         openapi = client.get("/openapi.json").json()
         for path in ("/healthz", "/readyz", "/metrics", "/v1/clock"):

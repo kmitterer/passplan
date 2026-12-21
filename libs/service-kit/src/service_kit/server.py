@@ -2,9 +2,9 @@
 
 On SIGTERM (or SIGINT):
 
-1. ``/readyz`` turns 503 at once, and new requests other than the probes get 503;
-2. the server keeps accepting connections for ``SHUTDOWN_DRAIN_S`` (uvicorn's lame-duck
-   period), so callers see that it is going;
+1. ``/readyz`` turns 503 at once; every other request is still served;
+2. the server keeps accepting connections and serving requests for ``SHUTDOWN_DRAIN_S``
+   (uvicorn's lame-duck period), so callers see from ``/readyz`` that it is going;
 3. it stops accepting connections and lets the requests in flight finish, for at most
    ``SHUTDOWN_TIMEOUT_S``;
 4. the components stop (consumers, producers, pools), the log queue is flushed, and the
