@@ -250,6 +250,7 @@ starting ──execution begins──▶ running ──execution finishes──�
 
 Prompt:  executing ──prompt──▶ prompting                       (substates of running)
 Retry:   prompting ──retry──▶ retrying ──old execution finished──▶ starting (new execution)
+         retrying ──old execution finished, no longer fits──▶ complete (cancelled)
 Cancel:  starting, running or retrying ──cancel──▶ cancelling
          cancelling ──execution finished, or contact.stop──▶ complete (cancelled)
          cancelling ──execution passed before the cancel took effect──▶ complete (pass)
@@ -264,8 +265,8 @@ Watchdog, after 30 s without progress, begin or finish:
 **Watchdog** (BD-43): a task with no progress for 30 s (or no
 `task.begin` within 30 s of starting, or no confirmation of a cancel
 within 30 s) becomes `stalled`, and passplan-executive
-publishes `execution.stall` once. When progress resumes, it returns to
-`executing` and passplan-executive publishes `execution.recover`. A stalled task doesn't
+publishes `task.stall` once, saying what the task is waiting for (BD-89). When progress resumes, it returns to
+`executing` and passplan-executive publishes `task.recover`. A stalled task doesn't
 fail, and cancel, prompts and forced cancels still apply.
 
 A **task execution** (BD-35) is one attempt by command-control (C2) to execute
@@ -458,10 +459,11 @@ spacecraft's **on-board schedule**. Where load files are hosted is open (O-4).
      - every constraint holds against the latest telemetry;
      - the task fits: spacecraft template activities before LOS, ground tasks before `contact.stop`, dynamic activities before the end of the dynamic window;
      - if `hazardous`, an approval exists;
-     - an `spc-load` has not expired (BD-54).
+     - an `spc-load` has not expired (BD-54);
+     - for a spacecraft task, no earlier task may still be commanding the spacecraft, even one from the previous contact (BD-90).
 
-     If a check fails, the task doesn't start: a template activity is cancelled (counts as fail); a dynamic activity stays on the list (BD-29).
-  6. A template activity whose start time passes while another task runs starts late if it still fits; otherwise it is cancelled (BD-17).
+     If a check fails, the task doesn't start: a template activity is cancelled (counts as fail); a dynamic activity stays on the list (BD-29). The last check is different: a template activity waits for the earlier task instead, as in step 6.
+  6. A template activity whose start time passes while another task runs, or while an earlier task may still be commanding the spacecraft, starts late if it still fits; otherwise it is cancelled (BD-17).
   7. Tasks still running at their bound are cancelled (BD-18).
   8. At `contact.stop` (LOS + 2 min) the contact execution becomes `complete` and is graded pass or fail. passplan-executive reports the grade to Mission Planning, with the result of every template activity, including those that never started (BD-71).
 - **Outcome:** routine contacts run without operator action, and every task has a result and reason.
@@ -542,7 +544,7 @@ Retired in rev. 7: spacecraft modes are out of scope for v1 (BD-45). The ID is n
 - **Flow:**
   1. The task becomes `prompting`. passplan-executive publishes it as `task.prompt`, which the UI shows to the operator (BD-69, BD-74); the contact's task sequence waits, and the clock keeps running.
   2. An operator responds:
-     - **retry**: passplan-executive cancels the prompting execution, waits until command-control reports it finished, then starts a new task execution of the same task (BD-56);
+     - **retry**: passplan-executive cancels the prompting execution, waits until command-control reports it finished, then starts a new task execution of the same task (BD-56). It refuses a retry that fails the pre-start checks, such as one that can't finish before the task's bound; the prompt stays open and the operator can still cancel (BD-85);
      - **cancel**: passplan-executive cancels the execution; once command-control reports it finished, the task completes as cancelled and passplan-executive moves on to the next task (BD-34, BD-57).
 
      To stop automation in the contact, the operator holds it (OS-16).
@@ -573,7 +575,7 @@ system, and nothing outside the laptop is needed.
 | **passplan-executive** | The orchestrator, the system under demonstration. Built Kubernetes-ready (health, metrics, graceful shutdown), but run under Compose for the demo |
 | **passplan-ui** | Operator web UI (OS-12), served to the laptop's browser. Consumes events to keep the view current, and sends the operator's requests to passplan-executive and passplan-administrator (BD-74) |
 | **passplan-administrator** | Procedure and template catalog: spacecraft-agnostic Python procedures, their metadata, and contact templates. Serves them by API and publishes catalog changes. Also manages the dynamic lists: takes activities from Mission Planning and operator edits, and publishes the complete list to passplan-executive (BD-51). Reports activities an operator removed to Mission Planning (BD-73) |
-| **mission-planning** (emulator) | Reads the scenario's **visibility files** (predicted AOS and LOS for each spacecraft–antenna pair) in place of Flight Dynamics (BD-33); schedules non-overlapping contacts with antenna and contact type; builds the daily SPC load per spacecraft and adds an `spc-load` activity to the dynamic list allocated to it (BD-36); adds other dynamic activities; answers contact requests |
+| **mission-planning** (emulator) | Reads the scenario's **visibility files** (predicted AOS and LOS for each spacecraft–antenna pair) in place of Flight Dynamics (BD-33); schedules non-overlapping contacts with antenna and contact type, leaving turnaround time on each antenna (BD-91); builds the daily SPC load per spacecraft and adds an `spc-load` activity to the dynamic list allocated to it (BD-36); adds other dynamic activities; answers contact requests |
 | **command-control** (emulator) | Combined commanding and telemetry. Runs procedures from passplan-administrator (sequences of commands and telemetry checks) on request events, given task and execution IDs, procedure ID, arguments and SCID; reports step progress, prompts and results for each task execution; accepts cancel; can run several in parallel; sends commands through ground; decodes telemetry; publishes spacecraft state; can inject procedure failures and prompts |
 | **spacecraft** (emulator) | *n* vehicles. Each one executes commands and its on-board schedule, models its battery, storage and transmitter, and generates telemetry: SOH and **command verification**. Can inject faults (command rejection) |
 | **ground** (emulator) | Ground sites and antennas. Raises AOS/LOS for scheduled contacts; carries commands and telemetry only while a contact is up and the transmitter is on; can inject a missed contact or an early LOS |
@@ -649,7 +651,7 @@ forced cancel at a task's bound.
   - A ground task runs only within the contact window, and is cancelled at `contact.stop`.
   - The task of a dynamic activity runs only within the dynamic window, and is cancelled at its end.
   - A task starts only if it can finish (`expected_duration_s` plus a configurable margin) before its bound.
-- **Concurrency:** one task at a time per contact execution. The contacts of one spacecraft never overlap, so its spacecraft tasks never overlap; ground tasks of two contacts whose windows overlap may run at the same time. Different spacecraft run in parallel.
+- **Concurrency:** one task at a time per contact execution. At most one spacecraft task commands a spacecraft at a time, across all its contacts, until command-control confirms that it finished (BD-90); ground tasks of two contacts whose windows overlap may run at the same time. Different spacecraft run in parallel.
 - **Auditability:** every contact execution and task transition, approval, prompt and response, hold, resume, task command, DynamicListMode and PassplanMode change is recorded as an event with time, actor and reason.
 - **Loose coupling:** all integration uses versioned event schemas (CloudEvents envelope on Kafka) and versioned APIs. passplan holds no direct knowledge of the other applications' internals.
 - **State:** restarting passplan-executive must not lose the passplan (planned and as-executed contact executions), holds, open prompts, or each spacecraft's DynamicListMode and PassplanMode.
@@ -696,6 +698,8 @@ These capabilities are decided as out of scope for v1. They get CAP IDs and requ
 | A limit on the wait for an unconfirmed cancel, so later activities such as `tx-off` can still run | The contact waits until `contact.stop` | BD-59 |
 | Flight Dynamics as a separate set of services (orbit determination, propagation, visibility computation) | Scenario visibility files read by the Mission Planning emulator | BD-33 |
 | Continuous planning and scheduling, with the latest load generated at a fixed offset before every contact | Schedule generated and loaded once per day; runs 00:00:00Z to 23:59:59Z; uploaded by an `spc-load` dynamic activity | BD-36 |
+| Operators overriding any restriction automation applies, such as starting or retrying a task that fails a pre-start check | Pre-start checks apply to everything an operator starts or retries | BD-86 |
+| passplan-executive checking that contact windows on one antenna don't overlap | Mission Planning leaves the turnaround time | BD-91 |
 | An archive application that keeps the event record of every contact | passplan-executive keeps the as-executed history for at least 7 days (REQ-052) | BD-84 |
 | Track planned vs active schedule versions | A successful SPC load activates its schedule; `schedule_version` is carried | BD-06 |
 
@@ -704,7 +708,7 @@ These capabilities are decided as out of scope for v1. They get CAP IDs and requ
 ## 10. Assumptions
 
 1. The v1 demo has no Flight Dynamics service. The scenario provides visibility files (predicted AOS and LOS per spacecraft–antenna pair), and the Mission Planning emulator builds the contact schedule from them directly (BD-33). The visibility files therefore fix the spacecraft and antennas a scenario can use.
-2. Each antenna serves one spacecraft at a time. Contacts of one spacecraft don't overlap (BD-09).
+2. Each antenna serves one spacecraft at a time. Contacts of one spacecraft don't overlap (BD-09). Mission Planning leaves enough turnaround time that contact windows on the same antenna don't overlap either: at least 4 minutes from LOS to the next AOS with the default window. passplan-executive doesn't check this in v1 (BD-91).
 3. Mission Planning assigns contact types; passplan-administrator holds the templates, one per contact type.
 4. command-control can run several procedures in parallel, including for the same spacecraft. passplan-executive's first version runs one task at a time per contact execution.
 5. passplan-executive checks start constraints against the latest telemetry before every start. command-control runs the in-procedure telemetry checks.
@@ -720,7 +724,7 @@ The full list of decisions and assumptions is in `docs/behavior-decisions.md`.
 - **O-4** Where load files are hosted: recommended an object store in Docker reachable by every container for the demo, and AWS S3 in production; to be decided in the detailed design.
 - **O-5** How passplan-administrator stores dynamic lists so that operator edits survive a restart, and how it handles an operator's edit that crosses an activity Mission Planning just added; to be decided in the detailed design.
 
-Decided in rev. 7: everything in `docs/behavior-decisions.md` (BD-01 to BD-84),
+Decided in rev. 7: everything in `docs/behavior-decisions.md` (BD-01 to BD-92),
 including the contact execution and task lifecycles, contact windows,
 non-overlap, scope, prompts, holds, forced cancels, grading, skip-ahead
 dynamic lists, ordered template activities (former O-1), predicted AOS/LOS timing,

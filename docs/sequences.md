@@ -1,6 +1,6 @@
 # passplan sequence diagrams
 
-Drawn from the fourteen sequences (`occurrence def`) in `model/behavior.sysml`. The
+Drawn from the fifteen sequences (`occurrence def`) in `model/behavior.sysml`. The
 model is the source of truth: change it first, then update the diagram here.
 NominalContact is one sequence drawn in three views, so a change to it updates all three.
 
@@ -13,8 +13,6 @@ NominalContact is one sequence drawn in three views, so a change to it updates a
 - **Solid arrow into passplan-ui:** an event the UI consumes, and so everything the
   operator sees happen (BD-74). "Shows" marks only what needs the operator's
   attention. Every event the UI consumes is listed in `docs/event-catalog.md` §2.7.
-- **Asterisk (\*):** the name is proposed in `docs/event-catalog.md` and not yet
-  approved.
 - **par / and:** the model sets no order between these branches.
 - **loop** repeats, **opt** happens only if its condition holds, and **alt / else** is one
   or the other.
@@ -22,6 +20,9 @@ NominalContact is one sequence drawn in three views, so a change to it updates a
   waits for the other.
 - **passplan-executive to itself:** `contact.start` and `contact.stop`, because where the
   contact executor runs is still open (O-3).
+- **Record of operator actions:** `passplan-executive` also publishes a
+  `passplan.operator-action.record.v1` for every operator action it accepts (REQ-063).
+  It is drawn only where no other event reports the change.
 - **Not drawn:** steps that don't matter to a diagram's subject, such as step progress outside
   NominalContact.
 
@@ -41,6 +42,7 @@ NominalContact is one sequence drawn in three views, so a change to it updates a
 | 12 | [UpdateSchedule](#12-updateschedule) | Mission Planning publishes a new schedule, which can add, change or cancel contacts |
 | 13 | [UpdateTemplate](#13-updatetemplate) | A contact template changes |
 | 14 | [AddActivity](#14-addactivity) | Mission Planning or the operator adds an activity to a dynamic list |
+| 15 | [StalledTask](#15-stalledtask) | A task goes quiet, the operator is warned, and the task recovers |
 
 ## 1. NominalContact
 
@@ -268,7 +270,7 @@ sequenceDiagram
 
 ## 3. PromptRetry
 
-OS-15, BD-20, BD-34, BD-56, BD-69, BD-80. The operator answers the prompt in the UI.
+OS-15, BD-20, BD-34, BD-56, BD-69, BD-80, BD-85, BD-87. The operator answers the prompt in the UI.
 The new execution starts only after command-control reports that the old one finished. If the answer is cancel, passplan-executive sends `task.cancel`
 and moves on to the next task once the execution has finished (BD-57).
 
@@ -294,6 +296,13 @@ sequenceDiagram
     CC->>UI: command-control.task.begin.v1 (new execution)
 ```
 
+The prompt names the execution that is asking and, if a step failed, its number (BD-87).
+
+passplan-executive refuses a retry that fails the pre-start checks, such as one that can't
+finish before the task's bound. The prompt then stays open, and the operator can still
+answer cancel. If the time runs out while the old execution is still being cancelled, the
+task completes as cancelled (BD-85).
+
 The failure and prompt events are on `passplan.task.v1` and `command-control.task.v1`,
 where later software could use them to automate responses and recovery (v2 or later,
 BD-80).
@@ -312,17 +321,17 @@ sequenceDiagram
     participant CC as command-control
     OP-->>UI: contact.hold
     UI-->>PE: HTTP: contact.hold
-    PE->>UI: passplan.contact.hold.v1 *
+    PE->>UI: passplan.contact.hold.v1
     UI-->>OP: shows contact held
-    OP-->>UI: activity.cancel *
-    UI-->>PE: HTTP: activity.cancel *
+    OP-->>UI: activity.cancel
+    UI-->>PE: HTTP: activity.cancel
     PE->>CC: passplan.task.cancel.v1
     PE->>UI: passplan.task.cancel.v1
     CC->>PE: command-control.task.finish.v1 (cancelled)
     PE->>UI: passplan.task.complete.v1 (cancelled)
     UI-->>OP: shows task cancelled
-    OP-->>UI: activity.start *
-    UI-->>PE: HTTP: activity.start *
+    OP-->>UI: activity.start
+    UI-->>PE: HTTP: activity.start
     PE->>CC: passplan.task.execute.v1
     PE->>UI: passplan.task.execute.v1
     CC->>PE: command-control.task.begin.v1
@@ -331,7 +340,7 @@ sequenceDiagram
     PE->>UI: passplan.task.complete.v1
     OP-->>UI: contact.resume
     UI-->>PE: HTTP: contact.resume
-    PE->>UI: passplan.contact.resume.v1 *
+    PE->>UI: passplan.contact.resume.v1
     UI-->>OP: shows contact automated
 ```
 
@@ -404,8 +413,18 @@ sequenceDiagram
 
 ## 8. OverlappingContactWindows
 
-BD-15. The two contacts don't overlap, but their contact windows do. Contact 1's
-teardown and contact 2's setup may run at the same time.
+BD-15, BD-90, BD-91. The two contacts don't overlap, but their contact windows do. Contact 1's
+teardown and contact 2's setup may run at the same time, and neither waits for the other,
+because both are ground tasks and don't command the spacecraft.
+
+Spacecraft tasks are different: only one may command a spacecraft at a time, across all its
+contacts. If a spacecraft task cancelled at contact 1's LOS isn't confirmed as finished,
+contact 2's spacecraft tasks wait for it, and passplan-executive raises an alert. Contact
+2's ground tasks still run.
+
+Two contacts on the same antenna never get this close: Mission Planning keeps their contact
+windows from overlapping, so one contact's teardown can't conflict with the next one's
+setup (BD-91).
 
 ```mermaid
 sequenceDiagram
@@ -455,9 +474,9 @@ sequenceDiagram
     PA->>UI: passplan.dynamic-list.update.v1 (reordered)
     OP-->>UI: dynamic-list-mode.set (manual)
     UI-->>PE: HTTP: dynamic-list-mode.set (manual)
-    PE->>UI: passplan.operator-action.record.v1 * (manual)
-    OP-->>UI: activity.start *
-    UI-->>PE: HTTP: activity.start *
+    PE->>UI: passplan.operator-action.record.v1 (manual)
+    OP-->>UI: activity.start
+    UI-->>PE: HTTP: activity.start
     PE->>CC: passplan.task.execute.v1
     PE->>UI: passplan.task.execute.v1
     CC->>PE: command-control.task.begin.v1
@@ -486,14 +505,14 @@ sequenceDiagram
     participant MP as mission-planning
     OL-->>UI: passplan.pause (selected spacecraft)
     UI-->>PE: HTTP: passplan.pause (selected spacecraft)
-    PE->>UI: passplan.operator-action.record.v1 * (paused)
+    PE->>UI: passplan.operator-action.record.v1 (paused)
     PE->>PE: passplan.contact.stop.v1 (contact 1)
     PE->>UI: passplan.contact.stop.v1 (contact 1)
     PE->>MP: passplan.contact.complete.v1 (skipped)
     PE->>UI: passplan.contact.complete.v1 (skipped)
     OL-->>UI: passplan.resume
     UI-->>PE: HTTP: passplan.resume
-    PE->>UI: passplan.operator-action.record.v1 * (resumed)
+    PE->>UI: passplan.operator-action.record.v1 (resumed)
     PE->>CC: passplan.task.execute.v1 (contact 2, late)
     PE->>UI: passplan.task.execute.v1 (contact 2, late)
 ```
@@ -596,4 +615,38 @@ sequenceDiagram
     PA->>PE: passplan.dynamic-list.update.v1
     PA->>UI: passplan.dynamic-list.update.v1
     PE->>UI: passplan.forecast.update.v1
+```
+
+## 15. StalledTask
+
+OS-06, BD-43, BD-88, BD-89. If command-control reports nothing for 30 s,
+passplan-executive warns the operator once. The warning says what the task is waiting for:
+
+| `waiting_for` | passplan-executive expects | After |
+|---|---|---|
+| `begin` | `command-control.task.begin.v1` | `passplan.task.execute.v1` |
+| `advance` | The next step, or the result after the last step | the last `begin` or `advance` |
+| `finish` | `command-control.task.finish.v1` | `passplan.task.cancel.v1` |
+
+The diagram shows `advance`. A stall by itself doesn't fail or cancel the task. While it
+lasts, the operator can hold the contact and cancel the task (BD-21). If the task ends
+instead of recovering, `task.complete` ends the stall and there is no `task.recover`. A
+prompt waiting for an answer never stalls.
+
+```mermaid
+sequenceDiagram
+    actor OP as Operator
+    participant UI as passplan-ui
+    participant PE as passplan-executive
+    participant CC as command-control
+    CC->>PE: command-control.task.begin.v1
+    CC->>UI: command-control.task.begin.v1
+    Note over PE,CC: 30 s with no progress
+    PE->>UI: passplan.task.stall.v1 (advance)
+    UI-->>OP: shows task stalled
+    CC->>PE: command-control.task.advance.v1
+    CC->>UI: command-control.task.advance.v1
+    PE->>UI: passplan.task.recover.v1
+    CC->>PE: command-control.task.finish.v1 (pass)
+    PE->>UI: passplan.task.complete.v1 (pass)
 ```

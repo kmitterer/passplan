@@ -1,7 +1,7 @@
 package PassPlanBehavior {
     doc /* Behavior of contact and task execution: the events that drive the system,
          * the state machines that react to them, and the key sequences. Written from
-         * docs/behavior-decisions.md (BD-01 to BD-84) and CONOPS rev. 7.
+         * docs/behavior-decisions.md (BD-01 to BD-92) and CONOPS rev. 7.
          * Terms (BD-35): a procedure is the static script in command-control (C2);
          * a task is an instance of a procedure call (procedure, arguments,
          * constraints, timing); a task execution is one attempt by C2 to execute a
@@ -122,6 +122,9 @@ package PassPlanBehavior {
         doc /* activity.due: internal to passplan-executive. A template activity reached its
              * earliest start and the task before it has completed (BD-27, BD-41).
              * An activity timed from LOS is due only in the LOS phase (BD-48).
+             * An activity of scope spacecraft is not due while the spacecraft is
+             * commanded by an earlier task (SpacecraftCommanding), unless the wait has
+             * used up its time; it then fails the fit check (BD-90).
              * Pre-start checks run now. */
     }
     item def ActivitySelect {
@@ -129,13 +132,16 @@ package PassPlanBehavior {
              * (BD-48). The dynamic activity is the first in list order that fits the
              * dynamic window, passes the pre-start checks (BD-25, BD-39, BD-41,
              * BD-53) and has not already had a task fail or be cancelled in this
-             * contact (BD-77). An expired spc-load never passes them (BD-54). */
+             * contact (BD-77). An expired spc-load never passes them (BD-54). One of
+             * scope spacecraft is not selected while the spacecraft is commanded by
+             * an earlier task (BD-90). */
     }
     item def ActivityStartCommand :> OperatorAction {
         doc /* Operator command start: start a planned template activity or a dynamic
              * activity in a held contact execution, or a dynamic activity in manual
              * mode (BD-21, REQ-038, REQ-044). Pre-start checks still apply (BA-06),
-             * so an expired spc-load is refused (BD-54). */
+             * so an expired spc-load is refused (BD-54), and so is an activity of scope
+             * spacecraft while the spacecraft is commanded by an earlier task (BD-90). */
     }
     item def CancelCommand :> OperatorAction {
         doc /* Operator command cancel: cancel the running task, or a planned template
@@ -167,7 +173,11 @@ package PassPlanBehavior {
     item def TaskPromptNotice :> ContactExecutionStatus {
         doc /* task.prompt: published by passplan-executive when it receives
              * command-control's task.prompt, so that the UI can show it to an Operator
-             * (BD-20, BD-69, BD-74, REQ-042). Automation could consume it later (BD-80). */
+             * (BD-20, BD-69, BD-74, REQ-042). Names the execution that prompts, by
+             * execution ID (BD-87). Automation could consume it later (BD-80). */
+        attribute failedStep : Natural[0..1] {
+            doc /* From command-control's task.prompt (BD-87). */
+        }
     }
     item def PromptRespond :> OperatorAction {
         doc /* prompt.respond: an Operator answers a prompt with
@@ -206,6 +216,10 @@ package PassPlanBehavior {
     item def TaskPrompt :> TaskExecutionStatus {
         doc /* task.prompt: the procedure asks for direction, with the prompt text
              * (BD-20). */
+        attribute failedStep : Natural[0..1] {
+            doc /* The number of the step whose failure led to the prompt; absent if
+                 * no step failed (BD-87). */
+        }
     }
     item def TaskFinish :> TaskExecutionStatus {
         doc /* task.finish: the task execution finished with a result and a
@@ -223,15 +237,23 @@ package PassPlanBehavior {
         enum fail;
         enum cancelled;
     }
-    item def ExecutionStall :> ContactExecutionStatus {
-        doc /* execution.stall: published once by passplan-executive when a task becomes stalled:
+    item def TaskStall :> ContactExecutionStatus {
+        doc /* task.stall: published once by passplan-executive when a task becomes stalled:
              * no progress for 30 s, no task.begin within 30 s, or no
              * confirmation of a cancel within 30 s (BD-43, BD-56, BD-57, REQ-031). */
+        attribute waitingFor : StallCause;
     }
-    item def ExecutionRecover :> ContactExecutionStatus {
-        doc /* execution.recover: published by passplan-executive when a stalled task makes
+    enum def StallCause {
+        doc /* What a stalled task is waiting for from command-control (BD-89). */
+        enum begin { doc /* task.begin, after task.execute. */ }
+        enum advance { doc /* The next step, or the result after the last step. */ }
+        enum finish { doc /* task.finish, confirming a task.cancel. */ }
+    }
+    item def TaskRecover :> ContactExecutionStatus {
+        doc /* task.recover: published by passplan-executive when a stalled task makes
              * progress again (BD-43), or when a late confirmation lets a retry go ahead
-             * (BD-56). */
+             * (BD-56). Not published if the task completes instead: task.complete ends
+             * the stall. */
     }
 
     // ---- Execution controls ----
@@ -345,7 +367,8 @@ package PassPlanBehavior {
         attribute checksPass : Boolean {
             doc /* Pre-start checks pass: constraints, approval, scope bounds and
                  * time fit (REQ-021 to REQ-023, REQ-026), including the late-start fit
-                 * (BD-17). */
+                 * (BD-17); and for scope spacecraft, SpacecraftCommanding is free
+                 * (REQ-028). */
         }
 
         entry; then planned;
@@ -392,6 +415,13 @@ package PassPlanBehavior {
              * the current execution; an event with any other execution ID is ignored
              * (BD-56). Requirements: REQ-030, REQ-031, REQ-039, REQ-042. */
 
+        attribute retryChecksPass : Boolean {
+            doc /* The pre-start checks pass for a new execution of this task now,
+                 * including that it can finish before its bound. An approval already
+                 * granted for the task still holds (BD-85). The task's own execution
+                 * doesn't count as an earlier one commanding the spacecraft (BD-90). */
+        }
+
         entry; then starting;
 
         state starting {
@@ -402,11 +432,11 @@ package PassPlanBehavior {
                 doc /* No task.begin within 30 s (BD-43). */
             }
             transition stallStart first waiting accept after 30 [SI::s]
-                do action publishStartStall : ExecutionStallAction then stalled;
+                do action publishStartStall : TaskStallAction then stalled;
         }
         transition begun first starting.waiting accept TaskBegin then running;
         transition begunAfterStall first starting.stalled accept TaskBegin
-            do action publishStartRecover : ExecutionRecoverAction then running;
+            do action publishStartRecover : TaskRecoverAction then running;
         transition notBegun first starting accept f : TaskFinish
             if f.result != ExecutionResult::pass then complete.fail;
 
@@ -426,20 +456,22 @@ package PassPlanBehavior {
             }
             transition advance first executing accept TaskAdvance then executing;
             transition watchdog first executing accept after 30 [SI::s]
-                do action publishStall : ExecutionStallAction then stalled;
+                do action publishStall : TaskStallAction then stalled;
             transition recover first stalled accept TaskAdvance
-                do action publishRecover : ExecutionRecoverAction then executing;
+                do action publishRecover : TaskRecoverAction then executing;
             transition prompt first executing accept TaskPrompt then prompting;
             transition promptAfterStall first stalled accept TaskPrompt
-                do action publishPromptRecover : ExecutionRecoverAction then prompting;
+                do action publishPromptRecover : TaskRecoverAction then prompting;
         }
 
         // Every cancel of an execution waits for its task.finish in
         // cancelling (BD-57). A task that never began can be cancelled too.
         transition cancelStarting first starting accept CancelCommand
             do action cancelBeforeBegin : TaskCancelAction then cancelling;
+        // A retry that fails the checks is refused: the task stays prompting, and
+        // the Operator can still answer cancel (BD-85).
         transition retry first running.prompting accept r : PromptRespond
-            if r.choice == PromptChoice::retry
+            if r.choice == PromptChoice::retry and retryChecksPass
             do action cancelForRetry : TaskCancelAction then retrying;
         transition cancelResponse first running.prompting accept r : PromptRespond
             if r.choice == PromptChoice::cancel
@@ -461,13 +493,16 @@ package PassPlanBehavior {
                 doc /* The cancel wasn't confirmed within 30 s (BD-43, BD-56). */
             }
             transition stallRetry first waiting accept after 30 [SI::s]
-                do action publishRetryStall : ExecutionStallAction then stalled;
+                do action publishRetryStall : TaskStallAction then stalled;
         }
-        // Any result confirms that the old execution is over.
+        // Any result confirms that the old execution is over. The checks run again,
+        // because the wait may have used up the time the retry needs (BD-85).
         transition retryConfirmed first retrying.waiting accept TaskFinish
-            do action executeRetry : RetryAction then starting;
+            if retryChecksPass do action executeRetry : RetryAction then starting;
         transition retryConfirmedAfterStall first retrying.stalled accept TaskFinish
-            do action recoverAndRetry : RecoverAndRetryAction then starting;
+            if retryChecksPass do action recoverAndRetry : RecoverAndRetryAction then starting;
+        transition retryTooLate first retrying accept TaskFinish
+            if not retryChecksPass then complete.cancelled;
         // The old execution's task.cancel is already published, so none is sent here.
         transition cancelRetrying first retrying accept CancelCommand then cancelling;
 
@@ -481,7 +516,7 @@ package PassPlanBehavior {
                 doc /* The cancel wasn't confirmed within 30 s (BD-43, BD-57). */
             }
             transition stallCancel first waiting accept after 30 [SI::s]
-                do action publishCancelStall : ExecutionStallAction then stalled;
+                do action publishCancelStall : TaskStallAction then stalled;
         }
         // Any result confirms that the execution is over. If it passed before the
         // cancel took effect, the task passed (BD-60); otherwise it was cancelled.
@@ -605,6 +640,35 @@ package PassPlanBehavior {
         }
     }
 
+    state def SpacecraftCommanding {
+        doc /* One per spacecraft, across all its contact executions: whether a task
+             * execution of scope spacecraft may be commanding it. At most one may at a
+             * time (BD-90, REQ-028). Tasks of scope ground are not counted, so ground
+             * teardown and setup of two contacts may run at the same time (BD-15). */
+
+        attribute scopeSpacecraft : Boolean {
+            doc /* The procedure of the requested execution has scope spacecraft. */
+        }
+        attribute sameExecution : Boolean {
+            doc /* The execution that finished is the one commanding the spacecraft. */
+        }
+
+        entry; then free;
+
+        state free {
+            doc /* A task of scope spacecraft may start. */
+        }
+        state commanded {
+            doc /* An execution was requested and command-control hasn't reported that it
+                 * finished. contact.stop doesn't end this, even though it completes the
+                 * task (BD-59): the execution may still be running. */
+        }
+        transition taken first free accept TaskExecute
+            if scopeSpacecraft then commanded;
+        transition released first commanded accept TaskFinish
+            if sameExecution then free;
+    }
+
     state def PassplanMode {
         doc /* Pause for one spacecraft (BD-22, BD-28, BD-44). One instance per
              * spacecraft; the Ops Lead sets it for a selection of spacecraft, and a
@@ -649,21 +713,23 @@ package PassPlanBehavior {
         out request : TaskExecute;
     }
     action def RecoverAndRetryAction {
-        doc /* As RetryAction, after a stall: publish execution.recover, then
+        doc /* As RetryAction, after a stall: publish task.recover, then
              * task.execute. */
-        out recovery : ExecutionRecover;
+        out recovery : TaskRecover;
         out request : TaskExecute;
     }
     action def MarkRemovalAction {
         doc /* Set removalRequested; the running task is not affected (BD-26). */
     }
-    action def ExecutionStallAction {
-        doc /* Publish execution.stall. */
-        out stall : ExecutionStall;
+    action def TaskStallAction {
+        doc /* Publish task.stall, once, with what the task is waiting for: begin from
+             * starting, advance from running, finish from retrying or cancelling
+             * (BD-89). */
+        out stall : TaskStall;
     }
-    action def ExecutionRecoverAction {
-        doc /* Publish execution.recover. */
-        out recovery : ExecutionRecover;
+    action def TaskRecoverAction {
+        doc /* Publish task.recover. */
+        out recovery : TaskRecover;
     }
 
     // ==================================================================
@@ -1212,5 +1278,36 @@ package PassPlanBehavior {
         first addActivity then longerListForUi;
         first edit then longerListForUi;
         first longerList then forecastForUi;
+    }
+
+    occurrence def StalledTask {
+        doc /* OS-06, BD-43, BD-88, BD-89: a running task makes no progress for 30 s, so
+             * passplan-executive publishes task.stall once and the UI warns the Operator.
+             * Then the next step completes, passplan-executive publishes task.recover, and
+             * the task passes. A stall by itself changes nothing else: the task doesn't
+             * fail and nothing is cancelled. */
+        part operator : SpacecraftOperator;
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
+
+        message begin of TaskBegin from commandControl to passplanExecutive;
+        message beginForUi of TaskBegin from commandControl to ui;
+        message stallForUi of TaskStall from passplanExecutive to ui;
+        message showStalled of PassplanView from ui to operator;
+        message advance of TaskAdvance from commandControl to passplanExecutive;
+        message advanceForUi of TaskAdvance from commandControl to ui;
+        message recoverForUi of TaskRecover from passplanExecutive to ui;
+        message finish of TaskFinish from commandControl to passplanExecutive;
+        message completeForUi of TaskComplete from passplanExecutive to ui;
+
+        first begin then stallForUi;
+        first stallForUi then showStalled;
+        first stallForUi then advance;
+        first stallForUi then advanceForUi;
+        first advance then recoverForUi;
+        first advance then finish;
+        first recoverForUi then completeForUi;
+        first finish then completeForUi;
     }
 }

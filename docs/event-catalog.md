@@ -1,7 +1,7 @@
 # passplan event catalog and topic allocation (proposal)
 
 > **Status: proposal for review.** This catalog is derived from
-> `model/behavior.sysml` and `model/structure.sysml` (BD-01 to BD-84). Decisions
+> `model/behavior.sysml` and `model/structure.sysml` (BD-01 to BD-92). Decisions
 > in §5 marked approved are applied to the model. The others are still to be
 > reviewed, and nothing here has been applied to `docs/design.md` §2.2 yet.
 
@@ -59,7 +59,7 @@ passplan-executive's other task events are in §2.3.
 | `passplan.task.cancel.v1` | passplan-executive | command-control, passplan-ui | Operator cancel, prompt response (retry or cancel), or forced cancel at the task's bound (BD-18) | scid, task_id, execution_id, reason | `TaskCancel` | `passplan.task.v1` |
 | `command-control.task.begin.v1` | command-control | passplan-executive, passplan-ui | Script loaded; execution starts | scid, task_id, execution_id, step_count | `TaskBegin` | `command-control.task.v1` |
 | `command-control.task.advance.v1` | command-control | passplan-executive, passplan-ui | A step was verified | ..., step (k of N) | `TaskAdvance` | `command-control.task.v1` |
-| `command-control.task.prompt.v1` | command-control | passplan-executive | The procedure asks for direction | ..., prompt_id, text | `TaskPrompt` | `command-control.task.v1` |
+| `command-control.task.prompt.v1` | command-control | passplan-executive | The procedure asks for direction | ..., prompt_id, failed_step (only if a step failed, BD-87), text | `TaskPrompt` | `command-control.task.v1` |
 | `command-control.task.finish.v1` | command-control | passplan-executive | Execution ended | ..., result (pass, fail, cancelled), failed_step (only if a step failed, BD-78), message | `TaskFinish` | `command-control.task.v1` |
 
 ### 2.3 Contact execution and task state (published by passplan-executive)
@@ -77,8 +77,8 @@ as-run results. Predictions never go on these topics (BD-76, §2.4).
 | `passplan.contact.start.v1` / `passplan.contact.stop.v1` | Contact start and stop offsets from the predicted AOS and LOS (BD-11, BD-42) | scid, contact_execution_id, contact_id | `ContactStart` / `ContactStop` | `passplan.contact.v1` |
 | `passplan.contact.hold.v1` / `passplan.contact.resume.v1` | Operator hold or resume accepted (BD-21) | scid, contact_execution_id, contact_id, actor | `ContactHoldNotice` / `ContactResumeNotice` | `passplan.contact.v1` |
 | `passplan.contact.complete.v1` | Graded or skipped at `contact.stop` (BD-12, BD-42) | scid, contact_execution_id, contact_id, result (pass, fail, skipped), reason, activities[activity_id, result, reason] for every template activity, including those that never started (BD-71) | `ContactComplete` | `passplan.contact.v1` |
-| `passplan.task.prompt.v1` | `command-control.task.prompt` received; responders answer over HTTP | scid, task_id, prompt_id, text | `TaskPromptNotice` | `passplan.task.v1` |
-| `passplan.task.stall.v1` / `passplan.task.recover.v1` | Watchdog (BD-43) | scid, task_id, execution_id, since | `ExecutionStall` / `ExecutionRecover` (rename) | `passplan.task.v1` |
+| `passplan.task.prompt.v1` | `command-control.task.prompt` received; responders answer over HTTP | scid, task_id, execution_id, prompt_id, failed_step (only if a step failed, BD-87), text | `TaskPromptNotice` | `passplan.task.v1` |
+| `passplan.task.stall.v1` / `passplan.task.recover.v1` | Watchdog (BD-43): no begin, progress or cancel confirmation for 30 s / the task goes on. If it completes instead, `task.complete` ends the stall | scid, task_id, execution_id, since; stall also waiting_for (begin, advance, finish, BD-89) | `TaskStall` / `TaskRecover` | `passplan.task.v1` |
 | `passplan.task.complete.v1` | Task finished | scid, task_id, activity_id, kind, contact_id, result, failed_step (only if a step failed, BD-78), reason, executions | `TaskComplete` | `passplan.task.v1` |
 | `passplan.approval.request.v1` | Hazardous task, at the approval lead time (REQ-023) | scid, contact_execution_id, contact_id, activity_id, procedure_id, deadline | *new* | `passplan.contact.v1` |
 
@@ -87,7 +87,7 @@ as-run results. Predictions never go on these topics (BD-76, §2.4).
 | Event | Consumers | Trigger | Payload | Model item | Topic |
 |---|---|---|---|---|---|
 | `passplan.contact.request.v1` | mission-planning | Contact needed, e.g. daily load missing (REQ-045) | scid, reason, window_start, window_end | `ContactRequest` | `passplan.contact-request.v1` |
-| `passplan.alert.raise.v1` | passplan-ui | Contact rejected, daily load missing, others to be listed | scid, code, severity, message, refs | *new* | `passplan.alert.v1` |
+| `passplan.alert.raise.v1` | passplan-ui | Contact rejected, daily load missing, contact held up by an earlier task that isn't confirmed as finished (BD-90), others to be listed | scid, code, severity, message, refs | *new* | `passplan.alert.v1` |
 | `passplan.forecast.update.v1` | passplan-ui (on request) | Forecast recomputed in the background after a new schedule, template, dynamic list or task result (REQ-055, BD-76) | scid, computed_at, schedule_version, list_version, contacts[contact_id, activities[activity_id, kind (template or dynamic), projected_start, projected_end, or why it won't fit; hazardous, approval]] | `ForecastUpdate` | `passplan.forecast.v1` |
 
 ### 2.5 Operator actions
@@ -103,7 +103,7 @@ never shares a type with the state change it causes (`contact.hold` on
 | `contact.hold` / `contact.resume` | Operator | `ContactHold` / `ContactResume` | `contact.hold` / `contact.resume` |
 | `activity.start` | Operator | `ActivityStartCommand` | `task.execute` |
 | `activity.cancel` | Operator | `CancelCommand` | For a task: `task.cancel`, then `task.complete` once its execution's `task.finish` arrives (BD-57): cancelled, or pass if the execution passed first (BD-60). For a planned template activity: none; its result is in `contact.complete` (BD-71) |
-| `prompt.respond` | Operator | `PromptRespond` | `task.cancel`; once the cancelled execution's `task.finish` arrives, `task.execute` (retry, BD-56) or `task.complete` (cancel, BD-57) |
+| `prompt.respond` | Operator | `PromptRespond` | `task.cancel`; once the cancelled execution's `task.finish` arrives, `task.execute` (retry, BD-56) or `task.complete` (cancel, BD-57). A retry that fails the pre-start checks is refused (BD-85) |
 | `approval.grant` / `approval.deny` | Ops Lead | (not yet modeled) | none |
 | `passplan.pause` / `passplan.resume` | Ops Lead | `PassplanPause` / `PassplanResume` | none (record only) |
 | `dynamic-list-mode.set` | Operator | `DynamicListModeSet` | none (record only) |
@@ -140,7 +140,7 @@ The last column names a diagram in `docs/sequences.md` that shows the events.
 | Contacts in progress, held and graded | `passplan.contact.start`, `stop`, `hold`, `resume`, `complete` | NominalContact, OperatorHold |
 | Tasks: started, being cancelled, result and reason | `passplan.task.execute`, `cancel`, `complete` | NominalContact, PromptRetry |
 | Prompts to answer | `passplan.task.prompt` | PromptRetry |
-| Stalled tasks | `passplan.task.stall`, `recover` | none |
+| Stalled tasks | `passplan.task.stall`, `recover` | StalledTask |
 | Execution begun and step progress (k of N) | `command-control.task.begin`, `advance` | NominalContact |
 | Dynamic list of each spacecraft | `passplan.dynamic-list.update` | AddActivity, NominalContact |
 | PassplanMode, DynamicListMode, and who did what | `passplan.operator-action.record` | ManualDynamicList, PauseAndResume |
@@ -232,8 +232,8 @@ The emulated RF topics (`command-control.uplink.v1`, `ground.space-uplink.v1`, `
 | # | Proposal | Affects |
 |---|---|---|
 | E-1 | **Approved (BD-46), and applied here and in behavior.sysml.** Event types `producer.item.verb.version`, topics without the verb; `schedule.receive` is now `contact-schedule.update` and `dynamiclist.receive` is now `dynamic-list.update` | behavior.sysml, design §2.2 |
-| E-2 | Watchdog events passplan-executive publishes become `task.stall` / `task.recover`; every other task event is already `task.*` (BD-58), so these would be the only `execution.*` names left | behavior.sysml, BD-43, REQ-031, CONOPS |
-| E-3 | Operator commands are `activity.start` and `activity.cancel`; `task.cancel` is only passplan-executive to command-control. This resolves the `CancelCommand` vs `task.cancel` naming | behavior.sysml |
+| E-2 | **Approved (BD-88), and applied here and in behavior.sysml.** Watchdog events passplan-executive publishes are `task.stall` and `task.recover`, like every other task event (BD-58) | behavior.sysml, BD-43, REQ-031, CONOPS |
+| E-3 | **Approved (BD-92), and applied here and in behavior.sysml.** Operator commands are `activity.start` and `activity.cancel`; `task.cancel` is only passplan-executive to command-control. This resolves the `CancelCommand` vs `task.cancel` naming | behavior.sysml |
 | E-4 | **Approved (BD-58), and applied here and in behavior.sysml.** `procedure-run.v1` becomes `passplan.task.v1`, for every task event passplan-executive publishes, and `command-control.task.v1`, for every one command-control publishes | behavior.sysml, design §2.2 |
 | E-5 | Replace the rest of `pass.v1` with `passplan.contact.v1` (contact and approval events; topic name approved, BD-63). Task events go to `passplan.task.v1` (E-4) | design §2.2 |
 | E-6 | Operator actions over HTTP only; audit records typed `operator-action.record`; selections fanned out per SCID | design §2.2, §2.3 |
@@ -246,7 +246,7 @@ The emulated RF topics (`command-control.uplink.v1`, `ground.space-uplink.v1`, `
 | E-13 | **Reversed by BD-72.** `activity.complete` is sent for dynamic activities, and only for them | behavior.sysml, REQ-037, REQ-104 |
 | E-14 | **Approved (BD-71), and applied here and in behavior.sysml.** No `activity.complete` for template activities; list every template activity's result in `contact.complete` | behavior.sysml, §2.3, §3 |
 | E-15 | **Approved (BD-73), and applied here and in behavior.sysml.** The event for an activity an operator removed is named `passplan.activity.remove.v1`. passplan-executive's internal trigger of that name is now `activity.delist` | behavior.sysml (applied) |
-| E-16 | Names of the events that BD-74 brings into the diagrams: `passplan.contact.hold.v1`, `passplan.contact.resume.v1` and `passplan.operator-action.record.v1` | behavior.sysml (applied), design §2.2 |
+| E-16 | **Approved (BD-92), and applied here and in behavior.sysml.** Names of the events that BD-74 brings into the diagrams: `passplan.contact.hold.v1`, `passplan.contact.resume.v1` and `passplan.operator-action.record.v1` | behavior.sysml (applied), design §2.2 |
 | E-17 | **Approved (BD-74), and applied here and in behavior.sysml.** passplan-ui reads step progress straight from `command-control.task.v1`. The alternative, passplan-executive republishing each step, would keep the UI off command-control's topic but double the step events | behavior.sysml (applied), §2.7 |
 | E-18 | **Approved (BD-75), and applied here and in behavior.sysml.** Drop `passplan.contact.schedule.v1` and `passplan.contact.forecast.v1`: the UI lists contacts from Mission Planning's schedule and loads a contact's forecast on request. A forecast event on a topic of its own came back with BD-76 (E-19) | behavior.sysml (applied), §2.3, §2.7 |
 | E-19 | **Approved (BD-76), and applied here and in behavior.sysml.** The forecast event is named `passplan.forecast.update.v1`, on its own topic, `passplan.forecast.v1` | behavior.sysml (applied), §2.4, §3 |

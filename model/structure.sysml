@@ -300,7 +300,8 @@ package PassPlanStructure {
 
     part def MissionPlanningEmulator {
         doc /* Emulator: reads scenario visibility files (no Flight Dynamics service in
-             * v1, BD-33), builds a non-overlapping contact schedule with
+             * v1, BD-33), builds a contact schedule in which neither the contacts of one
+             * spacecraft nor the contact windows on one antenna overlap (BD-91), with
              * antenna and contact type, the daily SPC load and its spc-load dynamic
              * activity (BD-36), other dynamic activities; answers contact requests.
              * Ignores activity.complete and activity.remove for an activity it did not

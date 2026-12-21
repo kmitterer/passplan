@@ -21,13 +21,13 @@ Docker must be running. No local Java or Jupyter is needed.
 - `model/`: SysML v2 textual model. Each file is one top-level package.
   - `structure.sysml` (`PassPlanStructure`): applications, items exchanged, port defs (interfaces), `demoSystem` and `k8sContext`
   - `usecases.sysml` (`PassPlanUseCases`): use cases `<'UC-nn'>`, each traced to CONOPS `OS-nn`
-  - `behavior.sysml` (`PassPlanBehavior`): events (items that specialize the structure items carrying them), state machines (contact execution, template activity, dynamic activity, task, task execution, PassplanMode, DynamicListMode) and key sequences (`occurrence def` with `message`s between applications). Source for the event catalog
+  - `behavior.sysml` (`PassPlanBehavior`): events (items that specialize the structure items carrying them), state machines (contact execution, template activity, dynamic activity, task, task execution, SpacecraftCommanding, PassplanMode, DynamicListMode) and key sequences (`occurrence def` with `message`s between applications). Source for the event catalog
   - `requirements.sysml` (`PassPlanRequirements`): requirements `<'REQ-nnn'>`, each traced to CONOPS `CAP-nn`
   - `traceability.sysml` (`PassPlanTraceability`): `ConopsTrace` metadata, used as `@ConopsTrace { refs = "CAP-04"; }`
   - `verification.sysml` (`PassPlanVerification`): verification cases that `verify` requirements
 - `tools/sysml/`: validator image (OMG Pilot Implementation 2026-10 / kernel 0.64.0, pinned by SHA-256) and `validate.sh`.
 - `docs/conops.md`: Concept of Operations. Scenarios `OS-nn` and capabilities `CAP-nn` are the root of traceability: use cases trace to OS IDs, requirements to CAP IDs.
-- `docs/sequences.md`: the fourteen key sequences of `behavior.sysml` drawn in Mermaid; NominalContact has three views (automation, operator, combined). Update it when a sequence in the model changes.
+- `docs/sequences.md`: the fifteen key sequences of `behavior.sysml` drawn in Mermaid; NominalContact has three views (automation, operator, combined). Update it when a sequence in the model changes.
 - `docs/design.md`: architecture and design (topics, APIs, simulated time, passplan-executive internals, emulators, failure modes, build order).
 - `docs/adr/`: architecture decision records (`NNNN-title.md`).
 

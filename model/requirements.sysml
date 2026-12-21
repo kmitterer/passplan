@@ -170,6 +170,20 @@ package PassPlanRequirements {
         @ConopsTrace { refs = ("CAP-03", "CAP-04"); }
     }
 
+    requirement <'REQ-028'> oneCommandAuthority : ServiceRequirement {
+        doc /* passplan-executive shall have at most one task of scope spacecraft running per
+             * spacecraft at a time, across all its contact executions. Such a task counts
+             * as running from task.execute until command-control reports that the execution
+             * finished, even after contact.stop has completed the task. Meanwhile
+             * passplan-executive shall start no other task of scope spacecraft for that
+             * spacecraft: a template activity shall wait and start late if it still fits,
+             * a dynamic activity shall stay on the list, and an Operator's start shall be
+             * refused with the reason. If this holds up a later contact execution,
+             * passplan-executive shall raise an alert. Tasks of scope ground are not
+             * affected (BD-90). */
+        @ConopsTrace { refs = ("CAP-04", "CAP-05"); }
+    }
+
     // ---------------- Execution (CAP-05, CAP-06, CAP-07) ----------------
 
     requirement <'REQ-030'> executeTask : ServiceRequirement {
@@ -186,8 +200,9 @@ package PassPlanRequirements {
              * progress, a started task receives no task.begin, or a cancel is not
              * confirmed by task.finish (REQ-032), for the watchdog
              * interval (one global setting, default 30 s), passplan-executive shall mark the task
-             * stalled and publish execution.stall once, and when progress resumes shall
-             * clear it and publish execution.recover. A stalled task shall not fail
+             * stalled and publish task.stall once, with what the task is waiting for
+             * (task.begin, progress or task.finish, BD-89), and when progress resumes shall
+             * clear it and publish task.recover. A stalled task shall not fail
              * (BD-43). passplan-executive shall ignore a status event whose execution ID is not
              * that of the task's current execution (BD-56). */
         @ConopsTrace { refs = "CAP-05"; }
@@ -199,7 +214,8 @@ package PassPlanRequirements {
              * as running until command-control reports that execution finished, or until
              * contact.stop (BD-57). If that execution is reported as passed, the task shall
              * complete as pass despite the cancel (BD-60). Ground tasks of two contact executions of the
-             * same spacecraft whose contact windows overlap may run at the same time. */
+             * same spacecraft whose contact windows overlap may run at the same time
+             * (BD-15); spacecraft tasks may not (REQ-028). */
         @ConopsTrace { refs = "CAP-05"; }
     }
 
@@ -315,12 +331,18 @@ package PassPlanRequirements {
 
     requirement <'REQ-042'> prompt : ServiceRequirement {
         doc /* When command-control reports that a task execution is prompting,
-             * passplan-executive shall move the task to prompting, publish the prompt, and start
+             * passplan-executive shall move the task to prompting, publish the prompt with its
+             * execution ID and any failed step (BD-87), and start
              * no further task in that contact execution until it is answered. It shall
              * accept one response, retry or cancel, from an Operator (BD-80).
              * Retry shall cancel the prompting execution and, only after
              * command-control reports that execution finished, start a new
-             * task execution of the same task (BD-56). Cancel shall cancel the execution and
+             * task execution of the same task (BD-56). It shall refuse a retry that fails the
+             * pre-start checks (REQ-021 to REQ-023, REQ-026, REQ-027), such as one that
+             * cannot finish before the task's bound, tell the Operator why, and leave the
+             * prompt open; if the checks fail only once the old execution has finished, it
+             * shall complete the task as cancelled. An approval already granted for the
+             * task shall hold for its retry (BD-85). Cancel shall cancel the execution and
              * complete the task as cancelled once the cancel is confirmed (REQ-032);
              * passplan-executive then moves on to the next task. */
         @ConopsTrace { refs = "CAP-14"; }
