@@ -8,6 +8,7 @@ dependencies = [
     "httpx>=0.28",
     "aiokafka>=0.12",
     "prometheus-client>=0.21",
+    "pyyaml>=6.0",
 ]
 
 [dependency-groups]
@@ -24,6 +25,8 @@ markers = [
     "tc(id): acceptance test case from docs/test-cases.md, e.g. tc(\"TC-50\")",
     "req(*ids): requirement(s) the test verifies, e.g. req(\"REQ-702\")",
     "destructive: stops, kills or restarts containers of the stack (restores them in teardown)",
+    "spec(section): supporting check of a spec section that is not a test case, e.g. spec(\"design §5.3\")",
+    "slow: needs simulated 12:00 of a scenario day; from a fresh scenario up to about 13 min real at 60x",
 ]
 
 [tool.ruff]
