@@ -67,8 +67,30 @@ A new field is added here first. IDs are strings in every application, including
 - Log an error once, where it is handled.
 - Successful `/healthz`, `/readyz` and `/metrics` requests aren't logged.
 - Each step's progress is `debug`. At 60x it would drown everything else.
-- `ctx.log()` in a procedure is logged by command-control with action `procedure-logged`.
+- `ctx.log()` in a procedure is logged by command-control at `debug` with action
+  `procedure-logged` and the execution's IDs only. The text goes to the execution's log in
+  `GET /v1/executions/{id}`, never to stdout, so argument values stay out (design.md §6.3).
 - `LOG_LEVEL` sets the level for each application.
+
+### 3.1 Actions of the emulators (increment 3)
+
+| `event.action` | Level | When |
+|---|---|---|
+| `event-rejected` | warn | An event's payload doesn't validate; it is skipped |
+| `execution-requested` | info | command-control accepted a `task.execute` |
+| `execution-duplicate` | info | A `task.execute` with an `execution_id` already known is ignored (REQ-030) |
+| `execution-begun` | info | The script loaded; `task.begin` published |
+| `execution-prompted` | info | The procedure prompted; `task.prompt` published |
+| `execution-finished` | info for pass, warn otherwise | `task.finish` published; `event.reason` gives the cause of a fail or cancel |
+| `execution-interrupted` | warn | command-control restarted while the execution ran |
+| `cancel-after-finish` | info | A `task.cancel` for an execution that already finished is ignored |
+| `step-verified`, `step-failed` | debug | A step's result |
+| `procedure-logged` | debug | The procedure called `ctx.log()` |
+| `command-accepted`, `command-rejected` | info | The spacecraft received a telecommand |
+| `fault-injected` | info | `POST /v1/faults` changed an emulator |
+| `schedule-applied` | info | ground applied a new contact schedule |
+| `signal-acquired`, `signal-lost` | info | ground published `signal.acquire` or `signal.lose` |
+| `uplink-dropped`, `downlink-dropped` | info | ground dropped a telecommand or frame outside a link |
 
 **Never logged:** passwords, tokens, connection strings, request or event bodies, and the
 values of procedure arguments (their names are fine). The shared logger accepts only the

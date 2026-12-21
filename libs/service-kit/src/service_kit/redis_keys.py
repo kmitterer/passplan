@@ -156,6 +156,10 @@ class CommandControl:
     def spacecraft_state(scid: str) -> str:
         return _key(COMMAND_CONTROL, "spacecraft", check_id(scid), "state")
 
+    @staticmethod
+    def offset(topic: str, partition: int) -> str:
+        return offset(COMMAND_CONTROL, topic, partition)
+
 
 class MissionPlanning:
     """mission-planning (redis-keys.md §6)."""
@@ -184,13 +188,23 @@ class Spacecraft:
     def vehicle(scid: str) -> str:
         return _key(SPACECRAFT, "vehicle", check_id(scid))
 
+    @staticmethod
+    def offset(topic: str, partition: int) -> str:
+        return offset(SPACECRAFT, topic, partition)
+
 
 class Ground:
     """ground (redis-keys.md §6)."""
 
+    SCHEDULES: Final = _key(GROUND, "schedules")
+
     @staticmethod
     def contact(contact_id: str) -> str:
         return _key(GROUND, "contact", check_id(contact_id))
+
+    @staticmethod
+    def offset(topic: str, partition: int) -> str:
+        return offset(GROUND, topic, partition)
 
 
 class SimClock:
