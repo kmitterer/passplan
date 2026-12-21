@@ -15,7 +15,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from support import clock, config, content
+from support import admin, clock, config, content
 from support import http as web
 
 _TC = re.compile(r"^TC-\d{2}$")
@@ -90,3 +90,25 @@ def content_guard(stack_ready: None) -> Iterator[None]:
     finally:
         content.restore_backups()
         content.sweep()
+
+
+@pytest.fixture
+def list_cleanup(stack_ready: None) -> Iterator[list[tuple[str, str]]]:
+    """(scid, activity_id) of every activity a test put on a dynamic list. Teardown removes
+    those still listed, so that no test activity is left for passplan-executive to run in
+    later increments. Removing one publishes `activity.remove`, which Mission Planning
+    ignores for IDs it didn't issue (design.md §6.1)."""
+    added: list[tuple[str, str]] = []
+    try:
+        yield added
+    finally:
+        by_scid: dict[str, set[str]] = {}
+        for scid, activity_id in added:
+            by_scid.setdefault(scid, set()).add(activity_id)
+        for scid, wanted in by_scid.items():
+            try:
+                listed = set(admin.ids(admin.get_list(scid)))
+            except Exception:  # cleanup must try every spacecraft
+                listed = wanted
+            for activity_id in sorted(wanted & listed):
+                admin.remove(scid, activity_id, reason="acceptance-test cleanup")
