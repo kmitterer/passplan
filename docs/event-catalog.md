@@ -190,7 +190,9 @@ Every name gains its producer's role (BD-46). The last column lists other change
 | ~~`pass.v1`~~ | | | | | **retired**: split into `passplan.contact.v1` and `passplan.task.v1` |
 
 The emulated RF topics (`command-control.uplink.v1`, `ground.space-uplink.v1`, `spacecraft.space-downlink.v1`,
-`ground.downlink.v1`) change only by gaining the prefix.
+`ground.downlink.v1`) change only by gaining the prefix. Each carries one event type:
+`command-control.uplink.send.v1`, `ground.space-uplink.send.v1`,
+`spacecraft.space-downlink.send.v1` and `ground.downlink.send.v1` (design.md §6.6).
 
 ## 4. Why this allocation
 
