@@ -8,3 +8,4 @@ Makefile text eol=lf
 *.conf text eol=lf
 deploy/** text eol=lf
 content/** text eol=lf
+api/** text eol=lf
