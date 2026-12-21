@@ -6,7 +6,7 @@ Payload models are added with the increment that first needs them (:data:`PAYLOA
 
 from __future__ import annotations
 
-from contracts import catalog, lists, schedule, topics
+from contracts import catalog, lists, rf, schedule, status, tasks, topics
 from contracts.clock import ClockSet
 from contracts.payload import Payload
 
@@ -49,6 +49,12 @@ ALERT_RAISE = "passplan.alert.raise.v1"
 FORECAST_UPDATE = "passplan.forecast.update.v1"
 # 2.5 Operator actions
 OPERATOR_ACTION_RECORD = "passplan.operator-action.record.v1"
+# Emulated RF path, internal to the emulators (design.md §2.2). Ground forwards each payload
+# unchanged on its own topic, so each topic keeps one producer.
+TELECOMMAND_SEND = "command-control.telecommand.send.v1"
+TELECOMMAND_FORWARD = "ground.telecommand.forward.v1"
+TELEMETRY_SEND = "spacecraft.telemetry.send.v1"
+TELEMETRY_FORWARD = "ground.telemetry.forward.v1"
 
 EVENT_TOPICS: dict[str, str] = {
     CONTACT_SCHEDULE_UPDATE: topics.CONTACT_SCHEDULE.name,
@@ -85,6 +91,10 @@ EVENT_TOPICS: dict[str, str] = {
     ALERT_RAISE: topics.ALERT.name,
     FORECAST_UPDATE: topics.FORECAST.name,
     OPERATOR_ACTION_RECORD: topics.OPERATOR_ACTION.name,
+    TELECOMMAND_SEND: topics.UPLINK.name,
+    TELECOMMAND_FORWARD: topics.SPACE_UPLINK.name,
+    TELEMETRY_SEND: topics.SPACE_DOWNLINK.name,
+    TELEMETRY_FORWARD: topics.DOWNLINK.name,
 }
 
 
@@ -104,5 +114,18 @@ PAYLOAD_MODELS: dict[str, type[Payload]] = {
     TEMPLATE_UPDATE: catalog.TemplateUpdate,
     TEMPLATE_RETIRE: catalog.TemplateRetire,
     CLOCK_SET: ClockSet,
+    SPACECRAFT_STATE_REPORT: status.SpacecraftStateReport,
+    SIGNAL_ACQUIRE: status.ContactSignal,
+    SIGNAL_LOSE: status.ContactSignal,
+    TASK_EXECUTE: tasks.TaskExecute,
+    TASK_CANCEL: tasks.TaskCancel,
+    TASK_BEGIN: tasks.TaskBegin,
+    TASK_ADVANCE: tasks.TaskAdvance,
+    TASK_PROMPT_REQUEST: tasks.TaskPrompt,
+    TASK_FINISH: tasks.TaskFinish,
+    TELECOMMAND_SEND: rf.Telecommand,
+    TELECOMMAND_FORWARD: rf.Telecommand,
+    TELEMETRY_SEND: rf.TelemetryFrame,
+    TELEMETRY_FORWARD: rf.DownlinkFrame,
 }
 """The payload model of each event type that has one so far."""
