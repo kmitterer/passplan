@@ -2,8 +2,10 @@
 
 - :func:`stage` writes an event (or a tombstone) to the ``outbox`` table in the caller's
   transaction, so the state change and its event commit together or not at all.
-- :class:`OutboxRelay` publishes unsent rows in order and marks them sent. It wakes when
-  :meth:`OutboxRelay.wake` is called after a commit, and polls in case it wasn't.
+- :class:`OutboxRelay` publishes unsent rows in order, a batch at a time, and marks them
+  sent. It wakes when :meth:`OutboxRelay.wake` is called after a commit, and polls in case
+  it wasn't. :meth:`OutboxRelay.hold` and :meth:`OutboxRelay.release` stop and restart
+  publishing (a fault hook: rows still commit, design.md §4.8).
 - :func:`first_delivery` records a consumed event's ID in ``inbox`` in the caller's
   transaction and says whether it is new, so a repeated event changes nothing.
 
@@ -17,7 +19,8 @@ import contextlib
 import json
 import logging
 import time
-from typing import Any, Protocol
+from collections.abc import Sequence
+from typing import Protocol
 
 from contracts import CloudEvent
 from sqlalchemy import text
@@ -42,6 +45,8 @@ class Publisher(Protocol):
     """What the relay publishes with: :class:`service_kit.kafka.EventProducer`."""
 
     async def publish(self, topic: str, key: str, event: CloudEvent) -> None: ...
+
+    async def publish_many(self, messages: Sequence[tuple[str, str, CloudEvent]]) -> None: ...
 
     async def publish_tombstone(self, topic: str, key: str) -> None: ...
 
@@ -87,9 +92,13 @@ class OutboxRelay:
 
     name = "outbox-relay"
 
-    def __init__(self, database: Database, publisher: Publisher) -> None:
+    def __init__(
+        self, database: Database, publisher: Publisher, *, poll_interval_s: float = POLL_INTERVAL_S
+    ) -> None:
         self._database = database
         self._publisher = publisher
+        self._poll_interval_s = poll_interval_s
+        self.held = False
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._caught_up = False
@@ -97,6 +106,15 @@ class OutboxRelay:
 
     def wake(self) -> None:
         """Publish now: call after committing a transaction that staged events."""
+        self._wake.set()
+
+    def hold(self) -> None:
+        """Stop publishing until :meth:`release` (rows still commit)."""
+        self.held = True
+
+    def release(self) -> None:
+        """Publish again, starting now."""
+        self.held = False
         self._wake.set()
 
     async def start(self) -> None:
@@ -144,12 +162,18 @@ class OutboxRelay:
                 failing = False
                 delays = backoff_delays()
             with contextlib.suppress(TimeoutError):
-                async with asyncio.timeout(POLL_INTERVAL_S):
+                async with asyncio.timeout(self._poll_interval_s):
                     await self._wake.wait()
             self._wake.clear()
 
     async def publish_pending(self) -> int:
-        """Publish one batch of unsent rows in order; the number published."""
+        """Publish one batch of unsent rows in order; the number published (0 while held).
+
+        Events are sent together and their acknowledgements awaited together; a tombstone is
+        sent on its own between them. Then the batch is marked sent in one statement.
+        """
+        if self.held:
+            return 0
         async with self._database.engine.connect() as connection:
             rows = (
                 await connection.execute(
@@ -160,21 +184,26 @@ class OutboxRelay:
                     {"limit": BATCH_SIZE},
                 )
             ).all()
+        if not rows:
+            return 0
+        batch: list[tuple[str, str, CloudEvent]] = []
         for row in rows:
-            await self._send(row.topic, row.message_key, row.payload)
-            async with self._database.engine.begin() as connection:
-                await connection.execute(
-                    text("UPDATE outbox SET published_at = now() WHERE seq = :seq"),
-                    {"seq": row.seq},
-                )
+            if row.payload is None:
+                if batch:
+                    await self._publisher.publish_many(batch)
+                    batch = []
+                await self._publisher.publish_tombstone(row.topic, row.message_key)
+                continue
+            data = json.loads(row.payload) if isinstance(row.payload, str) else row.payload
+            batch.append((row.topic, row.message_key, CloudEvent.from_wire(data)))
+        if batch:
+            await self._publisher.publish_many(batch)
+        async with self._database.engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE outbox SET published_at = now() WHERE seq = ANY(:seqs)"),
+                {"seqs": [row.seq for row in rows]},
+            )
         return len(rows)
-
-    async def _send(self, topic: str, key: str, payload: Any) -> None:
-        if payload is None:
-            await self._publisher.publish_tombstone(topic, key)
-            return
-        data = json.loads(payload) if isinstance(payload, str) else payload
-        await self._publisher.publish(topic, key, CloudEvent.from_wire(data))
 
     async def _prune_now_and_then(self) -> None:
         now = time.monotonic()

@@ -188,6 +188,10 @@ class EventConsumer:
     - neither: every partition from ``auto_offset_reset``, nothing saved (the clock follower).
 
     The handler runs in a consumer span that continues the event's trace.
+
+    ``caught_up`` is set once the handler has seen every event that was on the assigned
+    partitions when the consumer started (with ``start_offsets``), or once it has started
+    (the other ways), so an application can hold back work that needs that state first.
     """
 
     def __init__(
@@ -215,6 +219,8 @@ class EventConsumer:
         self._consumer: AIOKafkaConsumer | None = None
         self._task: asyncio.Task[None] | None = None
         self.started = asyncio.Event()
+        self.caught_up = asyncio.Event()
+        self._catch_up: dict[tuple[str, int], int] = {}
 
     async def start(self) -> None:
         self._task = asyncio.create_task(self._run(), name=f"consumer-{self.name}")
@@ -254,11 +260,23 @@ class EventConsumer:
 
         await retry_until_started(self.name, start)
         self.started.set()
+        if not self._catch_up:
+            self.caught_up.set()
         assert self._consumer is not None
         async for record in self._consumer:
             await self._handle(record)
             if self._group_id is not None:
                 await self._commit(record)
+            if not self.caught_up.is_set():
+                self._note_handled(record)
+
+    def _note_handled(self, record: Any) -> None:
+        key = (record.topic, record.partition)
+        end = self._catch_up.get(key)
+        if end is not None and record.offset + 1 >= end:
+            del self._catch_up[key]
+            if not self._catch_up:
+                self.caught_up.set()
 
     async def _assign_from_saved(self, consumer: AIOKafkaConsumer) -> None:
         assert self._start_offsets is not None
@@ -285,6 +303,11 @@ class EventConsumer:
                 await consumer.seek_to_end(tp)
             else:
                 await consumer.seek_to_beginning(tp)
+        ends = await consumer.end_offsets(assignment)
+        self._catch_up = {}
+        for tp in assignment:
+            if ends[tp] > await consumer.position(tp):
+                self._catch_up[(tp.topic, tp.partition)] = ends[tp]
 
     async def _commit(self, record: Any) -> None:
         assert self._consumer is not None

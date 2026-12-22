@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "passplan-executive",
-    "description": "passplan-executive: application entry point.",
+    "description": "passplan-executive: builds each spacecraft's contacts from Mission Planning's schedule and\nruns them: template and dynamic activities as tasks on command-control, one at a time, within\ntheir bounds, then grades each contact (design.md §4).\n",
     "version": "0.1.0"
   },
   "paths": {
@@ -95,10 +95,335 @@
           }
         }
       }
+    },
+    "/v1/contacts": {
+      "get": {
+        "tags": [
+          "contacts"
+        ],
+        "summary": "Contact executions: active, upcoming (scheduled) or history (complete)",
+        "operationId": "list_contacts_v1_contacts_get",
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "active",
+                    "upcoming",
+                    "history"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Leave out for every contact execution, rejected and cancelled too",
+              "title": "View"
+            },
+            "description": "Leave out for every contact execution, rejected and cancelled too"
+          },
+          {
+            "name": "scid",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._-]{1,64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "AOS at or after (simulated)",
+              "title": "From"
+            },
+            "description": "AOS at or after (simulated)"
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "AOS before (simulated)",
+              "title": "To"
+            },
+            "description": "AOS before (simulated)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactList"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "State not loaded yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/contacts/{contact_id}": {
+      "get": {
+        "tags": [
+          "contacts"
+        ],
+        "summary": "One contact execution with its activities and tasks",
+        "operationId": "get_contact_v1_contacts__contact_id__get",
+        "parameters": [
+          {
+            "name": "contact_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,64}$",
+              "title": "Contact Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown contact",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "State not loaded yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/spacecraft": {
+      "get": {
+        "tags": [
+          "spacecraft"
+        ],
+        "summary": "Every spacecraft's modes and active schedule version",
+        "operationId": "list_spacecraft_v1_spacecraft_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpacecraftList"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "State not loaded yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "ActivityView": {
+        "properties": {
+          "activity_id": {
+            "type": "string",
+            "title": "Activity Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "template",
+              "dynamic"
+            ],
+            "title": "Kind"
+          },
+          "procedure_id": {
+            "type": "string",
+            "title": "Procedure Id"
+          },
+          "arguments": {
+            "patternProperties": {
+              "^[A-Za-z0-9._-]{1,64}$": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              }
+            },
+            "type": "object",
+            "title": "Arguments"
+          },
+          "earliest_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earliest Start"
+          },
+          "expected_duration_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Duration S"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "planned",
+              "executing",
+              "complete"
+            ],
+            "title": "State"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pass",
+                  "fail",
+                  "cancelled"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "activity_id",
+          "kind",
+          "procedure_id",
+          "arguments",
+          "state"
+        ],
+        "title": "ActivityView",
+        "description": "A template activity, or a dynamic activity that ran in this contact."
+      },
       "ClockView": {
         "properties": {
           "sim_time": {
@@ -127,6 +452,284 @@
         ],
         "title": "ClockView",
         "description": "This application's view of simulated time."
+      },
+      "ContactDetail": {
+        "properties": {
+          "scid": {
+            "type": "string",
+            "title": "Scid"
+          },
+          "contact_id": {
+            "type": "string",
+            "title": "Contact Id"
+          },
+          "contact_execution_id": {
+            "type": "string",
+            "title": "Contact Execution Id"
+          },
+          "contact_type": {
+            "type": "string",
+            "title": "Contact Type"
+          },
+          "antenna": {
+            "type": "string",
+            "title": "Antenna"
+          },
+          "aos": {
+            "type": "string",
+            "title": "Aos"
+          },
+          "los": {
+            "type": "string",
+            "title": "Los"
+          },
+          "start_at": {
+            "type": "string",
+            "title": "Start At"
+          },
+          "stop_at": {
+            "type": "string",
+            "title": "Stop At"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "scheduled",
+              "active",
+              "complete",
+              "rejected",
+              "cancelled"
+            ],
+            "title": "State"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pass",
+                  "fail"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "cancelled_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancelled At"
+          },
+          "schedule_version": {
+            "type": "integer",
+            "title": "Schedule Version"
+          },
+          "dynamic_window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Window"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "activities": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityView"
+            },
+            "type": "array",
+            "title": "Activities"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/TaskView"
+            },
+            "type": "array",
+            "title": "Tasks"
+          },
+          "refusals": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Refusals",
+            "description": "Why each dynamic activity didn't start in this contact (latest reason)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scid",
+          "contact_id",
+          "contact_execution_id",
+          "contact_type",
+          "antenna",
+          "aos",
+          "los",
+          "start_at",
+          "stop_at",
+          "state",
+          "schedule_version",
+          "activities",
+          "tasks"
+        ],
+        "title": "ContactDetail"
+      },
+      "ContactItem": {
+        "properties": {
+          "scid": {
+            "type": "string",
+            "title": "Scid"
+          },
+          "contact_id": {
+            "type": "string",
+            "title": "Contact Id"
+          },
+          "contact_execution_id": {
+            "type": "string",
+            "title": "Contact Execution Id"
+          },
+          "contact_type": {
+            "type": "string",
+            "title": "Contact Type"
+          },
+          "antenna": {
+            "type": "string",
+            "title": "Antenna"
+          },
+          "aos": {
+            "type": "string",
+            "title": "Aos"
+          },
+          "los": {
+            "type": "string",
+            "title": "Los"
+          },
+          "start_at": {
+            "type": "string",
+            "title": "Start At"
+          },
+          "stop_at": {
+            "type": "string",
+            "title": "Stop At"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "scheduled",
+              "active",
+              "complete",
+              "rejected",
+              "cancelled"
+            ],
+            "title": "State"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pass",
+                  "fail"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "cancelled_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancelled At"
+          },
+          "schedule_version": {
+            "type": "integer",
+            "title": "Schedule Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scid",
+          "contact_id",
+          "contact_execution_id",
+          "contact_type",
+          "antenna",
+          "aos",
+          "los",
+          "start_at",
+          "stop_at",
+          "state",
+          "schedule_version"
+        ],
+        "title": "ContactItem",
+        "description": "One contact execution; fields without a value are left out."
+      },
+      "ContactList": {
+        "properties": {
+          "contacts": {
+            "items": {
+              "$ref": "#/components/schemas/ContactItem"
+            },
+            "type": "array",
+            "title": "Contacts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "contacts"
+        ],
+        "title": "ContactList"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
       },
       "Health": {
         "properties": {
@@ -197,6 +800,272 @@
           "checks"
         ],
         "title": "Readiness"
+      },
+      "SpacecraftList": {
+        "properties": {
+          "spacecraft": {
+            "items": {
+              "$ref": "#/components/schemas/SpacecraftView"
+            },
+            "type": "array",
+            "title": "Spacecraft"
+          }
+        },
+        "type": "object",
+        "required": [
+          "spacecraft"
+        ],
+        "title": "SpacecraftList"
+      },
+      "SpacecraftView": {
+        "properties": {
+          "scid": {
+            "type": "string",
+            "title": "Scid"
+          },
+          "passplan_mode": {
+            "type": "string",
+            "title": "Passplan Mode"
+          },
+          "dynamic_list_mode": {
+            "type": "string",
+            "title": "Dynamic List Mode"
+          },
+          "paused": {
+            "type": "boolean",
+            "title": "Paused"
+          },
+          "schedule_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Version"
+          },
+          "list_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "List Version"
+          },
+          "commanding": {
+            "type": "string",
+            "title": "Commanding"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scid",
+          "passplan_mode",
+          "dynamic_list_mode",
+          "paused",
+          "commanding"
+        ],
+        "title": "SpacecraftView"
+      },
+      "TaskView": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
+          },
+          "activity_id": {
+            "type": "string",
+            "title": "Activity Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "template",
+              "dynamic"
+            ],
+            "title": "Kind"
+          },
+          "procedure_id": {
+            "type": "string",
+            "title": "Procedure Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "starting",
+              "running",
+              "cancelling",
+              "complete"
+            ],
+            "title": "State"
+          },
+          "execution_id": {
+            "type": "string",
+            "title": "Execution Id"
+          },
+          "executions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Executions"
+          },
+          "step": {
+            "type": "integer",
+            "title": "Step"
+          },
+          "step_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Count"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pass",
+                  "fail",
+                  "cancelled"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "failed_step": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Step"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "bound": {
+            "type": "string",
+            "title": "Bound"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "activity_id",
+          "kind",
+          "procedure_id",
+          "state",
+          "execution_id",
+          "executions",
+          "step",
+          "bound"
+        ],
+        "title": "TaskView"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "Window": {
+        "properties": {
+          "start": {
+            "type": "string",
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "title": "End"
+          }
+        },
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "Window"
       }
     }
   }
