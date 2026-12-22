@@ -181,6 +181,19 @@ Requests are logged as `request-handled` by the shared middleware; `/events` str
 logged once, when they end. Events the UI can't read are logged by the shared consumer as
 `event-ignored` (`invalid-envelope` or `handler-failed`).
 
+### 3.5 Actions of increment 7 (restarts, scenario faults)
+
+| `event.action` | Level | Application | When |
+|---|---|---|---|
+| `consumer-resumed` | info | every application | A consumer's partitions were assigned (at start, and again after a rebalance). One line per topic: `labels.topic`, `details.consumer` (the consumer's name) and `details.offsets`, an object mapping each partition (as a string, `"0"`) to the offset of the first event the consumer reads there. `event.outcome` `unknown` (warn) if a group consumer couldn't read its positions within 5 s |
+| `fault-posted` | info | sim-clock | The scenario runner posted a scripted fault and the target answered 2xx. `details`: `index`, `target`, `kind`, `at`, `posted_at` (simulated) and the target's `fault_id` |
+| `fault-not-posted` | warn the first time, then debug | sim-clock | A post failed (no answer, 5xx, 408, 409 or 429); it is retried with backoff. `event.reason` `no-answer` or `status-<code>`; `details` as above plus `attempt` and `error` |
+| `fault-rejected` | error | sim-clock | The target refused the fault with another 4xx (422: a bad body; 404: an unknown vehicle). Not retried; the entry is `rejected`. `event.reason` `status-<code>` |
+| `clock-recovered` | warn | sim-clock | Redis had no anchor at start, so sim-clock took the latest one from the compacted clock topic (design.md §6.8) |
+
+`details` is ECS `flattened`: values are strings, numbers, booleans, or objects and lists of
+them (`details.offsets`).
+
 **Never logged:** passwords, tokens, connection strings, request or event bodies, and the
 values of procedure arguments (their names are fine). The shared logger accepts only the
 fields in §2 and drops the rest.

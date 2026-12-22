@@ -24,6 +24,11 @@ APP_RULES='-@all +@read +@write +@keyspace +@transaction +@connection +@hash +@s
              mission-planning command-control ground spacecraft; do
     echo "user $app on #$(hash "$(password_of "$app")") resetkeys ~$app:* resetchannels $APP_RULES"
   done
+  # Optional, for tests and operators only (TC-47, TC-59): may list, inspect and empty every
+  # key, but not write one. Off unless REDIS_OPS_PASSWORD is set.
+  if [ -n "${REDIS_OPS_PASSWORD:-}" ]; then
+    echo "user ops on #$(hash "$REDIS_OPS_PASSWORD") resetkeys ~* resetchannels -@all +@read +@connection +scan +keys +type +ttl +pttl +object +flushall +flushdb +info +acl|whoami"
+  fi
 } >"$ACL"
 
 exec redis-server \

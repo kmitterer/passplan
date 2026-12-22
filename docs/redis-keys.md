@@ -14,6 +14,9 @@ Pattern: `<service>:<entity>:<id>[:<attribute>]`, from general to specific.
   Index sets are the exception and are plural: `contacts:active`.
 - **IDs come from events and requests, so they are checked before use:** letters, digits,
   `-`, `_` and `.`, at most 64 characters. Anything else is rejected.
+- **The `ops` user** (optional, for tests and operators: off unless `REDIS_OPS_PASSWORD` is
+  set) may list, read and empty every key (`SCAN`, `TYPE`, `TTL`, `FLUSHALL`), but write
+  none. The applications never use it.
 - No personal data or secrets in keys. No environment name: each environment has its own
   Redis.
 - **Keys are built only in one module,** `libs/service-kit/src/service_kit/redis_keys.py`.
@@ -103,7 +106,11 @@ restarted, except where stated.
 | `ground:schedules` | hash: SCID → latest contact schedule (JSON) | None | schedule consumer | Read the compacted topic again |
 | `ground:contact:{contact_id}` | hash: SCID, antenna, AOS, LOS and when the signal was acquired and lost | 1 h once lost | link model | A signal may be published again |
 | `ground:contacts:acquired` | set: contact IDs acquired and not yet lost | None | link model | A lose signal may be missed after a restart |
-| `sim-clock:clock:anchor` | hash: epoch, wall-clock anchor, speed, paused | None | clock | Restart the scenario |
+| `sim-clock:clock:anchor` | hash: epoch, wall-clock anchor, speed, paused | None | clock | Read again at start from the compacted clock topic (its latest anchor), so time continues |
+| `sim-clock:faults:posted` | set: indices of the scenario runner's entries posted (a 2xx from the target) | None | scenario runner | Entries already due are posted again at the next start |
+| `sim-clock:faults:posted-at` | hash: entry index → when it was posted (simulated, RFC 3339) | None | scenario runner, with the set above in one `MULTI`/`EXEC` | `posted_at` left out of `GET /v1/scenario/faults` |
+| `sim-clock:faults:rejected` | set: indices of entries the target refused with a 4xx (not retried) | None | scenario runner | Posted (and refused) again at the next start |
+| `sim-clock:faults:added` | list: entries added with `POST /v1/scenario/faults`, JSON `{at, target, fault}`, in order | None | sim-clock API | Lost: only the scenario file's entries remain |
 | `{service}:offset:{topic}:{partition}` | string: last event applied | None | every consumer | Read compacted topics again; continue others from now |
 
 A Python procedure can't resume halfway through. When command-control restarts, it
@@ -113,6 +120,10 @@ cancel passplan-executive is waiting for. An execution's final state is saved be
 `task.finish` is published, and its ID leaves `executions:active` only after that, so a
 complete one still in the set had its finish saved but perhaps not published: the restart
 publishes it as recorded (at least once).
+
+The scenario runner numbers its entries: the scenario file's from 0, then the added ones in
+the order they were added (design.md §6.8). It reads the four `faults` keys only at start and
+keeps them in memory while it runs.
 
 Each emulator saves the offset of every partition it consumes (`{service}:offset:...`) in the
 same `MULTI`/`EXEC` as the state the event changed (ground's gates save it after forwarding), and starts after it: command-control for

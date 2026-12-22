@@ -161,6 +161,11 @@ class FakeRedis:
         for value in values:
             target.insert(0, value)
 
+    async def rpush(self, name: str, *values: str) -> int:
+        self._check()
+        self.lists.setdefault(name, []).extend(values)
+        return len(self.lists[name])
+
     async def llen(self, name: str) -> int:
         self._check()
         return len(self.lists.get(name, []))
