@@ -241,7 +241,8 @@ def test_tc59_every_redis_key_matches_one_catalog_pattern(
 def test_tc59_an_application_is_refused_another_applications_prefix(stack_ready: None) -> None:
     """Each application's Redis user (inside the redis container; its password never leaves
     it) can reach its own prefix, and is refused a read and a delete under the next
-    application's prefix (keys `<app>:zz-test:probe`, which never exist)."""
+    application's prefix (keys `<app>:zz-test:probe`, which never exist). The read-only
+    `inspector` user is refused both too: it may read key metadata only (design.md §6.8)."""
     problems: list[str] = []
     apps = config.APPS
     for i, app in enumerate(apps):
@@ -253,4 +254,8 @@ def test_tc59_an_application_is_refused_another_applications_prefix(stack_ready:
             out = hardening.as_app(app, command, f"{other}:zz-test:probe")
             if "NOPERM" not in out:
                 problems.append(f"{app}: {command} under {other}'s prefix answered {out[:80]!r}")
+    for command in ("GET", "DEL"):
+        out = hardening.as_inspector(command, f"{apps[0]}:zz-test:probe")
+        if "NOPERM" not in out:
+            problems.append(f"inspector: {command} answered {out[:80]!r}, expected NOPERM")
     assert not problems, "\n".join(problems)

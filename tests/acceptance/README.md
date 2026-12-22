@@ -78,8 +78,8 @@ Since increment 7 the tests harden the stack (design.md §6.8). `support/hardeni
 everything the spec leaves open for it (its `ASSUMED`): sim-clock's scenario faults
 (`POST`/`GET /v1/scenario/faults`; the fixture `scenario_faults` waits until a test's entries
 are posted, then clears the emulators), the `consumer-resumed` offsets, Kafka end offsets,
-listing every Redis key from a copy of Redis's append-only file in a throwaway container of
-the same image (no network, nothing pulled), redis-keys.md read as patterns, the compared
+listing every Redis key as the read-only `inspector` user (its password read from the
+compose .env file and passed on stdin), redis-keys.md read as patterns, the compared
 `(contact_id, activity_id, procedure_id, result, grade)` tuples, peak memory, clean
 restarts of the stack, and seeded speed plans. TC-44, TC-46 and TC-47 kill, stop or restart
 applications and TC-51 removes the stack's volumes twice (`destructive`; TC-51 is also

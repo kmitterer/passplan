@@ -27,7 +27,7 @@ before it acts, and checks sim-clock's `fault-posted` log line for the target an
 | prompt step 1 | `task.prompt` with the fault's text (then cancelled) |
 | stall begin 20 s | `task.begin` at least 20 s (simulated) after the `task.execute` |
 | overrun 30 s | `task.finish` at least 31 s after `task.begin` (the script takes 1 s) |
-| ignore-cancel | no `task.finish` `cancelled` after the `task.cancel` (the script runs 40 s) |
+| ignore-cancel | despite the `task.cancel`, one `task.finish` pass at its natural end (D-22) |
 | no-link | no `signal.acquire` for the contact |
 | drop-early 20 s | `signal.lose` at LOS - 20 s |
 | late-aos 15 s | `signal.acquire` at AOS + 15 s |
@@ -156,15 +156,27 @@ def _overrun(t: kafka.Tap, exe: cc.Execution) -> list[str]:
 
 
 def _ignore_cancel(t: kafka.Tap, exe: cc.Execution) -> list[str]:
-    if cc.wait_type(t, exe, names.TASK_BEGIN, cc.BEGIN_WITHIN_REAL_S + 2) is None:
+    """D-22: the cancel is ignored; the procedure runs to its natural end and reports its
+    real result (pass)."""
+    begin = cc.wait_type(t, exe, names.TASK_BEGIN, cc.BEGIN_WITHIN_REAL_S + 2)
+    if begin is None:
         return ["ignore-cancel: no task.begin"]
     cc.cancel(exe)
-    # Well past the 2 s (real) unwind limit and the script's own end (40 s simulated).
-    time.sleep(simtime.real_s(IGNORED_RUN_S) - 5)
+    fin = cc.wait_finish(t, exe, simtime.real_s(IGNORED_RUN_S + 30))
+    if fin is None:
+        return ["ignore-cancel: no task.finish after the script's natural end"]
+    p: list[str] = []
+    took = cc.gap_s(begin, fin)
+    if took < IGNORED_RUN_S - TOL:
+        p.append(f"ignore-cancel: finished {took:.1f} s after task.begin, before its natural end")
+    if fin.data.get("result") != "pass":
+        p.append(
+            f"ignore-cancel: finished {fin.data.get('result')!r}, expected its real result pass"
+        )
     finishes = t.records(cc.of(exe, names.TASK_FINISH))
-    if any(r.data.get("result") == "cancelled" for r in finishes):
-        return ["ignore-cancel: the execution confirmed the cancel (task.finish cancelled)"]
-    return []
+    if len(finishes) != 1:
+        p.append(f"ignore-cancel: {len(finishes)} task.finish, expected one")
+    return p
 
 
 CC_CHECKS: dict[str, Callable[[kafka.Tap, cc.Execution], list[str]]] = {

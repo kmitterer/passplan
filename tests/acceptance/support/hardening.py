@@ -5,42 +5,38 @@ speed changes, from outside.
 `ASSUMED`, reported to the lead), so it can be aligned with the builder's report. A test
 never spells one of these routes, fields or log codes itself.
 
-Fixed by the spec (design.md §6.7, §6.8, §10.1; redis-keys.md; test-cases.md):
+Fixed by the spec (design.md §6.7, §6.8 including "Settled with the verifier", §10.1;
+redis-keys.md; test-cases.md; v1-build-log.md D-21, D-22):
 - a scenario fault entry is `{at: <RFC 3339 simulated time>, target: command-control |
   ground | spacecraft, fault: {<a §6.7 body>}}`; sim-clock posts `fault` to the target's
   `POST /v1/faults` once simulated time reaches `at`, once per entry; it logs `fault-posted`
-  with the target and kind;
-- `POST /v1/scenario/faults` on sim-clock appends one entry; `GET /v1/scenario/faults` lists
-  every entry with `state` (`pending` or `posted`) and `posted_at`;
-- every consumer logs `consumer-resumed` at start with each partition's starting offset in
-  `details.offsets`;
-- Redis keys follow docs/redis-keys.md (pattern, type, TTL); each application's ACL user
-  reaches only its own prefix;
+  with the target and kind in `details`;
+- `POST /v1/scenario/faults` on sim-clock appends one entry and answers 201 with it; a bad
+  entry is 422; `GET` answers `{"faults": [{at, target, fault, state, posted_at}]}` with
+  `state` `pending` or `posted`; entries can't be removed, so the tests add only entries
+  that fall due within seconds and, in teardown, wait until they are posted before
+  clearing the emulators;
+- every consumer logs `consumer-resumed` at start with `details.offsets` mapping
+  `"<topic>:<partition>"` to the next offset it reads; sim-clock consumes no topic;
+- Redis keys follow docs/redis-keys.md (pattern, type, TTL; the emulators' `{service}:offset`
+  row means the emulators only); each application's ACL user reaches only its own prefix;
+  the read-only `inspector` user may only SCAN, TYPE, PTTL, TTL, EXISTS and DBSIZE, so keys
+  are listed without reading values;
+- `ignore-cancel`: the procedure runs to its natural end and reports its real result;
 - determinism is compared on `(contact_id, activity_id, procedure_id, result, grade)`;
 - footprint: each container's peak memory and image size against §10.1 (128 MB per
   emulator, 3 GB for the demo); failing only above 4 cores and 8 GB.
 
 Assumed (`ASSUMED`):
-- `POST /v1/scenario/faults` answers 201 (any 2xx is accepted) and `GET` answers
-  `{"faults": [...]}`; each listed entry carries `at`, `target`, `fault`, `state` and
-  `posted_at` (null while pending). An entry is found again by its `at`, `target` and
-  `fault`. Entries can't be removed, so the tests add only entries that fall due within
-  seconds and, in teardown, wait until they are posted before clearing the emulators.
-- `fault-posted` and `consumer-resumed` are `event.action` codes (design.md §6.6); the
-  target and kind of `fault-posted` are in `details` (`target`, `kind`) or `labels`.
-- `details.offsets` is one of: `{"<topic>:<partition>": offset}`, `{"<topic>": {"<partition>":
-  offset}}` or `[{"topic", "partition", "offset"}]`; the offset is the next one the consumer
-  reads (the saved position + 1, or where it starts without one).
-- Every application but sim-clock consumes events (sim-clock only publishes).
-- "Every key in Redis is listed" without an admin user (the default user is off and the
-  application users may not SCAN): the test copies the Redis volume into a throwaway
-  container of the same image, with no network, starts a private server there on the copy
-  of the append-only file and lists each key with TYPE and PTTL. Nothing is downloaded
-  (`--pull never`) and the stack's Redis is not touched.
+- `inspector`'s password is `REDIS_PASSWORD_INSPECTOR` in the compose .env file (the
+  builder reports the name); the test reads it on the host and hands it to redis-cli in the
+  redis container on stdin.
+- An entry of `GET /v1/scenario/faults` is found again by its `at`, `target` and `fault`.
 - "Redis is emptied" (TC-47): every key of passplan-executive and passplan-ui is deleted
-  (as each application's own ACL user) while both are stopped; the emulators' keys stay,
-  because redis-keys.md §6 says the scenario must be restarted if sim-clock's anchor or
-  spacecraft's vehicles are lost.
+  (as each application's own ACL user) while both are stopped; the emulators' keys stay.
+- TC-46's 1,000 events are the sum of the end offsets of the stack's topics.
+- Each item of `GET /v1/contacts/{id}`'s `tasks` carries `task_id`, `activity_id`,
+  `execution_id` and `state`; the hold is `held`.
 - Peak memory: the container's cgroup v2 `memory.peak`, read with `docker exec`; the most
   `docker stats` showed over a short sampling where that file can't be read.
 """
@@ -51,7 +47,6 @@ import asyncio
 import contextlib
 import random
 import re
-import subprocess
 import threading
 import time
 from collections.abc import Iterator
@@ -72,7 +67,8 @@ from support import operator as op
 
 SIM_CLOCK = "sim-clock"
 SCENARIO_FAULTS = "/v1/scenario/faults"
-FAULTS_FIELD = "faults"  # [assumed] GET's list
+FAULTS_FIELD = "faults"  # GET's list
+CREATED = 201  # POST answers 201 with the entry
 PENDING, POSTED = "pending", "posted"
 FAULT_POSTED = "fault-posted"
 TARGETS = (names.COMMAND_CONTROL, names.GROUND, names.SPACECRAFT)
@@ -131,9 +127,15 @@ class ScenarioFaults:
     def add(self, at: datetime, target: str, fault: dict[str, Any]) -> dict[str, Any]:
         body = entry(at, target, fault)
         resp = post_scenario_fault(body)
-        assert resp.is_success, (
+        assert resp.status_code == CREATED, (
             f"POST {SCENARIO_FAULTS} {fault.get('kind')}: HTTP {resp.status_code} "
-            f"{resp.text[:200]!r} (design.md §6.8)"
+            f"{resp.text[:200]!r}, expected {CREATED} (design.md §6.8)"
+        )
+        answered = resp.json()
+        assert isinstance(answered, dict), f"POST {SCENARIO_FAULTS}: the answer isn't an object"
+        assert same_entry(answered, body), (
+            f"POST {SCENARIO_FAULTS} {fault.get('kind')}: the answer isn't the entry: "
+            f"{resp.text[:200]!r}"
         )
         self.added.append(body)
         self.targets.add(target)
@@ -196,29 +198,21 @@ def fault_posted_lines(lines: list[dict[str, Any]], target: str, kind: str) -> l
 # ---- consumer positions (design.md §6.8, TC-46) ----
 
 CONSUMER_RESUMED = "consumer-resumed"
-# [assumed] sim-clock consumes nothing; every other application has consumers.
+# sim-clock consumes no topic (design.md §6.8); every other application has consumers.
 CONSUMERS = [a for a in config.APPS if a != SIM_CLOCK]
 Partition = tuple[str, int]
 
 
 def offsets_of(details: Any) -> dict[Partition, int]:
-    """`details.offsets` of a `consumer-resumed` line, in any of the assumed shapes."""
+    """`details.offsets` of a `consumer-resumed` line: `{"<topic>:<partition>": next offset}`
+    (design.md §6.8). Anything else in it is left out, so a test finds no position."""
     raw = details.get("offsets") if isinstance(details, dict) else None
     out: dict[Partition, int] = {}
-    if isinstance(raw, list):
-        for x in raw:
-            if isinstance(x, dict) and isinstance(x.get("offset"), int):
-                out[(str(x.get("topic")), int(x.get("partition", 0)))] = int(x["offset"])
-    elif isinstance(raw, dict):
+    if isinstance(raw, dict):
         for k, v in raw.items():
-            if isinstance(v, dict):
-                for p, off in v.items():
-                    if isinstance(off, int) and str(p).isdigit():
-                        out[(str(k), int(p))] = off
-            elif isinstance(v, int) and ":" in str(k):
-                topic, _, p = str(k).rpartition(":")
-                if p.isdigit():
-                    out[(topic, int(p))] = v
+            topic, _, p = str(k).rpartition(":")
+            if topic and p.isdigit() and isinstance(v, int) and not isinstance(v, bool):
+                out[(topic, int(p))] = v
     return out
 
 
@@ -389,21 +383,55 @@ ID_RE = r"[A-Za-z0-9._-]{1,64}"  # redis-keys.md §1
 TYPES = {"hash": "hash", "sorted set": "zset", "set": "set", "string": "string", "list": "list"}
 JITTER = 1.10  # "up to 10% random extra time"
 
-_SNAPSHOT = r"""
-set -eu
-mkdir -p /tmp/copy
-cp -a /data/. /tmp/copy/
-redis-server --port 6399 --bind 127.0.0.1 --dir /tmp/copy --appendonly yes --save '' \
-  --daemonize yes --logfile /tmp/copy.log
-i=0
-until redis-cli -p 6399 ping 2>/dev/null | grep -q PONG; do
-  i=$((i + 1)); [ "$i" -gt 300 ] && exit 3; sleep 0.1
-done
-until redis-cli -p 6399 info persistence | grep -q '^loading:0'; do sleep 0.1; done
-redis-cli -p 6399 --scan | while IFS= read -r k; do
-  printf '%s\t%s\t%s\n' "$k" "$(redis-cli -p 6399 type "$k")" "$(redis-cli -p 6399 pttl "$k")"
+# The read-only `inspector` ACL user (design.md §6.8): SCAN, TYPE, PTTL, TTL, EXISTS and DBSIZE
+# on all keys, no values. Its password is read from the compose .env file on the host and
+# handed to redis-cli in the container on stdin, never on a command line.
+INSPECTOR = "inspector"
+INSPECTOR_PASSWORD_VAR = "REDIS_PASSWORD_INSPECTOR"  # [assumed] until the builder reports it
+_INSPECT = r"""
+IFS= read -r REDISCLI_AUTH
+export REDISCLI_AUTH
+c() { redis-cli --no-auth-warning --user inspector "$@" </dev/null; }
+if [ "$#" -gt 0 ]; then
+  c "$@"
+  exit
+fi
+c --scan | while IFS= read -r k; do
+  printf '%s\t%s\t%s\n' "$k" "$(c type "$k")" "$(c pttl "$k")"
 done
 """
+
+
+def env_file() -> Path:
+    if config.COMPOSE_ENV_FILE:
+        return Path(config.COMPOSE_ENV_FILE)
+    return config.COMPOSE_FILE.parent / ".env"
+
+
+def inspector_password() -> str:
+    """From the compose .env file (`make up` creates it from .env.example). Never printed."""
+    path = env_file()
+    assert path.is_file(), f"no {path.name} next to the compose file: run make up first"
+    for line in path.read_text(encoding="utf-8").splitlines():
+        name, sep, value = line.strip().partition("=")
+        if sep and name.strip() == INSPECTOR_PASSWORD_VAR:
+            return value.strip().strip("'\"")
+    raise AssertionError(f"{INSPECTOR_PASSWORD_VAR} is not in {path.name} (design.md §6.8)")
+
+
+def as_inspector(*args: str) -> str:
+    """Run redis-cli in the redis container as `inspector`: with `args`, one command;
+    without, every key as `name<TAB>type<TAB>pttl` lines. Returns the output."""
+    proc = compose.run(
+        "exec", "-T", config.REDIS_SERVICE, "sh", "-c", _INSPECT, "sh", *args,
+        input_text=inspector_password() + "\n",
+        timeout=300.0,
+        check=False,
+    )  # fmt: skip
+    if not args and proc.returncode != 0:
+        raise compose.ComposeError(f"listing Redis keys as {INSPECTOR} exited {proc.returncode}")
+    return (proc.stdout + proc.stderr).strip()
+
 
 # Runs inside the redis container as one application's ACL user. The password stays in the
 # container: only the variable's name is on the command line.
@@ -426,28 +454,10 @@ class RedisKey:
     pttl_ms: int  # -1: no expiry
 
 
-def redis_keys(sync_wait_real_s: float = 1.5) -> list[RedisKey]:
-    """Every key in Redis now, from a copy of its append-only file (`ASSUMED`). Waits
-    `sync_wait_real_s` first: the file is written every second (`appendfsync everysec`)."""
-    time.sleep(sync_wait_real_s)
-    st = compose.ps()[config.REDIS_SERVICE]
-    proc = subprocess.run(
-        [
-            "docker", "run", "--rm", "--pull", "never", "--network", "none",
-            "--user", "999:1000", "--volumes-from", f"{st.container_id}:ro",
-            "--entrypoint", "sh", st.image, "-c", _SNAPSHOT,
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=300,
-        check=False,
-    )  # fmt: skip
-    if proc.returncode != 0:
-        raise compose.ComposeError(f"listing Redis keys exited {proc.returncode}")
+def redis_keys() -> list[RedisKey]:
+    """Every key in Redis now, with its type and PTTL, listed by `inspector`."""
     out = []
-    for line in proc.stdout.splitlines():
+    for line in as_inspector().splitlines():
         parts = line.split("\t")
         if len(parts) == 3 and parts[2].lstrip("-").isdigit():
             out.append(RedisKey(parts[0], parts[1], int(parts[2])))
@@ -760,17 +770,11 @@ class Window:
 TC62_WINDOW = Window()  # filled by TC-62, read by the TC-56 and TC-59 checks after it
 
 ASSUMED = (
-    f"POST {SCENARIO_FAULTS} answers 2xx; GET answers {{{FAULTS_FIELD!r}: [...]}} with at, "
-    "target, fault, state, posted_at per entry; an entry is found by at, target and fault",
-    f"{FAULT_POSTED} and {CONSUMER_RESUMED} are event.action codes; fault-posted's target "
-    "and kind are in details (or labels)",
-    "details.offsets: {'topic:partition': n}, {'topic': {'partition': n}} or "
-    "[{topic, partition, offset}]; n is the next offset the consumer reads",
-    "sim-clock has no consumers; every other application logs consumer-resumed",
-    "Redis keys are listed from a copy of the append-only file in a throwaway container "
-    "of the same image (no admin user exists)",
+    f"inspector's password is {INSPECTOR_PASSWORD_VAR} in the compose .env file",
+    "a scenario fault entry is found again by its at, target and fault",
     "TC-47 empties passplan-executive's and passplan-ui's keys, not the emulators'",
-    f"peak memory is cgroup v2 {PEAK_FILE}, else the highest of a few docker stats samples",
     "TC-46's 1,000 events are counted over all the stack's topics",
-    f"GET /v1/contacts/{{id}}'s tasks items carry {', '.join(TASK_FIELDS)}",
+    f"GET /v1/contacts/{{id}}'s tasks items carry {', '.join(TASK_FIELDS)}; the hold is "
+    f"{op.HELD_FIELD!r}",
+    f"peak memory is cgroup v2 {PEAK_FILE}, else the highest of a few docker stats samples",
 )

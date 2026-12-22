@@ -1,11 +1,10 @@
 """TC-47 (REQ-062, REQ-705): Redis is emptied while passplan-executive and passplan-ui are
 stopped. Both rebuild; no contact, task, hold, prompt or list is lost.
 
-"Emptied" here: every key of passplan-executive and passplan-ui is deleted, by each
-application's own Redis user, while both are stopped; the emulators keep theirs
-(support/hardening.py `ASSUMED`; redis-keys.md §6: losing sim-clock's anchor or the
-vehicles means restarting the scenario). The keys are listed from a copy of Redis's
-append-only file, as in TC-59.
+"Emptied" (test-cases.md): every key of passplan-executive and passplan-ui is deleted, by
+each application's own Redis user, while both are stopped; the emulators keep theirs
+(redis-keys.md §6: losing sim-clock's anchor or the vehicles means restarting the
+scenario). The keys are listed by the read-only `inspector` user, as in TC-59.
 
 **Stand-in:** five spacecraft and templates of the tests' own (support/executive.py), at
 10x: A with a task running (a step every 10 s), B held during its running task, C with an
