@@ -858,6 +858,7 @@ async def test_cancel_while_running() -> None:
     await h.stop()
 
 
+@pytest.mark.req("REQ-064")
 async def test_cancel_waits_at_most_2_s_for_a_script_that_ignores_it() -> None:
     body = """
 try:
@@ -1009,6 +1010,7 @@ async def test_invalid_task_events_are_rejected_and_skipped(
 # ---------------------------------------------------------------------- restart
 
 
+@pytest.mark.req("REQ-064")
 async def test_restart_finishes_incomplete_executions() -> None:
     h = await started({"p": script("await ctx.send('NOOP')\nawait ctx.wait_for('x == 1', 60)", 2)})
     await h.execute("p")
@@ -1094,6 +1096,7 @@ async def test_the_final_state_is_saved_before_task_finish_is_published() -> Non
     await h.stop()
 
 
+@pytest.mark.req("REQ-064")
 async def test_a_restart_publishes_a_saved_but_unpublished_finish() -> None:
     h = Harness({})
     key = CommandControl.execution("e-7")
