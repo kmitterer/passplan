@@ -307,3 +307,13 @@ def test_each_executive_machine_and_activity_is_allocated_to_one_component() -> 
     machines = set(re.findall(r"\bstate def (\w+)", behavior)) - {"TaskExecutionStates"}
     actions = set(re.findall(r"\baction def (\w+)", activities))
     assert sorted(realized) == sorted(machines | actions)
+
+
+def test_sequence_diagrams_have_no_semicolons() -> None:
+    # In a Mermaid sequence diagram ";" ends a statement, so one inside a label or note
+    # breaks the whole diagram (GitHub shows a syntax error instead).
+    text = (gen.REPO / "docs" / "sequences.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"```mermaid\n(.*?)```", text, re.S)
+    assert blocks
+    bad = [line.strip() for block in blocks for line in block.splitlines() if ";" in line]
+    assert bad == []

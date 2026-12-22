@@ -705,5 +705,5 @@ sequenceDiagram
     Note over PE: no decision by contact 2's contact.start
     PE->>UI: passplan.alert.raise.v1 (approval-missing)
     UI-->>OL: shows alert
-    Note over PE: the activity stays listed; contact 3 gets a new request
+    Note over PE: the activity stays listed, and contact 3 gets a new request
 ```
