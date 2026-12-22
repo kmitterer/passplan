@@ -15,11 +15,16 @@ x-app: &app
   <<: *hardening
   user: "10001:10001"
   healthcheck:
+    # bash and /dev/tcp, not a Python process: that costs about 0.3 s of CPU each time, and
+    # inside the container's CPU quota it delays the application's own work (#18).
     test:
       - CMD
-      - python
+      - bash
       - -c
-      - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=2)"
+      - >-
+        exec 3<>/dev/tcp/127.0.0.1/8080
+        && printf 'GET /readyz HTTP/1.0\r\n\r\n' >&3
+        && read -r -t 2 _ code _ <&3 && [ "$$code" = 200 ]
     interval: 10s
     timeout: 4s
     start_period: 30s
@@ -217,7 +222,9 @@ services:
       <<: *infra-ready
     deploy:
       resources:
-        limits: {cpus: "0.25", memory: 128M}
+        # 0.5: at 60x with twelve vehicles transmitting it uses about a quarter of a core,
+        # and a 0.25 quota throttles it for up to 75 ms at a time, delaying frames (#18).
+        limits: {cpus: "0.5", memory: 128M}
 
   kafka:
     <<: *hardening
