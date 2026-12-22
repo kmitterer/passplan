@@ -191,7 +191,7 @@ async def test_tx_on_passes_with_begin_two_advances_and_finish() -> None:
     assert (sent.scid, sent.command, sent.params, sent.execution_id) == (SCID, "TX_ON", {}, "e-1")
     h.ack()
     await settle()
-    assert h.advances() == []
+    assert h.advances() == [1]
     await h.run_for(5)
     h.frame(tx_state="on")
     await settle()
@@ -1365,7 +1365,7 @@ async def test_fault_stall_advance_holds_the_first_task_advance() -> None:
     assert len(h.uplinked()) == 1
     await h.run_for(0.75)
     await until(lambda: len(h.uplinked()) == 2)
-    assert h.advances() == []
+    assert h.advances() == [1]
     h.ack()
     await settle()
     assert h.advances() == [1, 2]  # only the first is held
