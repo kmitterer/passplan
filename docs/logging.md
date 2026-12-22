@@ -77,7 +77,8 @@ A new field is added here first. IDs are strings in every application, including
 
 | `event.action` | Level | When |
 |---|---|---|
-| `event-rejected` | warn | An event's payload doesn't validate; it is skipped |
+| `event-ignored` | warn | A message isn't a CloudEvent (or has a type the topic doesn't carry); it is skipped. Every application |
+| `event-rejected` | warn | A CloudEvent's payload doesn't validate; it is skipped. Every application |
 | `execution-requested` | info | command-control accepted a `task.execute` |
 | `execution-duplicate` | info | A `task.execute` with an `execution_id` already known is ignored (REQ-030) |
 | `execution-begun` | info | The script loaded; `task.begin` published |
