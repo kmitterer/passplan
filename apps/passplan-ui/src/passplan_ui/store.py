@@ -270,6 +270,10 @@ class UiStore:
         raw = await self.redis.lrange(Keys.ALERTS_RECENT, 0, count - 1)
         return [json.loads(item) for item in raw]
 
+    async def alert_count(self) -> int:
+        count: int = await self.redis.llen(Keys.ALERTS_RECENT)
+        return count
+
     async def prompt_count(self) -> int:
         count: int = await self.redis.scard(Keys.PROMPTS_OPEN)
         return count

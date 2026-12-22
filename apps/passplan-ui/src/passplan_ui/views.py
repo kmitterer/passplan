@@ -107,7 +107,7 @@ async def _header(request: Request) -> dict[str, Any]:
         "speed": anchor.speed if anchor else None,
         "paused": anchor.paused if anchor else None,
         "prompts": await store.prompt_count(),
-        "alerts": len(await store.alerts()),
+        "alerts": await store.alert_count(),
         "path": request.url.path,
     }
 

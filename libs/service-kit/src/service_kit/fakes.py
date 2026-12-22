@@ -161,6 +161,10 @@ class FakeRedis:
         for value in values:
             target.insert(0, value)
 
+    async def llen(self, name: str) -> int:
+        self._check()
+        return len(self.lists.get(name, []))
+
     async def lrange(self, name: str, start: int, end: int) -> list[str]:
         self._check()
         items = self.lists.get(name, [])
