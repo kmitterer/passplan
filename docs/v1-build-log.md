@@ -30,6 +30,8 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | D-12 | 6 | Operator requests answer 200 / 403 / 404 / 409 with a reason code; refused requests change nothing and are not recorded as operator actions | design.md §4.9 |
 | D-13 | 5 | Accepted builder choices: forecasts are published directly (not through the outbox; they can be recomputed) and recomputed 0.1 s after a change; the UI re-reads a contact from passplan-executive on each contact or task event; htmx 2.0.4 and its SSE extension 2.2.2 are vendored from their official releases with SHA-256 | apps/passplan-ui |
 | D-14 | 6 | Operator request bodies, reason-code precedence, record fields, fault semantics and UI names fixed as the verifier proposed; §4.4 corrected: an `spc-load` expires when its day ends, not starts (REQ-027, BD-54) | design.md §4.4, §4.9 |
+| D-15 | 6 | `GET /v1/spacecraft` `schedule_version` is the version the spacecraft reports (REQ-011, BD-36: a load counts only once it passes); Mission Planning's version is `contact_schedule_version`. UI buttons are never hidden by role; a 403 is shown instead. Emulator faults are flat bodies; `ignore-cancel` holds the finish until `clear` | design.md §7.1, apps |
+| D-16 | 6 | A known simclock race (`wait_event` swallowing a task cancel) is fixed in increment 6 rather than left for hardening | libs/simclock |
 
 ## Test case corrections
 
