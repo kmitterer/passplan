@@ -314,6 +314,26 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
   `spc-load` checks, contact requests, operator-action records and every operator
   `POST`/`PUT` route. Until increment 5 a `command-control.task.prompt` is logged and the
   task waits for its bound.
+- **Settled with the verifier (phase 1):**
+  - `GET /v1/contacts?view=&scid=&from=&to=` returns `{"contacts": [...]}`; each item has
+    `scid`, `contact_id`, `contact_execution_id`, `contact_type`, `antenna`, `aos`, `los`,
+    `start_at`, `stop_at`, `state` (the model's state names, plus `rejected` and
+    `cancelled`), `result`, `reason`. `GET /v1/contacts/{contact_id}` adds `dynamic_window`
+    `{start, end}`, `activities` (`activity_id`, `kind`, `procedure_id`, `arguments`,
+    `earliest_start`, `expected_duration_s`, `state`, `result`, `reason`) and `tasks`.
+    `upcoming` is every `scheduled` contact, `from`/`to` filter on AOS.
+  - Schedules for any valid SCID are accepted; a new spacecraft starts in the automated
+    modes.
+  - A contact left out of a new schedule stays readable with state `cancelled`, `reason`
+    `schedule-replaced` and `cancelled_at`; it leaves `upcoming` (REQ-060's time, actor and
+    reason, without an event, BD-82).
+  - Time fit uses REQ-022's margin of 5 s: `now + expected_duration_s + 5 s ≤ bound`.
+  - LOS-phase template activities start no earlier than the end of the dynamic window.
+  - Of two overlapping contacts the later AOS is rejected (BD-09).
+  - Telemetry age is measured from the report's `sampled_at`.
+  - The outbox hold is not saved: a restarted passplan-executive publishes its pending rows.
+  - `tx-on` has no constraint (no telemetry is fresh before the transmitter is on);
+    `health-check` carries `battery_soc >= 20` instead.
 - **Fault hook for TC-45:** `POST /v1/faults` with `{"kind": "hold-outbox"}` stops the outbox
   relay from publishing (rows still commit), and `{"kind": "release-outbox"}` starts it again;
   422 for another kind. The route exists only when `FAULTS_ENABLED=true`, which the Compose
@@ -517,9 +537,9 @@ faults: []                     # increment 7
 | Procedure | Scope | Expected (s) | Hazardous | Constraints | Used by | Steps (`STEPS`) | Typical run (s) |
 |---|---|---|---|---|---|---|---|
 | `gep-check` | ground | 10 | no | | templates | `GEP_CHECK`; `gep_ready == true` (8 s) | 5 |
-| `tx-on` | spacecraft | 20 | no | `battery_soc >= 20` | nominal, blind-acquisition | `TX_ON`; `tx_state == 'on'` (10 s) | 7 |
+| `tx-on` | spacecraft | 20 | no | none (no fresh telemetry before the transmitter is on) | nominal, blind-acquisition | `TX_ON`; `tx_state == 'on'` (10 s) | 7 |
 | `no-operation` | spacecraft | 10 | no | | templates | `NOOP` | 0 to 2 |
-| `health-check` | spacecraft | 20 | no | | templates | `battery_soc >= 10`; `safe_mode == false`; `temperature_c < 50`; `storage_used_pct < 95` (8 s each) | 2 to 8 |
+| `health-check` | spacecraft | 20 | no | `battery_soc >= 20` | templates | `battery_soc >= 10`; `safe_mode == false`; `temperature_c < 50`; `storage_used_pct < 95` (8 s each) | 2 to 8 |
 | `tx-off` | spacecraft | 15 | no | | nominal, blind-acquisition | `TX_OFF`; `tx_state == 'off'` (10 s) | 3 |
 | `archive-telemetry` | ground | 20 | no | | templates | `ARCHIVE_TELEMETRY`; `archive_done == true` (15 s) | 10 |
 | `spc-load` | spacecraft | 60 | no | `battery_soc >= 30` | daily load (dynamic) | `LOAD_SPC`; `schedule_version == <argument>` (45 s) | 30 |
