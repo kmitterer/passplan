@@ -144,8 +144,9 @@ services:
       <<: *infra-ready
     deploy:
       resources:
-        # 0.1: about 0.003 core at 30x; 0.15 went to ground (#26)
-        limits: {cpus: "0.1", memory: 128M}
+        # 0.2: it averages about 0.004 core, but at 0.1 (10 ms per 100 ms period) its bursts
+        # were throttled and GET /v1/clock took over 2 s (#27); 0.05 went to ground (#26)
+        limits: {cpus: "0.2", memory: 128M}
 
   mission-planning:
     <<: *app
@@ -210,8 +211,9 @@ services:
       <<: *infra-ready
     deploy:
       resources:
-        # 0.5: it relays every frame; at 0.25 CFS throttling held frames 0.4-0.5 s (#26)
-        limits: {cpus: "0.5", memory: 128M}
+        # 0.4: it relays every frame (peak about 0.25 core at 30x); at 0.25 CFS throttling
+        # held frames 0.4-0.5 s (#26); 0.1 of the 0.5 went back to sim-clock (#27)
+        limits: {cpus: "0.4", memory: 128M}
 
   spacecraft:
     <<: *app
