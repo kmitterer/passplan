@@ -69,6 +69,8 @@ def test_tc03_an_overlapping_contact_is_rejected_with_an_alert(
             )
         if not r.data.get("contact_execution_id"):
             problems.append("contact.reject has no contact_execution_id")
+        if r.data.get("reason") != "overlap":
+            problems.append(f"contact.reject reason {r.data.get('reason')!r}, expected 'overlap'")
     if len(alerts) != 1:
         problems.append(f"{len(alerts)} alert.raise with code contact-rejected, expected one")
     else:

@@ -99,10 +99,17 @@ STEPS = {  # design.md §6.2
 HEATER = [{"state": "on"}, {"state": "off"}]
 
 
+# simulated: the checks after contact.stop take about a minute at 10x; the next contact's
+# tx-on comes at its AOS + 30 s
+NEXT_GAP_S = 180
+
+
 def _pick(now: datetime) -> rf.Contact:
     """The next `nominal` contact, AOS at least LEAD_S ahead, of a spacecraft whose
-    transmitter is off and with no other contact of it before or running; one whose list is
-    empty if there is one among the next twelve."""
+    transmitter is off, with no other contact of it before or running, and none starting
+    until NEXT_GAP_S after its `contact.stop` (passplan-executive runs that next contact too:
+    its `tx-on` would bring frames and leave the transmitter on before the checks end); one
+    whose list is empty if there is one among the next twelve."""
     off = {s for s, v in rf.vehicles().items() if v.get("tx_state") == "off"}
     contacts = rf.real_contacts()
 
@@ -113,6 +120,10 @@ def _pick(now: datetime) -> rf.Contact:
             and c.aos >= now + timedelta(seconds=LEAD_S)
             and not any(
                 o.scid == c.scid and o.aos < c.aos and ex.stop_at(o) > now for o in contacts
+            )
+            and not any(
+                o.scid == c.scid and c.aos < o.aos < ex.stop_at(c) + timedelta(seconds=NEXT_GAP_S)
+                for o in contacts
             )
         )
 
@@ -387,6 +398,8 @@ def _rf_problems(t: kafka.Tap, c: rf.Contact) -> list[str]:
                 f"antenna {g.data.get('antenna')!r}"
             )
         mine = [r for r in reports if r.data.get("sampled_at") == (f.value or {}).get("time")]
+        if len(mine) > 1:  # a frame sent at once after a command can share the time
+            mine = [r for r in mine if r.data.get("values") == rf.frame_values(f)]
         if len(mine) != 1 or mine[0].data.get("values") != rf.frame_values(f):
             p.append(f"frame {seq}: {len(mine)} reports, or values that differ")
     on = [f for f in frames if rf.frame_values(f).get("tx_state") == "on"]

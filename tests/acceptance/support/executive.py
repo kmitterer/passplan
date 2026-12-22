@@ -150,9 +150,13 @@ WORK = _HEADER + textwrap.dedent(
 ).lstrip("\n")
 
 # Doesn't unwind when cancelled: command-control finishes it as cancelled only after its 2 s
-# (real) unwind limit (§6.3), which leaves time for a pass to be reported first (TC-17).
+# (real) unwind limit (§6.3), which leaves time for a pass to be reported first (TC-17). The
+# `finally` waits in real time with asyncio: `ctx.sleep` raises at once in a cancelled
+# execution. 10 s real outlasts the limit and doesn't leave the script running for long.
 STUBBORN = _HEADER + textwrap.dedent(
     """
+    import asyncio
+
     STEPS = 1
 
 
@@ -160,7 +164,7 @@ STUBBORN = _HEADER + textwrap.dedent(
         try:
             await ctx.sleep(float(args.get("sleep_s", 3600)))
         finally:
-            await ctx.sleep(3600)
+            await asyncio.sleep(10)
         await ctx.send("GEP_CHECK")
     """
 ).lstrip("\n")
