@@ -130,3 +130,103 @@ def test_structure_edges_follow_the_data() -> None:
         ("ground", "ui", "HTTP", True),
     ]
     assert {c.group for c in structure.connections} == {"Group"}
+
+
+def test_every_action_def_and_use_case_of_the_model_is_drawn() -> None:
+    activities_text = gen.ACTIVITIES.read_text(encoding="utf-8")
+    activities = gen.parse_activities(activities_text)
+    assert [a.name for a in activities] == re.findall(
+        r"\baction def (\w+)", gen.strip_comments(activities_text)
+    )
+    use_cases_text = gen.USECASES.read_text(encoding="utf-8")
+    use_cases = gen.parse_use_cases(use_cases_text)
+    assert [uc.uc_id for uc in use_cases] == re.findall(r"<'(UC-\d+)'>", use_cases_text)
+    assert all(uc.actors and uc.os_refs for uc in use_cases)
+
+
+ACTIVITY = """
+    action def Sample {
+        doc /* A sample activity; UC-99. */
+        attribute ok : Boolean { doc /* All is well. */ }
+        first start;
+        then action prepare { doc /* Get ready. */ }
+        then decide fine;
+            if ok then finish;
+            else retry;
+        action retry;
+        then joined;
+        action finish;
+        then joined;
+        merge joined;
+        then done;
+    }
+"""
+
+
+def test_reads_actions_decisions_merges_and_guards() -> None:
+    (activity,) = gen.parse_activities(ACTIVITY)
+    assert activity.doc == "A sample activity; UC-99."
+    kinds = {n.name: n.kind for n in activity.nodes.values()}
+    assert kinds == {
+        "start": "start",
+        "done": "done",
+        "prepare": "action",
+        "fine": "decide",
+        "retry": "action",
+        "finish": "action",
+        "joined": "merge",
+    }
+    assert activity.nodes["prepare"].doc == "Get ready."
+    assert [(f.source, f.target, f.guard) for f in activity.flows] == [
+        ("start", "prepare", ""),
+        ("prepare", "fine", ""),
+        ("fine", "finish", "ok"),
+        ("fine", "retry", "else"),
+        ("retry", "joined", ""),
+        ("finish", "joined", ""),
+        ("joined", "done", ""),
+    ]
+    assert activity.guards == {"ok": "All is well."}
+    diagram = gen.render_activity(activity)
+    assert 'n_fine{"fine?"}' in diagram
+    assert "n_fine -->|ok| n_finish" in diagram
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        ("first start; then decide d; then done;", "needs if/else"),
+        ("first start; then action a; then nowhere;", "no node 'nowhere'"),
+        ("first start; then action a; then done; action b;", "nothing leads to 'b'"),
+        ("first start; then action a; then done; then action b;", "no node before"),
+        ("first start; then action a; if x then done;", "not a decision"),
+    ],
+)
+def test_an_activity_outside_the_style_fails_loudly(body: str, error: str) -> None:
+    with pytest.raises(ValueError, match=error):
+        gen.parse_activities(f"action def Bad {{ {body} }}")
+
+
+def test_use_cases_are_grouped_by_subject_with_their_actors() -> None:
+    structure = gen.parse_structure(gen.STRUCTURE.read_text(encoding="utf-8"))
+    (uc,) = gen.parse_use_cases(
+        """use case def <'UC-98'> HoldTheLine {
+            doc /* Hold it. */
+            @ConopsTrace { refs = "OS-98"; }
+            subject passplanExecutive : PassPlanExecutive;
+            actor opsLead : OpsLead;
+            actor ground : GroundEmulator;
+        }"""
+    )
+    assert (uc.uc_id, uc.name, uc.os_refs, uc.subject) == (
+        "UC-98",
+        "HoldTheLine",
+        ["OS-98"],
+        "PassPlanExecutive",
+    )
+    doc = gen.render_use_cases_doc([uc], structure, {"OS-98": ["Seq"]}, [])
+    assert 'a_OpsLead["«person»<br/>Ops lead"]' in doc
+    assert 'a_GroundEmulator["ground"]' in doc
+    assert (
+        "| UC-98 | Hold the line | passplan-executive | Ops lead, ground | OS-98 | Seq |  |" in doc
+    )

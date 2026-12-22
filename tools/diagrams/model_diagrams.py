@@ -1,11 +1,13 @@
-"""Draw the model's state machines and structure as Mermaid, straight from model/*.sysml.
+"""Draw the model's state machines, structure, activities and use cases as Mermaid,
+straight from model/*.sysml.
 
-Writes docs/state-machines.md (from behavior.sysml) and docs/structure.md (from
-structure.sysml). The documents are generated, never edited by hand: a unit test
+Writes docs/state-machines.md (from behavior.sysml), docs/structure.md (from
+structure.sysml), docs/activities.md (from activities.sysml) and docs/use-cases.md (from
+usecases.sysml). The documents are generated, never edited by hand: a unit test
 (tests/tools/test_model_diagrams.py) fails when they no longer match the model.
 
-    python tools/diagrams/model_diagrams.py           # write both documents
-    python tools/diagrams/model_diagrams.py --check   # exit 1 if either is stale
+    python tools/diagrams/model_diagrams.py           # write the documents
+    python tools/diagrams/model_diagrams.py --check   # exit 1 if any is stale
 
 The parser reads only the subset of SysML v2 textual notation the model uses for these
 views; anything it can't resolve raises ValueError, so a new construct fails loudly
@@ -586,12 +588,372 @@ def render_structure_doc(s: Structure) -> str:
 # ================================================================ entry point
 
 
+# ================================================================ activities
+
+ACTIVITIES = REPO / "model" / "activities.sysml"
+USECASES = REPO / "model" / "usecases.sysml"
+ACTIVITIES_DOC = REPO / "docs" / "activities.md"
+USECASES_DOC = REPO / "docs" / "use-cases.md"
+
+
+@dataclass
+class Node:
+    name: str
+    kind: str  # "start", "done", "action", "decide" or "merge"
+    doc: str = ""
+
+
+@dataclass
+class Flow:
+    source: str
+    target: str
+    guard: str  # "" for an unconditional succession, "else" for a decision's else
+
+
+@dataclass
+class Activity:
+    name: str
+    doc: str
+    nodes: dict[str, Node]
+    flows: list[Flow]
+    guards: dict[str, str]  # attribute -> doc
+
+
+_ATTRIBUTE = re.compile(r"attribute\s+(\w+)\s*:\s*\w+\s*$")
+_STATEMENTS = [
+    ("first", re.compile(r"first\s+start$")),
+    ("then-node", re.compile(r"then\s+(action|decide|merge)\s+(\w+)$")),
+    ("then-ref", re.compile(r"then\s+(\w+)$")),
+    ("node", re.compile(r"(action|decide|merge)\s+(\w+)$")),
+    ("if", re.compile(r"if\s+(.+?)\s+then\s+(\w+)$", re.S)),
+    ("else", re.compile(r"else\s+(\w+)$")),
+]
+
+
+_LEADING_DOC = re.compile(r"\s*(?:doc\s*/\*.*?\*/\s*)?", re.S)
+
+
+def _statements(body: str) -> list[tuple[str, str]]:
+    """``(head, block)`` for each statement of ``body``: the text before its ``;`` or
+    ``{``, and the inside of its ``{...}`` if it has one. Doc comments are left out."""
+    out: list[tuple[str, str]] = []
+    i, n = 0, len(body)
+    while i < n:
+        match = _LEADING_DOC.match(body, i)
+        i = match.end() if match else i
+        if i >= n:
+            break
+        end = min((j for j in (body.find(";", i), body.find("{", i)) if j != -1), default=-1)
+        if end == -1:
+            raise ValueError(f"unterminated statement: {body[i:].strip()[:60]}")
+        head = " ".join(body[i:end].split())
+        if body[end] == "{":
+            close = block_end(body, end)
+            out.append((head, body[end + 1 : close - 1]))
+            i = close
+        else:
+            out.append((head, ""))
+            i = end + 1
+    return out
+
+
+class _ActivityReader:
+    """Reads one ``action def`` body statement by statement (the style of the package doc
+    of model/activities.sysml), keeping the node that the next ``then`` starts from."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.nodes = {"start": Node("start", "start"), "done": Node("done", "done")}
+        self.flows: list[Flow] = []
+        self.guards: dict[str, str] = {}
+        self.prev: str | None = None
+
+    def fail(self, message: str) -> ValueError:
+        return ValueError(f"{self.name}: {message}")
+
+    def declare(self, kind: str, node: str, block: str) -> None:
+        if node in self.nodes:
+            raise self.fail(f"node {node!r} declared twice")
+        self.nodes[node] = Node(node, kind, own_doc(block))
+        self.prev = node
+
+    def source(self, head: str, decision: bool) -> str:
+        """The node a statement continues from; a decision for if/else, else not one."""
+        if self.prev is None:
+            raise self.fail(f"no node before {head!r}")
+        is_decision = self.nodes[self.prev].kind == "decide"
+        if decision and not is_decision:
+            raise self.fail(f"{head!r} follows {self.prev!r}, which is not a decision")
+        if not decision and is_decision:
+            raise self.fail(f"decision {self.prev!r} needs if/else, not then")
+        return self.prev
+
+    def read(self, head: str, block: str) -> None:
+        attr = _ATTRIBUTE.match(head)
+        if attr:
+            self.guards[attr.group(1)] = own_doc(block)
+            return
+        matches = [(kind, p.match(head)) for kind, p in _STATEMENTS]
+        kind, m = next(((k, m) for k, m in matches if m), ("", None))
+        if m is None:
+            raise self.fail(f"can't read {head!r}")
+        if kind == "first":
+            self.prev = "start"
+        elif kind == "then-node":
+            self.flows.append(Flow(self.source(head, decision=False), m.group(2), ""))
+            self.declare(m.group(1), m.group(2), block)
+        elif kind == "then-ref":
+            self.flows.append(Flow(self.source(head, decision=False), m.group(1), ""))
+            self.prev = None
+        elif kind == "node":
+            self.declare(m.group(1), m.group(2), block)
+        else:
+            guard, target = (m.group(1), m.group(2)) if kind == "if" else ("else", m.group(1))
+            self.flows.append(
+                Flow(self.source(head, decision=True), target, " ".join(guard.split()))
+            )
+
+    def check(self) -> None:
+        for f in self.flows:
+            if f.target not in self.nodes:
+                raise self.fail(f"no node {f.target!r}")
+        for node in self.nodes.values():
+            if node.kind != "start" and not any(f.target == node.name for f in self.flows):
+                raise self.fail(f"nothing leads to {node.name!r}")
+            if node.kind != "done" and not any(f.source == node.name for f in self.flows):
+                raise self.fail(f"{node.name!r} leads nowhere")
+
+
+def parse_activity(name: str, body: str) -> Activity:
+    reader = _ActivityReader(name)
+    for head, block in _statements(body):
+        reader.read(head, block)
+    reader.check()
+    return Activity(name, own_doc(body), reader.nodes, reader.flows, reader.guards)
+
+
+def parse_activities(text: str) -> list[Activity]:
+    return [parse_activity(name, body) for name, body in named_blocks(text, "action def")]
+
+
+def humanize(name: str) -> str:
+    """``cancelExecution`` -> ``cancel execution``; ``OpsLead`` -> ``Ops lead``."""
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name).split()
+    text = " ".join([words[0]] + [w.lower() for w in words[1:]]) if words else name
+    return text
+
+
+def _prose(text: str) -> str:
+    return text.replace("|", "\\|")
+
+
+def render_activity(a: Activity) -> str:
+    lines = ["flowchart TD"]
+    for node in a.nodes.values():
+        nid = f"n_{node.name}"
+        if node.kind == "start":
+            lines.append(f'    {nid}((" "))')
+        elif node.kind == "done":
+            continue  # one end node per flow into it, below
+        elif node.kind == "action":
+            lines.append(f'    {nid}("{humanize(node.name)}")')
+        elif node.kind == "decide":
+            lines.append(f'    {nid}{{"{humanize(node.name)}?"}}')
+        else:
+            lines.append(f'    {nid}{{" "}}')
+    ends: list[str] = []
+    for f in a.flows:
+        label = f"|{f.guard}|" if f.guard else ""
+        target = f"n_{f.target}"
+        if f.target == "done":
+            target = f"n_done{len(ends) + 1}"
+            ends.append(target)
+            lines.append(f'    {target}(((" ")))')
+        lines.append(f"    n_{f.source} -->{label} {target}")
+    lines += [
+        "    classDef initial fill:#333,stroke:#333",
+        "    classDef final fill:#fff,stroke:#333,stroke-width:2px",
+        "    class n_start initial",
+        f"    class {','.join(ends)} final",
+    ]
+    return "\n".join(lines)
+
+
+def render_activities_doc(activities: list[Activity]) -> str:
+    out = [
+        GENERATED.format(source="model/activities.sysml"),
+        "",
+        "# Activities",
+        "",
+        "The decision flows inside passplan-executive, drawn from the `action def`s of",
+        "`model/activities.sysml`. Each runs once per item it names and doesn't wait; what",
+        "happens over time is in [state-machines.md](state-machines.md), and who sends what",
+        "in [sequences.md](sequences.md).",
+        "",
+        "- The filled circle is the start, a ringed circle an end. Every end is the same final",
+        "  node, drawn once per flow into it to keep the lines short.",
+        "- Rounded boxes are actions; diamonds with a question are decisions, blank",
+        "  diamonds merge flows. Edge labels are the guards, defined under each diagram.",
+        "",
+        "| Activity | Actions | Decisions | Use cases |",
+        "|---|---|---|---|",
+    ]
+    for a in activities:
+        kinds = [n.kind for n in a.nodes.values()]
+        ucs = ", ".join(dict.fromkeys(re.findall(r"UC-\d+", a.doc)))
+        out.append(
+            f"| [{a.name}](#{a.name.lower()}) | {kinds.count('action')} "
+            f"| {kinds.count('decide')} | {ucs} |"
+        )
+    for a in activities:
+        out += ["", f"## {a.name}", "", a.doc, "", "```mermaid", render_activity(a), "```"]
+        out += ["", "| Action | What it does |", "|---|---|"]
+        for node in a.nodes.values():
+            if node.kind == "action":
+                out.append(f"| {humanize(node.name)} | {_prose(node.doc)} |")
+        if a.guards:
+            out += ["", "| Guard | Meaning |", "|---|---|"]
+            for guard, doc in a.guards.items():
+                out.append(f"| `{guard}` | {_prose(doc)} |")
+    return "\n".join(out) + "\n"
+
+
+# ================================================================ use cases
+
+
+@dataclass
+class UseCase:
+    uc_id: str
+    name: str
+    doc: str
+    os_refs: list[str]
+    subject: str  # part def
+    actors: list[tuple[str, str]]  # (usage, part def)
+
+
+_USE_CASE = re.compile(r"use\s+case\s+def\s+<'(UC-\d+)'>\s+(\w+)\s*\{")
+
+
+def parse_use_cases(text: str) -> list[UseCase]:
+    found = []
+    for m in _USE_CASE.finditer(text):
+        body = text[m.end() : block_end(text, m.end() - 1) - 1]
+        code = strip_comments(body)
+        subject = re.search(r"\bsubject\s+\w+\s*:\s*(\w+)\s*;", code)
+        if subject is None:
+            raise ValueError(f"{m.group(1)} has no subject")
+        refs = re.search(r'refs\s*=\s*"([^"]*)"', code)
+        found.append(
+            UseCase(
+                m.group(1),
+                m.group(2),
+                own_doc(body),
+                re.findall(r"OS-\d+", refs.group(1)) if refs else [],
+                subject.group(1),
+                re.findall(r"\bactor\s+(\w+)\s*:\s*(\w+)\s*;", code),
+            )
+        )
+    return found
+
+
+def _sequence_refs(behavior: str) -> dict[str, list[str]]:
+    """OS-nn -> the sequences (occurrence defs) whose doc names it."""
+    refs: dict[str, list[str]] = {}
+    for name, body in named_blocks(behavior, "occurrence def"):
+        for os_ref in dict.fromkeys(re.findall(r"OS-\d+", own_doc(body))):
+            refs.setdefault(os_ref, []).append(name)
+    return refs
+
+
+def _type_names(structure: Structure) -> dict[str, str]:
+    names = {t: APP_NAMES[u] for u, t in structure.parts.items() if u in APP_NAMES}
+    names["DemoSystem"] = "demo system"
+    return names
+
+
+def render_use_cases_doc(
+    use_cases: list[UseCase],
+    structure: Structure,
+    sequences: dict[str, list[str]],
+    activities: list[Activity],
+) -> str:
+    names = _type_names(structure)
+
+    def label(part_def: str) -> str:
+        return names.get(part_def, humanize(part_def))
+
+    out = [
+        GENERATED.format(source="model/usecases.sysml"),
+        "",
+        "# Use cases",
+        "",
+        "The use cases of `model/usecases.sysml`, one diagram per subject. Each traces to a",
+        "CONOPS scenario (`OS-nn`, [conops.md](conops.md) section 5).",
+        "",
+        "- The box is the subject; the use cases inside it are its behavior. Actors outside",
+        "  it take part: people («person») on the left, applications on the right.",
+        "- The table lists, for each use case, the sequences ([sequences.md](sequences.md))",
+        "  that trace to the same scenario and the activities ([activities.md](activities.md))",
+        "  that refine it.",
+    ]
+    subjects = list(dict.fromkeys(uc.subject for uc in use_cases))
+    for subject in subjects:
+        ucs = [uc for uc in use_cases if uc.subject == subject]
+        actors = list(dict.fromkeys(t for uc in ucs for _, t in uc.actors))
+        lines = ["flowchart LR"]
+        for t in actors:
+            person = "«person»<br/>" if t not in names else ""
+            lines.append(f'    a_{t}["{person}{label(t)}"]')
+        lines.append(f'    subgraph s_{subject}["{label(subject)}"]')
+        lines.append("        direction TB")
+        for uc in ucs:
+            uid = uc.uc_id.replace("-", "")
+            lines.append(f'        {uid}(["{uc.uc_id}<br/>{humanize(uc.name)}"])')
+        lines.append("    end")
+        for uc in ucs:
+            uid = uc.uc_id.replace("-", "")
+            for _, t in uc.actors:
+                # People on the left, applications on the right.
+                pair = f"{uid} --- a_{t}" if t in names else f"a_{t} --- {uid}"
+                lines.append(f"    {pair}")
+        out += ["", f"## {label(subject)}", "", "```mermaid", "\n".join(lines), "```"]
+    out += [
+        "",
+        "## Catalog",
+        "",
+        "| Use case | Name | Subject | Actors | Scenario | Sequences | Activities |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for uc in use_cases:
+        seqs = [s for os_ref in uc.os_refs for s in sequences.get(os_ref, [])]
+        acts = [a.name for a in activities if uc.uc_id in a.doc]
+        out.append(
+            f"| {uc.uc_id} | {humanize(uc.name)} | {label(uc.subject)} "
+            f"| {', '.join(label(t) for _, t in uc.actors)} | {', '.join(uc.os_refs)} "
+            f"| {', '.join(dict.fromkeys(seqs))} | {', '.join(acts)} |"
+        )
+    out += ["", "### Descriptions", ""]
+    for uc in use_cases:
+        out.append(f"- **{uc.uc_id} {humanize(uc.name)}.** {uc.doc}")
+    return "\n".join(out) + "\n"
+
+
+# ================================================================ entry point
+
+
 def documents() -> dict[Path, str]:
-    machines = parse_machines(BEHAVIOR.read_text(encoding="utf-8"))
+    behavior = BEHAVIOR.read_text(encoding="utf-8")
+    machines = parse_machines(behavior)
     structure = parse_structure(STRUCTURE.read_text(encoding="utf-8"))
+    activities = parse_activities(ACTIVITIES.read_text(encoding="utf-8"))
+    use_cases = parse_use_cases(USECASES.read_text(encoding="utf-8"))
     return {
         STATES_DOC: render_states_doc(machines),
         STRUCTURE_DOC: render_structure_doc(structure),
+        ACTIVITIES_DOC: render_activities_doc(activities),
+        USECASES_DOC: render_use_cases_doc(
+            use_cases, structure, _sequence_refs(behavior), activities
+        ),
     }
 
 

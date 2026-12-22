@@ -72,7 +72,7 @@ Targets:
   typecheck               mypy (strict)
   test                    Unit and smoke tests (no Docker needed)
   openapi                 Write api/<app>.openapi.json from the code (a test fails when stale)
-  diagrams                Write docs/state-machines.md and docs/structure.md from the model (a test fails when stale)
+  diagrams                Write the state machine, structure, activity and use case docs from the model (a test fails when stale)
   coverage-check          Every requirement has a test case; list test cases without a test
   acceptance              Acceptance tests against the running demo (up first)
   build                   Build the eight application images

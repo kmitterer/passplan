@@ -222,6 +222,9 @@ execution's state, driven by command-control's events.
 
 ### 4.2 Building contact executions (REQ-001 to REQ-009)
 
+[activities.md](activities.md) draws the decision flows of this section, §4.4 and grading
+from `model/activities.sysml`.
+
 On each `contact-schedule.update`, ContactBuilder compares the contacts with the existing
 contact executions of that spacecraft (BD-08):
 - a new contact becomes a `scheduled` contact execution, with its template's activities and
