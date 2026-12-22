@@ -69,6 +69,8 @@ A new field is added here first. IDs are strings in every application, including
 - Each step's progress is `debug`. At 60x it would drown everything else.
 - `ctx.log()` text in a procedure goes to the execution's record (design §6.3), never to the
   log, so argument values stay out of it.
+- A message that isn't a CloudEvent is logged at `warn` with `event-ignored`; a CloudEvent
+  whose payload doesn't validate, with `event-rejected` (design §6.6).
 - `LOG_LEVEL` sets the level for each application.
 
 **Never logged:** passwords, tokens, connection strings, request or event bodies, and the
