@@ -129,12 +129,19 @@ class ClockService:
     async def change(self, *, speed: float | None, paused: bool | None) -> Anchor:
         """Make a speed or pause change and return the new anchor. It takes effect
         ``CHANGE_DELAY_S`` (250 ms real) from now, in every application at once (design.md
-        §3); until then ``GET /v1/clock`` shows the old one."""
+        §3); until then ``GET /v1/clock`` shows the old one.
+
+        A change to what the latest anchor already says changes nothing: it returns that
+        anchor, so a repeated or restoring PUT doesn't land 250 ms later as a new version."""
         if self._current is None:
             raise ProblemError(503, "clock-unknown", "The clock hasn't started yet")
         async with self._lock:
             current = self._current
             assert current is not None
+            if (speed is None or speed == current.speed) and (
+                paused is None or paused == current.paused
+            ):
+                return current
             # The wall time to the millisecond first, so sim_epoch matches the wire's wall_anchor.
             wall_now = self.clock.wall.now()
             wall_now = wall_now.replace(microsecond=wall_now.microsecond // 1000 * 1000)

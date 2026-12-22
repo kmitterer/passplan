@@ -128,6 +128,18 @@ async def test_a_change_continues_from_a_pending_one() -> None:
     assert second.clock_version == 3
 
 
+async def test_a_change_to_the_same_setting_changes_nothing() -> None:
+    store, publisher = MemoryStore(), MemoryPublisher()
+    service, _ = make_service(store, publisher)
+    await service.initialise()
+    pending = await service.change(speed=60, paused=None)
+    sent = len(publisher.sent)
+    assert await service.change(speed=60, paused=False) == pending
+    assert await service.change(speed=None, paused=False) == pending
+    assert len(publisher.sent) == sent
+    assert store.anchor == pending
+
+
 async def test_pause_freezes_at_sim_epoch_and_resume_continues() -> None:
     store, publisher = MemoryStore(), MemoryPublisher()
     service, wall = make_service(store, publisher)
