@@ -84,7 +84,7 @@ async def inject_fault(request: Request, body: FaultRequest) -> FaultAccepted:
     fault = body.fault()
     if isinstance(fault, ClearFaults):
         fault_id = str(uuid.uuid4())
-        dropped, released = runner.clear_faults()
+        dropped = runner.clear_faults()
         log.info(
             "Faults cleared",
             extra={
@@ -92,7 +92,6 @@ async def inject_fault(request: Request, body: FaultRequest) -> FaultAccepted:
                 "details": {
                     "fault_id": fault_id,
                     "dropped": dropped,
-                    "cancels_released": released,
                 },
             },
         )

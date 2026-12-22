@@ -860,6 +860,7 @@ async def test_cancel_while_running() -> None:
     await h.stop()
 
 
+@pytest.mark.req("REQ-064")
 async def test_cancel_waits_at_most_2_s_for_a_script_that_ignores_it() -> None:
     body = """
 try:
@@ -877,6 +878,37 @@ except asyncio.CancelledError:
     await until(lambda: bool(h.finishes()), seconds=4)
     assert 1.9 <= loop.time() - began < 3.5
     assert h.finish().result == "cancelled"
+    await h.stop()
+
+
+@pytest.mark.req("REQ-064")
+async def test_what_a_script_does_after_its_cancelled_finish_is_dropped() -> None:
+    """D-30: after the cancelled ``task.finish``, the script's sends, prompts and logs
+    publish nothing more for the execution."""
+    body = """
+try:
+    await ctx.wait_for('x == 1', 60)
+except asyncio.CancelledError:
+    for _ in range(50):  # 2.5 s (real), past the 2 s cancel wait
+        await asyncio.sleep(0.05)
+for call in (lambda: ctx.send('NOOP'), lambda: ctx.prompt('go on?')):
+    try:
+        await call()
+    except asyncio.CancelledError:
+        pass
+"""
+    h = await started({"p": b"import asyncio\n" + script(body, 2)})
+    await h.execute("p")
+    await settle()
+    await h.cancel()
+    await until(lambda: bool(h.finishes()), seconds=4)
+    assert h.finish().result == "cancelled"
+    await asyncio.sleep(1.0)  # real: the script wakes and tries to go on
+    await settle()
+    assert len(h.finishes()) == 1
+    assert h.uplinked() == []
+    assert h.advances() == []
+    assert h.recorder.of_type(events.TASK_PROMPT_REQUEST) == []
     await h.stop()
 
 
@@ -1011,6 +1043,7 @@ async def test_invalid_task_events_are_rejected_and_skipped(
 # ---------------------------------------------------------------------- restart
 
 
+@pytest.mark.req("REQ-064")
 async def test_restart_finishes_incomplete_executions() -> None:
     h = await started({"p": script("await ctx.send('NOOP')\nawait ctx.wait_for('x == 1', 60)", 2)})
     await h.execute("p")
@@ -1096,6 +1129,7 @@ async def test_the_final_state_is_saved_before_task_finish_is_published() -> Non
     await h.stop()
 
 
+@pytest.mark.req("REQ-064")
 async def test_a_restart_publishes_a_saved_but_unpublished_finish() -> None:
     h = Harness({})
     key = CommandControl.execution("e-7")
@@ -1404,23 +1438,26 @@ async def test_fault_ignore_cancel_lets_the_script_finish_with_its_real_result()
     await h.run_for(10.25)
     finish = h.finish()
     assert (finish.result, finish.message) == ("fail", "condition not met within 20 s")
-    assert h.runner.held_cancels == {}
-    assert h.runner.clear_faults() == (0, 0)
+    assert h.runner.clear_faults() == 0
     await h.stop()
 
 
-async def test_fault_clear_applies_a_cancel_still_ignored() -> None:
-    h = await started({"p": script("await ctx.wait_for('x == 1', 600)")})
+async def test_fault_clear_leaves_an_ignored_cancel_ignored() -> None:
+    """D-22: ``clear`` only drops pending faults; an execution whose cancel was ignored
+    still runs to its natural end and publishes its real task.finish then."""
+    h = await started({"p": script("await ctx.wait_for('x == 1', 60)")})
     inject(h, kind="ignore-cancel")
     await h.execute("p")
     await settle()
     await h.cancel(reason="first")
     await h.run_for(10)
+    assert h.runner.clear_faults() == 0
+    await h.run_for(20)
     assert h.finishes() == []
-    assert h.runner.clear_faults() == (0, 1)
+    h.frame(x=1)
     await until(lambda: bool(h.finishes()))
     finish = h.finish()
-    assert (finish.result, finish.message) == ("cancelled", "cancelled: first")
+    assert (finish.result, finish.step) == ("pass", 1)
     assert (await h.record())["state"] == "complete"
     await h.stop()
 
@@ -1429,7 +1466,7 @@ async def test_fault_clear_drops_the_pending_faults() -> None:
     h = await started({"p": script("await ctx.send('NOOP')")})
     inject(h, kind="fail-step", step=1, count=5)
     inject(h, kind="ignore-cancel")
-    assert h.runner.clear_faults() == (2, 0)
+    assert h.runner.clear_faults() == 2
     await h.execute("p")
     await until(lambda: len(h.uplinked()) == 1)
     h.ack()

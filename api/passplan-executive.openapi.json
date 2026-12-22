@@ -1938,7 +1938,9 @@
                 "enum": [
                   "requested",
                   "granted",
-                  "denied"
+                  "denied",
+                  "missing",
+                  "lapsed"
                 ]
               },
               {
@@ -1957,7 +1959,7 @@
           "state"
         ],
         "title": "ActivityView",
-        "description": "A template activity, or a dynamic activity that ran in this contact."
+        "description": "A template activity, or a dynamic activity that ran in this contact or has an\napproval for it (BD-101)."
       },
       "ClockView": {
         "properties": {

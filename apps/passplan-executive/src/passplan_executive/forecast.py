@@ -8,12 +8,13 @@ would run them (design.md §4.3), one at a time:
   before ends; then the dynamic activities projected into the dynamic window; then the
   LOS-phase template activities, not before the window ends;
 - a template activity that can't run gets ``reason`` instead of times: its procedure is
-  missing, it is hazardous (approvals come in increment 6), or it doesn't fit before its
+  missing, it is hazardous and not granted, or it doesn't fit before its
   bound (REQ-022's margin included);
 - dynamic activities are taken from the list in order, each projected into the first
   window where it fits (and assumed to pass, so it isn't projected again); those that fit
-  nowhere are left out. Hazardous ones and those whose procedure is missing are left out:
-  they wouldn't start. In manual DynamicListMode none are projected;
+  nowhere are left out. Those whose procedure is missing are left out: they wouldn't
+  start; a hazardous one only goes into a contact whose approval for it is granted
+  (per contact, BD-101). In manual DynamicListMode none are projected;
 - telemetry constraints can't be predicted and are assumed to hold.
 
 A running task is shown with its actual start and a projected end. Activities that are
@@ -36,7 +37,7 @@ from passplan_executive.domain import (
     Spacecraft,
     time_fit,
 )
-from passplan_executive.engine import due_at
+from passplan_executive.engine import due_at, dynamic_approval_of
 
 MAX_CONTACTS = 100
 """The forecast carries at most this many contacts per spacecraft, the earliest; it is
@@ -56,8 +57,7 @@ def compute(sc: Spacecraft, catalog: Catalog, now: datetime) -> ForecastUpdate:
         for a in sc.dynamic
         if a.state == "listed"
         and not a.expired(now)  # an expired load is never started (REQ-027)
-        and (procedure := catalog.procedure(a.procedure_id)) is not None
-        and not procedure.hazardous
+        and catalog.procedure(a.procedure_id) is not None
     ]
     if sc.dynamic_list_mode != "automated":
         candidates = []
@@ -111,6 +111,10 @@ def _contact(
             procedure = catalog.procedure(listed.procedure_id)
             if procedure is None:  # pragma: no cover - filtered out before
                 continue
+            if procedure.hazardous and dynamic_approval_of(contact, listed.activity_id) != (
+                "granted"
+            ):
+                continue  # not approved for this contact (BD-101)
             duration = procedure.expected_duration_s
             if not time_fit(window_cursor, duration, contact.window_end):
                 continue
@@ -123,6 +127,8 @@ def _contact(
                     projected_start=window_cursor,
                     projected_end=end,
                     scope=procedure.scope,
+                    hazardous=procedure.hazardous,
+                    approval="granted" if procedure.hazardous else None,
                 )
             )
             candidates.remove(listed)

@@ -289,6 +289,38 @@ class Activity:
 
 
 @dataclass
+class DynamicApproval:
+    """A hazardous dynamic activity's approval for one contact (REQ-023, BD-101, D-26).
+
+    ``approval``: ``requested``; then ``granted`` or ``denied`` by the Ops Lead, or
+    ``missing`` at the deadline (the contact's ``contact.start``); a grant ``lapsed`` at
+    ``contact.stop`` if the activity didn't run in the contact.
+    """
+
+    approval_id: str
+    activity_id: str
+    procedure_id: str
+    approval: str = "requested"
+
+    def to_json(self) -> dict[str, str]:
+        return {
+            "approval_id": self.approval_id,
+            "activity_id": self.activity_id,
+            "procedure_id": self.procedure_id,
+            "approval": self.approval,
+        }
+
+    @classmethod
+    def from_json(cls, raw: dict[str, Any]) -> DynamicApproval:
+        return cls(
+            str(raw["approval_id"]),
+            str(raw["activity_id"]),
+            str(raw["procedure_id"]),
+            str(raw["approval"]),
+        )
+
+
+@dataclass
 class ContactExecution:
     """passplan-executive's run of one contact (ContactExecutionStates)."""
 
@@ -318,6 +350,11 @@ class ContactExecution:
     held_up_alerted: bool = False
     """``contact-held-up`` was raised: an earlier contact's task commands the spacecraft
     (BD-90); once per contact execution."""
+    dynamic_approvals_requested: bool = False
+    """The approval requests for the hazardous dynamic activities listed at this contact's
+    request time went out (once per contact, BD-101)."""
+    dynamic_approvals: list[DynamicApproval] = field(default_factory=list)
+    """This contact's approvals of hazardous dynamic activities (BD-101)."""
 
     @property
     def start_at(self) -> datetime:
@@ -343,6 +380,10 @@ class ContactExecution:
 
     def activity(self, activity_id: str) -> Activity | None:
         return next((a for a in self.activities if a.activity_id == activity_id), None)
+
+    def dynamic_approval(self, activity_id: str) -> DynamicApproval | None:
+        """This contact's approval of a hazardous dynamic activity, if one was requested."""
+        return next((a for a in self.dynamic_approvals if a.activity_id == activity_id), None)
 
     def task(self, task_id: str) -> Task | None:
         return next((t for t in self.tasks if t.task_id == task_id), None)

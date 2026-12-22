@@ -13,7 +13,7 @@ kind does once bound is up to the runner and ``ctx``:
   ``seconds`` of simulated time;
 - ``overrun``: after ``run`` returns, the execution waits ``seconds`` before it finishes;
 - ``ignore-cancel``: a ``task.cancel`` is ignored: the script runs to its natural end and
-  reports its real result (``clear`` applies a cancel still ignored).
+  publishes its real ``task.finish`` then (``clear`` doesn't change that).
 
 A ``prompt`` fault applies to the next execution only (it has no ``count``). Faults of
 different kinds bound to one execution all apply.

@@ -800,6 +800,55 @@ def test_opening_a_contact_shows_its_forecast_as_predicted(ui: Ui) -> None:
     assert [c for c in ui.executive.calls if c[0] == "forecast"] == [("forecast", "SC-1")]
 
 
+@pytest.mark.req("REQ-023")
+def test_an_upcoming_contact_offers_its_dynamic_approvals(ui: Ui) -> None:
+    """A hazardous dynamic activity's approval is decided before contact.start, while the
+    contact is still scheduled (BD-101), so its page offers the grant and deny."""
+    activities = [
+        {
+            "activity_id": "HZ",
+            "kind": "dynamic",
+            "procedure_id": "thruster-burn",
+            "arguments": {},
+            "state": "planned",
+            "hazardous": True,
+            "approval_id": "AP9",
+            "approval": "requested",
+        },
+        {
+            "activity_id": "HZ2",
+            "kind": "dynamic",
+            "procedure_id": "thruster-burn",
+            "arguments": {},
+            "state": "planned",
+            "hazardous": True,
+            "approval_id": "AP8",
+            "approval": "denied",
+            "reason": "approval-denied",
+        },
+    ]
+    detail = contact("C2", state="scheduled", aos=at(3600), los=at(4200), activities=activities)
+    ui.put(ui.store.put_contact(detail))
+    ui.executive.forecasts["SC-1"] = {"scid": "SC-1", "computed_at": at(10), "contacts": []}
+    doc = ui.page("/upcoming/C2")
+    row = doc.by_id["approval-AP9"]
+    assert (row["data-activity-id"], row["data-kind"], row["data-approval"]) == (
+        "HZ",
+        "dynamic",
+        "requested",
+    )
+    assert doc.by_id["act-grant-AP9"]["hx-post"] == "/actions/approvals/AP9/grant"
+    assert doc.by_id["act-deny-AP9"]["hx-post"] == "/actions/approvals/AP9/deny"
+    assert doc.by_id["approval-AP8"]["data-approval"] == "denied"
+    assert "act-grant-AP8" not in doc.by_id  # decided
+    assert doc.by_id["approvals"]["hx-target"] == "#action-status"
+    # redrawn on the contact's SSE name; empty once the contact is no longer scheduled
+    assert 'id="act-grant-AP9"' in ui.client.get("/fragments/approvals/C2").text
+    assert "sse:contact-C2" in ui.client.get("/upcoming/C2").text
+    ui.put(ui.store.put_contact({**detail, "state": "active"}))
+    assert ui.client.get("/fragments/approvals/C2").text == ""
+
+
 def test_a_spacecraft_shows_its_list_in_order_and_its_modes(ui: Ui) -> None:
     ui.put(ui.store.put_status(status("SC-1")))
     listed = {

@@ -10,7 +10,6 @@ from __future__ import annotations
 ANOTHER_CONTACT_COMMANDING = "another-contact-commanding"
 EXPIRED_LOAD = "expired-load"
 APPROVAL_MISSING = "approval-missing"
-APPROVAL_DENIED = "approval-denied"
 DOES_NOT_FIT = "does-not-fit"
 OUTSIDE_SCOPE = "outside-scope"
 OUTSIDE_WINDOW = "outside-window"
@@ -33,7 +32,6 @@ ALL = (
     ANOTHER_CONTACT_COMMANDING,
     EXPIRED_LOAD,
     APPROVAL_MISSING,
-    APPROVAL_DENIED,
     DOES_NOT_FIT,
     OUTSIDE_SCOPE,
     OUTSIDE_WINDOW,

@@ -69,6 +69,7 @@ from passplan_executive.domain import (
     Catalog,
     ContactExecution,
     DynamicActivity,
+    DynamicApproval,
     Execution,
     Procedure,
     Spacecraft,
@@ -784,7 +785,7 @@ def next_due(sc: Spacecraft, now: datetime) -> datetime | None:
     for contact in sc.contacts.values():
         if contact.phase == "scheduled":
             times.append(contact.start_at)
-            if _approvals_to_request(contact):
+            if _approvals_to_request(contact) or not contact.dynamic_approvals_requested:
                 times.append(contact.start_at - APPROVAL_LEAD)
         elif contact.phase == "active":
             times.append(contact.stop_at)
@@ -894,9 +895,9 @@ def _checks(  # noqa: PLR0911 - one return per check, in order
     if start.expired:
         return Refusal(codes.EXPIRED_LOAD, "the day this spc-load covers has ended")
     if start.hazardous and start.approval != "granted":
-        if start.approval == "denied":
-            return Refusal(codes.APPROVAL_DENIED, APPROVAL_DENIED)
-        return Refusal(codes.APPROVAL_MISSING, APPROVAL_MISSING)
+        # One 409 code whether none came or it was denied (D-30); the reason says which.
+        why = APPROVAL_DENIED if start.approval == "denied" else APPROVAL_MISSING
+        return Refusal(codes.APPROVAL_MISSING, why)
     if not time_fit(ctx.now, start.expected_duration_s, start.bound):
         return Refusal(codes.DOES_NOT_FIT, NO_LONGER_FITS)
     if not in_scope(start.scope, contact, ctx.now):
@@ -934,9 +935,18 @@ def dynamic_start(
         contact.window_end,
         procedure.constraints,
         procedure.hazardous,
-        None,
+        dynamic_approval_of(contact, activity.activity_id),
         activity.expired(ctx.now),
     )
+
+
+def dynamic_approval_of(contact: ContactExecution, activity_id: str) -> str | None:
+    """A dynamic activity's approval for this contact as the checks see it: ``granted``,
+    ``denied``, or ``None`` (not requested, not answered, missed or lapsed) (BD-101)."""
+    approval = contact.dynamic_approval(activity_id)
+    if approval is None or approval.approval not in ("granted", "denied"):
+        return None
+    return approval.approval
 
 
 def checks(
@@ -980,7 +990,7 @@ def retry_checks(ctx: Ctx, contact: ContactExecution, task: Task) -> Refusal | N
             task.bound,
             procedure.constraints,
             procedure.hazardous,
-            None,
+            dynamic_approval_of(contact, task.activity_id),  # the grant holds (BD-85)
             listed.expired(ctx.now) if listed is not None else False,
         )
     return checks(ctx, contact, start, own_execution=task.current_execution_id)
@@ -1332,6 +1342,7 @@ def _stop(ctx: Ctx, contact: ContactExecution) -> None:
             activity.state = m.TEMPLATE_ACTIVITY.fire(activity.state, "ContactStop")[1]
             activity.result = "cancelled"
             activity.reason = PAUSED if skipped else "not started before contact.stop"
+    _lapse_grants(contact)
     passed, why = grade(contact)
     if skipped:
         why = PAUSED
@@ -1381,33 +1392,89 @@ def _approvals_to_request(contact: ContactExecution) -> list[Activity]:
 
 def _request_approvals(ctx: Ctx, contact: ContactExecution) -> None:
     """``approval.request`` for each hazardous activity, 15 min before ``contact.start`` or
-    at once if the contact is built later; the deadline is its earliest start (REQ-023)."""
+    at once if the contact is built later (REQ-023). A template activity's deadline is its
+    earliest start; a dynamic activity's is the contact's ``contact.start`` (BD-101)."""
     for activity in _approvals_to_request(contact):
         activity.approval_id = ctx.new_id()
         activity.approval = "requested"
         ctx.touch(contact)
-        ctx.emit(
-            events.APPROVAL_REQUEST,
-            ApprovalRequest(
-                **ref(contact),
-                approval_id=activity.approval_id,
-                activity_id=activity.activity_id,
-                procedure_id=activity.procedure_id,
-                deadline=activity.earliest_start,
-            ),
-        )
-        _info(
-            "Approval requested",
-            actions.APPROVAL_REQUESTED,
-            _labels(contact, activity_id=activity.activity_id),
+        _emit_request(
+            ctx,
+            contact,
             approval_id=activity.approval_id,
+            activity_id=activity.activity_id,
+            procedure_id=activity.procedure_id,
+            deadline=activity.earliest_start,
         )
+    _request_dynamic_approvals(ctx, contact)
+
+
+def _request_dynamic_approvals(ctx: Ctx, contact: ContactExecution) -> None:
+    """Once per contact, before its ``contact.start``: one request for each hazardous
+    activity on the list then, valid and not expired; one listed later waits for the next
+    contact (BD-101, D-26). A contact built after its ``contact.start`` requests none: its
+    deadline has passed."""
+    if contact.dynamic_approvals_requested:
+        return
+    contact.dynamic_approvals_requested = True
+    ctx.touch(contact)
+    if ctx.now >= contact.start_at:
+        return
+    for listed in ctx.sc.dynamic:
+        procedure = ctx.catalog.procedure(listed.procedure_id)
+        if (
+            listed.state != "listed"
+            or procedure is None
+            or not procedure.hazardous
+            or listed.expired(ctx.now)
+        ):
+            continue
+        approval = DynamicApproval(ctx.new_id(), listed.activity_id, listed.procedure_id)
+        contact.dynamic_approvals.append(approval)
+        ctx.fx.forecast = True
+        _emit_request(
+            ctx,
+            contact,
+            approval_id=approval.approval_id,
+            activity_id=listed.activity_id,
+            procedure_id=listed.procedure_id,
+            deadline=contact.start_at,
+        )
+
+
+def _emit_request(
+    ctx: Ctx,
+    contact: ContactExecution,
+    *,
+    approval_id: str,
+    activity_id: str,
+    procedure_id: str,
+    deadline: datetime,
+) -> None:
+    ctx.emit(
+        events.APPROVAL_REQUEST,
+        ApprovalRequest(
+            **ref(contact),
+            approval_id=approval_id,
+            activity_id=activity_id,
+            procedure_id=procedure_id,
+            deadline=deadline,
+        ),
+    )
+    _info(
+        "Approval requested",
+        actions.APPROVAL_REQUESTED,
+        _labels(contact, activity_id=activity_id),
+        approval_id=approval_id,
+    )
 
 
 def _approval_deadlines(ctx: Ctx, contact: ContactExecution) -> None:
-    """A hazardous activity not granted by its earliest start is cancelled
-    (``approval-missing``, with an alert) or, if denied, ``approval-denied``. This holds
-    while the contact is held or the spacecraft paused too."""
+    """``ApprovalDeadline`` (REQ-023). A hazardous template activity not granted by its
+    earliest start is cancelled, ``approval-missing`` with an alert; this holds while the
+    contact is held or the spacecraft paused too (D-27). A dynamic approval still open at
+    ``contact.start`` is missed: the alert, and the activity stays listed but isn't started
+    in this contact (BD-101)."""
     for activity in contact.activities:
         if (
             not activity.hazardous
@@ -1416,12 +1483,8 @@ def _approval_deadlines(ctx: Ctx, contact: ContactExecution) -> None:
             or ctx.now < activity.earliest_start
         ):
             continue
-        denied = activity.approval == "denied"
-        activity.state = m.TEMPLATE_ACTIVITY.fire(activity.state, "ActivityDue", checksPass=False)[
-            1
-        ]
-        activity.result = "cancelled"
-        activity.reason = APPROVAL_DENIED if denied else APPROVAL_MISSING
+        activity.state = m.TEMPLATE_ACTIVITY.fire(activity.state, "ApprovalDeadline")[1]
+        activity.result, activity.reason = "cancelled", APPROVAL_MISSING
         ctx.touch(contact)
         ctx.fx.forecast = True
         _info(
@@ -1430,16 +1493,44 @@ def _approval_deadlines(ctx: Ctx, contact: ContactExecution) -> None:
             _labels(contact, activity_id=activity.activity_id),
             reason=activity.reason,
         )
-        if not denied:
-            refs = {"contact_id": contact.contact_id, "activity_id": activity.activity_id}
-            if activity.approval_id is not None:
-                refs["approval_id"] = activity.approval_id
-            _alert(
-                ctx,
-                "approval-missing",
-                f"Activity {activity.activity_id} of contact {contact.contact_id} reached its "
-                "start without an approval",
-                refs,
+        _missing_alert(ctx, contact, activity.activity_id, activity.approval_id, "its start")
+    if ctx.now < contact.start_at:
+        return
+    for approval in contact.dynamic_approvals:
+        if approval.approval != "requested":
+            continue
+        approval.approval = "missing"
+        ctx.touch(contact)
+        ctx.fx.forecast = True
+        _missing_alert(ctx, contact, approval.activity_id, approval.approval_id, "contact.start")
+
+
+def _missing_alert(
+    ctx: Ctx, contact: ContactExecution, activity_id: str, approval_id: str | None, when: str
+) -> None:
+    refs = {"contact_id": contact.contact_id, "activity_id": activity_id}
+    if approval_id is not None:
+        refs["approval_id"] = approval_id
+    _alert(
+        ctx,
+        "approval-missing",
+        f"Activity {activity_id} of contact {contact.contact_id} reached {when} without an "
+        "approval",
+        refs,
+    )
+
+
+def _lapse_grants(contact: ContactExecution) -> None:
+    """At ``contact.stop`` a dynamic grant lapses if its activity didn't run in the contact;
+    the next contact gets a new request (BD-101)."""
+    for approval in contact.dynamic_approvals:
+        if approval.approval == "granted" and approval.activity_id not in contact.dynamic_tried:
+            approval.approval = "lapsed"
+            _info(
+                "Approval lapsed",
+                actions.APPROVAL_LAPSED,
+                _labels(contact, activity_id=approval.activity_id),
+                approval_id=approval.approval_id,
             )
 
 

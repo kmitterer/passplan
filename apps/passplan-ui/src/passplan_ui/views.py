@@ -362,6 +362,15 @@ async def forecast_fragment(request: Request, contact_id: str) -> Response:
     return _render(request, "_forecast.html", {"contact": contact, "forecast": forecast})
 
 
+@router.get("/fragments/approvals/{contact_id}", response_class=HTMLResponse)
+async def approvals_fragment(request: Request, contact_id: str) -> Response:
+    """The approvals of an upcoming contact, decided before it starts (BD-101)."""
+    contact = await _state(request)[0].contact(contact_id)
+    if contact is None or contact.get("state") != "scheduled":
+        return HTMLResponse("")
+    return _render(request, "_approvals.html", {"contact": contact})
+
+
 @router.get("/fragments/spacecraft/{scid}", response_class=HTMLResponse)
 async def spacecraft_fragment(request: Request, scid: str) -> Response:
     return _render(request, "_spacecraft.html", await _spacecraft(request, scid))

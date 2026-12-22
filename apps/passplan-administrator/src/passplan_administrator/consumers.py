@@ -1,8 +1,10 @@
 """Events passplan-administrator consumes (design.md §5.3).
 
 - ``mission-planning.activity.add`` on ``mission-planning.activity.v1``;
-- ``passplan.activity.complete`` on ``passplan.activity.v1``. Its own
-  ``passplan.activity.remove`` on the same topic is skipped.
+- ``passplan.activity.complete`` on ``passplan.activity.v1``.
+
+Its own ``passplan-administrator.activity.remove`` goes on ``passplan-administrator.activity.v1``
+(BD-103), which it doesn't read.
 
 One consumer group, named after the application. Each event's ID goes in ``inbox`` in the
 transaction that applies it, and the offset is committed after it, so a repeated event
@@ -32,7 +34,6 @@ log = logging.getLogger(__name__)
 
 GROUP = "passplan-administrator"
 TOPICS = (topics.MISSION_PLANNING_ACTIVITY.name, topics.PASSPLAN_ACTIVITY.name)
-OWN_EVENTS = frozenset({events.ACTIVITY_REMOVE})
 
 
 class ActivityHandler:
@@ -45,8 +46,6 @@ class ActivityHandler:
 
     async def __call__(self, event: CloudEvent, record: Any) -> None:
         topic: str = record.topic
-        if event.type in OWN_EVENTS:
-            return
         if event.type == events.ACTIVITY_ADD:
             apply = self._lists.add_from_mission_planning
         elif event.type == events.ACTIVITY_COMPLETE:

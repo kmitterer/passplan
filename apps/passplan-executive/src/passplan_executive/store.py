@@ -22,6 +22,7 @@ from passplan_executive.domain import (
     Activity,
     ContactExecution,
     DynamicActivity,
+    DynamicApproval,
     Execution,
     Spacecraft,
     Task,
@@ -57,6 +58,8 @@ contact_table = sa.Table(
     sa.Column("refusals", JSONB),
     sa.Column("dynamic_tried", JSONB),
     sa.Column("held_up_alerted", sa.Boolean),
+    sa.Column("dynamic_approvals_requested", sa.Boolean),
+    sa.Column("dynamic_approvals", JSONB),
 )
 activity_table = sa.Table(
     "activity",
@@ -171,6 +174,8 @@ def _contact_row(c: ContactExecution) -> dict[str, Any]:
         "refusals": c.refusals,
         "dynamic_tried": c.dynamic_tried,
         "held_up_alerted": c.held_up_alerted,
+        "dynamic_approvals_requested": c.dynamic_approvals_requested,
+        "dynamic_approvals": [a.to_json() for a in c.dynamic_approvals],
     }
 
 
@@ -423,6 +428,10 @@ async def load(connection: AsyncConnection, *, scid: str | None = None) -> dict[
             refusals=dict(row["refusals"]),
             dynamic_tried=list(row["dynamic_tried"]),
             held_up_alerted=bool(row["held_up_alerted"]),
+            dynamic_approvals_requested=bool(row["dynamic_approvals_requested"]),
+            dynamic_approvals=[
+                DynamicApproval.from_json(a) for a in row["dynamic_approvals"] or []
+            ],
         )
         contacts[contact.contact_execution_id] = contact
         of(contact.scid).contacts[contact.contact_execution_id] = contact

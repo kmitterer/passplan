@@ -4,6 +4,7 @@
 mission-planning.contact-schedule.v1 3 cleanup.policy=compact
 mission-planning.activity.v1 3 cleanup.policy=delete,retention.ms=604800000
 passplan.activity.v1 3 cleanup.policy=delete,retention.ms=604800000
+passplan-administrator.activity.v1 3 cleanup.policy=delete,retention.ms=604800000
 passplan.dynamic-list.v1 3 cleanup.policy=compact
 passplan.procedure.v1 3 cleanup.policy=compact
 passplan.template.v1 3 cleanup.policy=compact

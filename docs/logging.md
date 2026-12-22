@@ -118,8 +118,8 @@ A new field is added here first. IDs are strings in every application, including
 | `command-accepted`, `command-rejected` | info | The spacecraft received a telecommand |
 | `fault-injected` | info | `POST /v1/faults` changed an emulator |
 | `fault-applied` | info | A fault on demand took effect (design.md §6.7): bound to an execution (command-control; `details.kind`, `details.fault_id`) or rejected a command (spacecraft) |
-| `faults-cleared` | info | `POST /v1/faults` `{"kind": "clear"}` removed an emulator's pending faults (and released the cancels held back in command-control) |
-| `cancel-held` | info | command-control stopped a script on `task.cancel` but publishes no `task.finish` (an `ignore-cancel` fault) until the faults are cleared |
+| `faults-cleared` | info | `POST /v1/faults` `{"kind": "clear"}` removed an emulator's pending faults (`details.dropped`); faults already bound to an execution still apply |
+| `cancel-ignored` | info | command-control ignored a `task.cancel` (an `ignore-cancel` fault): the script runs to its natural end and publishes its real `task.finish` then |
 | `schedule-applied` | info | ground applied a new contact schedule |
 | `signal-acquired`, `signal-lost` | info | ground published `signal.acquire` or `signal.lose` |
 | `uplink-dropped`, `downlink-dropped` | info | ground dropped a telecommand or frame outside a link |
@@ -166,9 +166,10 @@ A new field is added here first. IDs are strings in every application, including
 |---|---|---|---|
 | `operator-action` | info | passplan-executive | An operator request was carried out; `passplan.operator-action.record` published (REQ-063). `user.name`, `user.roles`; `details.action` (`contact.hold`, `activity.start`, `prompt.respond`, `approval.grant`, `passplan.pause`, …) and `details.reason`; `labels` carry the scid and the IDs named |
 | `operator-refused` | info | passplan-executive | A request was refused with a 409; `event.reason` is the reason code below, `details.text` the explanation. Nothing changed and no record is published |
-| `approval-requested` | info | passplan-executive | `approval.request` published for a hazardous template activity at contact.start − 15 min (§4.5) |
+| `approval-requested` | info | passplan-executive | `approval.request` published at contact.start − 15 min (§4.5): for each hazardous template activity (deadline its earliest start), and once per contact for each hazardous dynamic activity then listed (deadline contact.start, BD-101) |
+| `approval-lapsed` | info | passplan-executive | At contact.stop, a dynamic activity's grant for that contact lapsed because the activity didn't run in it (BD-101) |
 | `contact-requested` | info | passplan-executive | `contact.request` published for an `spc-load` at risk (REQ-045), once per load |
-| `alert-raised` | warn | passplan-executive | New `event.reason` codes: `approval-missing` (a hazardous activity reached its earliest start ungranted), `load-at-risk` (critical), `contact-held-up` (BD-90) |
+| `alert-raised` | warn | passplan-executive | New `event.reason` codes: `approval-missing` (a hazardous template activity reached its earliest start, or a hazardous dynamic activity its contact's contact.start, undecided), `load-at-risk` (critical), `contact-held-up` (BD-90) |
 | `contact-request-received` | warn | mission-planning | A `contact.request` arrived; the demo plans from its scenario files and adds no contact |
 
 **409 reason codes.** A refused request answers `409 application/problem+json` with
@@ -178,8 +179,7 @@ A new field is added here first. IDs are strings in every application, including
 |---|---|
 | `another-contact-commanding` | Another contact's execution holds the spacecraft's command authority (REQ-028) |
 | `expired-load` | The `spc-load` named is for a day that has ended (REQ-027, §4.4) |
-| `approval-missing` | A hazardous activity has no grant (REQ-023); hazardous dynamic activities never have one |
-| `approval-denied` | The Ops Lead denied the activity's approval |
+| `approval-missing` | A hazardous activity has no valid grant for the current contact: none came, or it was denied (REQ-023, D-30). `approval-denied` stays an `event.reason` and an activity's reason, not a 409 code |
 | `does-not-fit` | The procedure's expected duration doesn't fit before its bound |
 | `outside-scope` | A spacecraft task outside AOS to LOS, or a ground task outside the contact |
 | `outside-window` | A dynamic activity started outside the template's dynamic window |
@@ -193,7 +193,7 @@ A new field is added here first. IDs are strings in every application, including
 | `not-running` | Cancel of an activity with nothing to cancel |
 | `not-startable` | Start of an activity that is complete or already started |
 | `prompt-closed` | Response to a prompt that is no longer open |
-| `approval-closed` | Grant or deny of an approval that isn't pending |
+| `approval-closed` | Grant or deny of an approval that isn't pending: already decided, missed, lapsed, or after its deadline (a template activity's earliest start, a dynamic activity's contact.start) |
 
 Other answers: 403 `forbidden` (no allowed `X-Demo-Role`, no `X-Demo-User`, or not the Ops
 Lead for pause, resume, grant and deny), 404 `<kind>-not-found`, 422 for a bad body.

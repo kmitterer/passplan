@@ -242,6 +242,11 @@ class EventConsumer:
         self.caught_up = asyncio.Event()
         self._catch_up: dict[tuple[str, int], int] = {}
 
+    @property
+    def topics(self) -> tuple[str, ...]:
+        """The topics this consumer reads."""
+        return tuple(self._topics)
+
     async def start(self) -> None:
         self._task = asyncio.create_task(self._run(), name=f"consumer-{self.name}")
 

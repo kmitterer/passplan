@@ -1,7 +1,9 @@
 """What became of the activities Mission Planning issued (design.md §6.1, BD-83), and the
 contacts passplan-executive asks for (REQ-045).
 
-Reads ``passplan.activity.v1`` and ``passplan.contact-request.v1``. A ``contact.request``
+Reads ``passplan.activity.v1`` (``activity.complete``),
+``passplan-administrator.activity.v1`` (``activity.remove``, BD-103) and
+``passplan.contact-request.v1``. A ``contact.request``
 is logged (action ``contact-request-received``); the demo's Mission Planning plans from its
 scenario files and doesn't add contacts. An ``activity.complete`` or ``activity.remove`` for
 an ID it issued is logged and recorded in Redis; one for any other ID is ignored. Each partition's
@@ -125,7 +127,11 @@ def outcome_consumer(bootstrap_servers: str, client_id: str, state: PlanningStat
         "outcome-consumer",
         bootstrap_servers,
         client_id,
-        [topics.PASSPLAN_ACTIVITY.name, topics.CONTACT_REQUEST.name],
+        [
+            topics.PASSPLAN_ACTIVITY.name,
+            topics.ADMINISTRATOR_ACTIVITY.name,
+            topics.CONTACT_REQUEST.name,
+        ],
         OutcomeHandler(state),
         auto_offset_reset="latest",
         start_offsets=state.next_offsets,

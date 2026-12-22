@@ -3,8 +3,9 @@
 - ``mission-planning.activity.add.v1``: Mission Planning adds one activity at the end of a
   spacecraft's list; ``activity_id`` is the idempotency key (BD-53).
 - ``passplan.dynamic-list.update.v1``: the complete list after every change (BD-51).
-- ``passplan.activity.complete.v1`` (passplan-executive) and ``passplan.activity.remove.v1``
-  (passplan-administrator): what became of a dynamic activity (BD-72, BD-73).
+- ``passplan.activity.complete.v1`` (passplan-executive) and
+  ``passplan-administrator.activity.remove.v1`` (passplan-administrator): what became of a
+  dynamic activity (BD-72, BD-73, BD-103).
 """
 
 from __future__ import annotations
@@ -43,7 +44,8 @@ class ActivityComplete(Payload):
 
 
 class ActivityRemove(Payload):
-    """``passplan.activity.remove.v1``: an operator removed an activity (BD-73, REQ-105)."""
+    """``passplan-administrator.activity.remove.v1``: an operator removed an activity (BD-73,
+    REQ-105)."""
 
     scid: Id
     activity_id: Id

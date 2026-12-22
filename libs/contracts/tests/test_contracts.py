@@ -118,7 +118,7 @@ class TestCloudEvent:
 class TestTopics:
     def test_names_are_unique_and_versioned(self) -> None:
         names = [topic.name for topic in topics.TOPICS]
-        assert len(names) == len(set(names)) == 20
+        assert len(names) == len(set(names)) == 21
         for topic in topics.TOPICS:
             assert topic.name.endswith(".v1")
             assert topic.name.startswith(topic.producer + ".")
@@ -136,7 +136,11 @@ class TestTopics:
             "passplan.forecast.v1",
         }
         seven_days = {t.name for t in topics.TOPICS if t.retention_ms == topics.RETENTION_7D_MS}
-        assert seven_days == {"mission-planning.activity.v1", "passplan.activity.v1"}
+        assert seven_days == {
+            "mission-planning.activity.v1",
+            "passplan.activity.v1",
+            "passplan-administrator.activity.v1",
+        }
 
     def test_every_event_type_goes_on_a_known_topic(self) -> None:
         for event_type, topic in events.EVENT_TOPICS.items():
