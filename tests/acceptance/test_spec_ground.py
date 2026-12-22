@@ -20,7 +20,9 @@ spacecraft]
 
 Downlink gating needs frames, which only spacecraft sends, so one test uses a real contact:
 transmitter on before LOS, frames after LOS not forwarded (`downlink-dropped`), transmitter
-off again in the spacecraft's next contact.
+off again in the spacecraft's next contact. From increment 4 passplan-executive commands
+the scenario's spacecraft in their contacts, so it is stopped for this test (destructive,
+`executive_stopped`).
 """
 
 from __future__ import annotations
@@ -274,9 +276,10 @@ def test_spec_restart_publishes_no_signal_twice(
     assert not problems, "\n".join(problems)
 
 
+@pytest.mark.destructive
 @pytest.mark.req("REQ-701", "REQ-702")
 def test_spec_downlink_gating_in_a_real_contact(
-    cc_procs: procs.Procedures, restore_clock: tuple[float, bool]
+    executive_stopped: None, cc_procs: procs.Procedures, restore_clock: tuple[float, bool]
 ) -> None:
     """A real contact of a spacecraft with its transmitter off: TX_ON 60 s before LOS.
     Frames sampled in [AOS, LOS) reach `ground.downlink.v1` with contact_id and antenna;
