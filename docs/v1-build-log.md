@@ -23,6 +23,7 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | D-5 | all | One verification case per active test case in `model/verification.sysml`, so every requirement traces to a test | model |
 | D-6 | 4 | Read-route shapes, `upcoming`, unknown SCIDs, cancelled contacts kept readable, 5 s time-fit margin, LOS phase after the window, outbox hold not saved | design.md §4.8 |
 | D-7 | 4 | The demo `tx-on` loses its `battery_soc >= 20` constraint, which moves to `health-check`: before the transmitter is on, no telemetry is fresh, so `tx-on` could never start | content, design.md §6.2 |
+| D-8 | 4 | Accepted builder deviations: catalog read from compacted topics instead of PostgreSQL; telemetry in Redis; hazardous activities refused until increment 6; grading rule; contacts that come back get a new execution | design.md §4.8 |
 
 ## Test case corrections
 
