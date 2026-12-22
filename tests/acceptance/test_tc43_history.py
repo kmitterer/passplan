@@ -1,13 +1,6 @@
-"""TC-43 (REQ-052): a contact that completed 6 days ago is still in the history, with grade,
-results and reasons.
-
-**What can be checked within the rules, and what can't.** A contact that completed 6
-simulated days ago needs 6 simulated days to pass after it: 4.8 h (real) at 30x, the most
-the clock may run (BD-99), and the default scenario has three days of visibilities. The
-clock can't jump (`PUT /v1/clock` sets only speed and pause, design.md §3), and an older
-completion can't be planted without reaching into passplan-executive's database
-(test-cases.md §1). So TC-43 as written can't be run; the verifier reports it with a proposed
-correction. These two tests check what can be:
+"""TC-43 (REQ-052, corrected 2026-12-22, v1-build-log.md): contacts that completed earlier in
+the run, after they have left the active view, are in the history, newest first, with grade,
+results and reasons. The 7-day retention is the builder's unit test of the purge rule.
 
 1. `test_tc43_completed_contacts_are_in_history_with_grade_results_and_reasons`
    (**stand-in:** a spacecraft and template of the tests' own, support/executive.py). Two
@@ -20,17 +13,18 @@ correction. These two tests check what can be:
    | `never` | 600 s expected | AOS + 30 s | doesn't fit: cancelled, no task |
    | `late` | runs an hour | LOS - 30 s | cancelled at LOS ("bound reached") |
 
-   Once both are complete: passplan-executive's `GET /v1/contacts?view=history&scid=` lists
-   both, newest first, complete, with their grade. passplan-ui's `/history?scid=` lists
-   both, newest first, with the grade; opening each (`/history/{contact_id}`) shows the
-   grade, every task with the result and reason of its `task.complete` (and the failed
-   step), and every template activity with the result and reason of `contact.complete`,
-   including `never`, which had no task.
-2. `test_tc43_history_reaches_back_to_the_scenario_start`: the oldest real contact in
-   passplan-executive's history, and how old it is, are reported. While less than 7 simulated
-   days have passed since the scenario started, nothing may have been removed: the oldest
-   completed in the first 4 h (the default scenario has contacts from its first minute).
-   passplan-ui shows it with its grade and the results of its template activities.
+   Once both are complete they have left the active view (passplan-executive's
+   `view=active` and passplan-ui's `/`). passplan-executive's
+   `GET /v1/contacts?view=history&scid=` lists both, newest first, complete, with their
+   grade. passplan-ui's `/history?scid=` lists both, newest first, with the grade; opening
+   each (`/history/{contact_id}`) shows the grade, every task with the result and reason of
+   its `task.complete` (and the failed step), and every template activity with the result
+   and reason of `contact.complete`, including `never`, which had no task.
+2. `test_tc43_scenario_contacts_completed_earlier_are_in_history`: the scenario's contacts
+   that passplan-executive has completed so far in the run (if any; the number and the
+   oldest are reported): none is in the active view; the history is newest first by LOS;
+   each has a grade; the oldest is listed by passplan-ui's `/history?scid=` and opened with
+   its grade and the results and reasons of its template activities.
 """
 
 from __future__ import annotations
@@ -40,15 +34,13 @@ from typing import Any
 
 import pytest
 
-from support import content, kafka, names, planning, rf, simtime, ui
 from support import executive as ex
+from support import kafka, names, planning, rf, simtime, ui
 
 pytestmark = [pytest.mark.tc("TC-43"), pytest.mark.req("REQ-052")]
 
 LENGTH_S = 240.0
 GAP_S = 300.0
-RETENTION = timedelta(days=7)  # REQ-052, design.md §7.1
-FIRST_HOURS = timedelta(hours=4)
 
 
 def _history_ids(doc: ui.El, contacts: list[rf.Contact]) -> list[str]:
@@ -133,6 +125,14 @@ def test_tc43_completed_contacts_are_in_history_with_grade_results_and_reasons(
                 {"ok": "pass", "bad": "fail", "never": "cancelled", "late": "cancelled"},
             )
 
+        # They have left the active view.
+        if ex.contacts("active", s.scid):
+            problems.append(f"{s.scid}: contacts still in passplan-executive's active view")
+        front = ui.page(ui.ACTIVE)
+        for c in (c1, c2):
+            if front.by_id(ui.id_contact(c.contact_id)) is not None:
+                problems.append(f"/: {c.contact_id} still shown as active")
+
         # passplan-executive's history (REQ-052).
         listed = ex.contacts("history", s.scid)
         got = [x.get("contact_id") for x in listed]
@@ -160,32 +160,36 @@ def test_tc43_completed_contacts_are_in_history_with_grade_results_and_reasons(
     assert not problems, "\n".join(problems)
 
 
-def test_tc43_history_reaches_back_to_the_scenario_start(
+def test_tc43_scenario_contacts_completed_earlier_are_in_history(
     stack_ready: None, report: list[str]
 ) -> None:
-    start = simtime.parse(str(content.scenario()["clock"]["start_time"]))
-    now = simtime.now()
     history = [x for x in ex.contacts("history") if str(x.get("scid")) in planning.SCIDS]
-    problems: list[str] = []
+    report.append(f"TC-43: {len(history)} scenario contacts in passplan-executive's history")
     if not history:
-        assert now < start + FIRST_HOURS, (
-            f"no scenario contact in passplan-executive's history {now - start} after the start"
-        )
-        report.append("TC-43: no scenario contact completed yet; nothing to check")
-        return
-    oldest = min(history, key=lambda x: simtime.parse(str(x.get("los"))))
-    los = simtime.parse(str(oldest.get("los")))
-    report.append(
-        f"TC-43: oldest contact in history {oldest.get('contact_id')}, LOS "
-        f"{(now - los).total_seconds() / 86400:.2f} simulated days ago "
-        f"(scenario started {(now - start).total_seconds() / 86400:.2f} days ago)"
-    )
-    if now - start < RETENTION and now >= start + FIRST_HOURS and los > start + FIRST_HOURS:
-        problems.append(
-            f"the oldest contact in history has LOS {simtime.fmt(los)}: those of the scenario's "
-            f"first {FIRST_HOURS} are gone, less than 7 days after it started"
-        )
+        return  # nothing has completed yet in this run; test 1 covers the behaviour
+    problems: list[str] = []
+    active = {str(x.get("contact_id")) for x in ex.contacts("active")}
+    for scid in sorted({str(x.get("scid")) for x in history}):
+        mine = [x for x in history if str(x.get("scid")) == scid]
+        los = [simtime.parse(str(x.get("los"))) for x in mine]
+        if los != sorted(los, reverse=True):
+            problems.append(f"history of {scid}: not newest first by LOS")
+    for x in history:
+        cid = str(x.get("contact_id"))
+        if cid in active:
+            problems.append(f"{cid}: in history and still in the active view")
+        if x.get("state") == "complete" and x.get("result") not in ex.GRADES:
+            problems.append(f"{cid}: complete with grade {x.get('result')!r}")
+    graded = [x for x in history if x.get("state") == "complete"] or history
+    oldest = min(graded, key=lambda x: simtime.parse(str(x.get("los"))))
     cid = str(oldest.get("contact_id"))
+    report.append(f"TC-43: oldest scenario contact in history {cid}, LOS {oldest.get('los')}")
+    listed = ui.page(ui.HISTORY, {"scid": str(oldest.get("scid"))})
+    if listed.by_id(ui.id_history(cid)) is None:
+        problems.append(f"/history?scid={oldest.get('scid')}: {cid} not listed")
+    doc = ui.page(ui.ACTIVE)
+    if doc.by_id(ui.id_contact(cid)) is not None:
+        problems.append(f"/: {cid} still shown as active")
     detail = ex.contact(cid) or {}
     p = ui.get(ui.history_contact(cid))
     if not p.ok:
@@ -199,9 +203,6 @@ def test_tc43_history_reaches_back_to_the_scenario_start(
             problems += ui.attrs_problems(
                 panel.by_id(ui.id_activity(str(a.get("activity_id")))),
                 f"/history/{cid} activity {a.get('activity_id')}",
-                {ui.A_RESULT: a.get("result")},
+                {ui.A_RESULT: a.get("result"), ui.A_REASON: a.get("reason") or ""},
             )
-    listed = ui.page(ui.HISTORY, {"scid": str(oldest.get("scid"))})
-    if listed.by_id(ui.id_history(cid)) is None:
-        problems.append(f"/history?scid={oldest.get('scid')}: {cid} not listed")
     assert not problems, "\n".join(problems)

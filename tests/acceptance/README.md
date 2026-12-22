@@ -58,9 +58,9 @@ and poll a page every 100 ms to time a change from the moment its event reaches 
 which design.md §7.1 leaves open, are all in `support/ui.py`. `support/forecast.py` reads
 `passplan.forecast.v1` and checks forecasts kept apart from as-run events (REQ-056). New
 procedures in `support/executive.py` pause quietly (watchdog), prompt (with or without a
-failed step), fail at step 1, or run five steps. TC-43 can't wait 6 simulated days at 30x;
-its test checks a completed contact in history and how far back the history reaches (see its
-docstring). The watchdog test that stops command-control is `destructive`.
+failed step), fail at step 1, or run five steps. TC-43 (corrected) checks contacts completed
+earlier in the run; the 7-day retention is a builder unit test. The watchdog test that stops
+command-control is `destructive`.
 
 Overrides: `PASSPLAN_COMPOSE_FILE`, `PASSPLAN_COMPOSE_ENV_FILE`, `PASSPLAN_COMPOSE_PROJECT`,
 `PASSPLAN_HOST`, `PASSPLAN_KAFKA_BOOTSTRAP`, `PASSPLAN_CONTENT_DIR`, `PASSPLAN_LOADS_DIR`.
