@@ -1,0 +1,401 @@
+"""passplan-executive's domain: contact executions, activities, tasks and executions, the
+catalog copy, telemetry and the pre-start checks (design.md §4.2 to §4.4).
+
+Pure: no I/O, ``now`` (simulated) is passed in. State names are the leaf paths of the
+model's state machines (:mod:`passplan_executive.machines`).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from contracts import ProcedureUpdate, TemplateUpdate, TimeRef
+from contracts.constraints import ConstraintError, holds, parse_constraint
+
+from passplan_executive import machines as m
+
+START_LEAD = timedelta(minutes=2)
+"""``contact.start`` is AOS - 2 min and ``contact.stop`` LOS + 2 min (BD-11)."""
+FIT_MARGIN_S = 5.0
+"""Time fit margin (REQ-022)."""
+STALE_AFTER_S = 10.0
+"""A telemetry value older than this (simulated) makes its constraint false (REQ-021)."""
+
+# Reasons (task.complete, contact.complete and the API).
+NO_LONGER_FITS = "no longer fits"
+BOUND_REACHED = "bound reached"
+CONTACT_STOPPED = "contact stopped"
+APPROVAL_MISSING = "approval-missing"
+
+
+# ---------------------------------------------------------------- catalog copy
+
+
+@dataclass
+class Procedure:
+    procedure_id: str
+    version: int
+    scope: str
+    constraints: list[str]
+    expected_duration_s: float
+    hazardous: bool
+    retired: bool = False
+
+    @classmethod
+    def from_update(cls, update: ProcedureUpdate) -> Procedure:
+        return cls(
+            procedure_id=update.procedure_id,
+            version=update.version,
+            scope=update.scope,
+            constraints=list(update.constraints),
+            expected_duration_s=update.expected_duration_s,
+            hazardous=update.hazardous,
+        )
+
+
+@dataclass
+class Template:
+    contact_type: str
+    version: int
+    document: TemplateUpdate
+    retired: bool = False
+
+
+@dataclass
+class Catalog:
+    """The procedures and templates passplan-administrator published."""
+
+    procedures: dict[str, Procedure] = field(default_factory=dict)
+    templates: dict[str, Template] = field(default_factory=dict)
+
+    def procedure(self, procedure_id: str) -> Procedure | None:
+        """A procedure that exists and isn't retired."""
+        found = self.procedures.get(procedure_id)
+        return None if found is None or found.retired else found
+
+    def template(self, contact_type: str) -> Template | None:
+        found = self.templates.get(contact_type)
+        return None if found is None or found.retired else found
+
+
+# ---------------------------------------------------------------- telemetry
+
+
+@dataclass
+class Telemetry:
+    """The latest spacecraft-state report of one spacecraft."""
+
+    sampled_at: datetime
+    values: dict[str, Any]
+
+    @property
+    def transmitting(self) -> bool:
+        return self.values.get("tx_state") == "on"
+
+
+def check_constraints(
+    constraints: list[str], telemetry: Telemetry | None, now: datetime
+) -> str | None:
+    """``None`` if every constraint holds, else the reason, naming the constraint and the
+    value seen (REQ-021).
+
+    Staleness: frames come only while the transmitter is on (design.md §6.4), so the limit
+    applies to a report sent while transmitting. A report with ``tx_state`` off is the last
+    the spacecraft sent before it went quiet, and its values are the latest there are. With
+    no report at all (the spacecraft hasn't transmitted since the stack started), nothing
+    can be checked and the constraints count as met; the start is logged.
+    """
+    if telemetry is None:
+        return None
+    age = (now - telemetry.sampled_at).total_seconds()
+    for text in constraints:
+        try:
+            constraint = parse_constraint(text)
+        except ConstraintError:
+            return f"constraint {text} not met: it doesn't parse"
+        if constraint.name not in telemetry.values:
+            return f"constraint {text} not met: {constraint.name} not reported"
+        value = telemetry.values[constraint.name]
+        if telemetry.transmitting and age > STALE_AFTER_S:
+            return (
+                f"constraint {text} not met: {constraint.name} = {_show(value)} is "
+                f"{age:.1f} s old (limit {STALE_AFTER_S:g} s)"
+            )
+        if not holds(constraint, value):
+            return f"constraint {text} not met: {constraint.name} = {_show(value)}"
+    return None
+
+
+def _show(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return f"'{value}'"
+    return f"{value:g}" if isinstance(value, float) else str(value)
+
+
+# ---------------------------------------------------------------- contact executions
+
+
+@dataclass
+class Execution:
+    """One execution of a task (BD-56), mirrored from command-control's task events."""
+
+    execution_id: str
+    task_id: str
+    state: str = m.TASK_EXECUTION.start
+    step: int = 0
+    step_count: int | None = None
+    result: str | None = None
+    message: str | None = None
+    failed_step: int | None = None
+    requested_at: datetime | None = None
+    last_progress_at: datetime | None = None
+    finished_at: datetime | None = None
+
+    @property
+    def finished(self) -> bool:
+        return m.top(self.state) == "complete"
+
+
+@dataclass
+class Task:
+    """The run of one activity in one contact execution (TaskStates)."""
+
+    task_id: str
+    contact_execution_id: str
+    activity_id: str
+    kind: str  # template or dynamic
+    scid: str
+    procedure_id: str
+    scope: str
+    bound: datetime
+    state: str = m.TASK.start
+    current_execution_id: str = ""
+    executions: list[str] = field(default_factory=list)
+    result: str | None = None
+    failed_step: int | None = None
+    reason: str | None = None
+    cancel_reason: str | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+    @property
+    def complete(self) -> bool:
+        return m.top(self.state) == "complete"
+
+
+@dataclass
+class Activity:
+    """A template activity of one contact execution (TemplateActivityStates)."""
+
+    activity_id: str
+    procedure_id: str
+    arguments: dict[str, Any]
+    position: int
+    phase: str  # aos or los, from the earliest start's reference
+    earliest_start: datetime
+    expected_duration_s: float
+    bound: datetime
+    scope: str
+    constraints: list[str]
+    hazardous: bool
+    invalid: bool = False
+    state: str = m.TEMPLATE_ACTIVITY.start
+    result: str | None = None
+    reason: str | None = None
+    task_id: str | None = None
+
+    @property
+    def complete(self) -> bool:
+        return m.top(self.state) == "complete"
+
+
+@dataclass
+class ContactExecution:
+    """passplan-executive's run of one contact (ContactExecutionStates)."""
+
+    contact_execution_id: str
+    scid: str
+    contact_id: str
+    schedule_version: int
+    contact_type: str
+    antenna: str
+    aos: datetime
+    los: datetime
+    state: str = m.CONTACT.start
+    result: str | None = None
+    reason: str | None = None
+    held: bool = False
+    template_version: int | None = None
+    window_start: datetime | None = None
+    window_end: datetime | None = None
+    activities: list[Activity] = field(default_factory=list)
+    tasks: list[Task] = field(default_factory=list)
+    executions: dict[str, Execution] = field(default_factory=dict)
+    refusals: dict[str, str] = field(default_factory=dict)
+    """Why each dynamic activity didn't start in this contact, the latest reason."""
+    dynamic_tried: list[str] = field(default_factory=list)
+    """Dynamic activities started in this contact: not selected again in it (BD-77)."""
+
+    @property
+    def start_at(self) -> datetime:
+        return self.aos - START_LEAD
+
+    @property
+    def stop_at(self) -> datetime:
+        return self.los + START_LEAD
+
+    @property
+    def phase(self) -> str:
+        return m.top(self.state)
+
+    def activity(self, activity_id: str) -> Activity | None:
+        return next((a for a in self.activities if a.activity_id == activity_id), None)
+
+    def task(self, task_id: str) -> Task | None:
+        return next((t for t in self.tasks if t.task_id == task_id), None)
+
+    def task_of_execution(self, execution_id: str) -> Task | None:
+        return next((t for t in self.tasks if execution_id in t.executions), None)
+
+    def open_task(self) -> Task | None:
+        """The task in progress: one at a time per contact (REQ-032)."""
+        return next((t for t in self.tasks if not t.complete), None)
+
+
+def absolute(ref: TimeRef, aos: datetime, los: datetime) -> datetime:
+    return (aos if ref.ref == "aos" else los) + timedelta(seconds=ref.offset_s)
+
+
+def build_activities(
+    template: Template, catalog: Catalog, aos: datetime, los: datetime
+) -> list[Activity]:
+    """The template's activities with their absolute times and bounds (REQ-001, REQ-002).
+
+    Bounds (BD-18): LOS for spacecraft activities, ``contact.stop`` for ground ones. An
+    activity whose procedure is unknown or retired is built invalid; it never starts.
+    """
+    built: list[Activity] = []
+    for position, item in enumerate(template.document.activities):
+        procedure = catalog.procedure(item.procedure_id)
+        scope = procedure.scope if procedure else "spacecraft"
+        built.append(
+            Activity(
+                activity_id=item.activity_id,
+                procedure_id=item.procedure_id,
+                arguments=dict(item.arguments),
+                position=position,
+                phase=item.earliest_start.ref,
+                earliest_start=absolute(item.earliest_start, aos, los),
+                expected_duration_s=procedure.expected_duration_s if procedure else 0.0,
+                bound=los if scope == "spacecraft" else los + START_LEAD,
+                scope=scope,
+                constraints=list(procedure.constraints) if procedure else [],
+                hazardous=procedure.hazardous if procedure else False,
+                invalid=procedure is None,
+            )
+        )
+    return built
+
+
+def time_fit(now: datetime, expected_duration_s: float, bound: datetime) -> bool:
+    """REQ-022: now + expected duration + margin is no later than the bound."""
+    return now + timedelta(seconds=expected_duration_s + FIT_MARGIN_S) <= bound
+
+
+def in_scope(scope: str, contact: ContactExecution, now: datetime) -> bool:
+    """REQ-026: spacecraft tasks between AOS and LOS, ground tasks between contact.start
+    and contact.stop."""
+    if scope == "spacecraft":
+        return contact.aos <= now < contact.los
+    return contact.start_at <= now < contact.stop_at
+
+
+def grade(contact: ContactExecution) -> tuple[bool, str]:
+    """Whether the contact passes, and why (REQ-047, BD-12, BD-34).
+
+    Pass: every template activity passed, every task that ran passed, and at least one task
+    ran or the template has no activities.
+    """
+    for activity in contact.activities:
+        if activity.result != "pass":
+            why = f": {activity.reason}" if activity.reason else ""
+            return False, f"{activity.activity_id} {activity.result or 'not run'}{why}"
+    for task in contact.tasks:
+        if task.result != "pass":
+            why = f": {task.reason}" if task.reason else ""
+            return False, f"{task.activity_id} {task.result}{why}"
+    if not contact.tasks and contact.activities:
+        return False, "no task ran"
+    return True, "all activities passed"
+
+
+# ---------------------------------------------------------------- dynamic list
+
+
+@dataclass
+class DynamicActivity:
+    """One activity on a spacecraft's dynamic list (DynamicActivityStates)."""
+
+    activity_id: str
+    procedure_id: str
+    arguments: dict[str, Any]
+    state: str = m.DYNAMIC_ACTIVITY.start
+    removal_requested: bool = False
+    invalid_reported: bool = False
+
+    def to_doc(self) -> dict[str, Any]:
+        return {
+            "activity_id": self.activity_id,
+            "procedure_id": self.procedure_id,
+            "arguments": self.arguments,
+            "state": self.state,
+            "removal_requested": self.removal_requested,
+            "invalid_reported": self.invalid_reported,
+        }
+
+    @classmethod
+    def from_doc(cls, doc: dict[str, Any]) -> DynamicActivity:
+        return cls(
+            activity_id=doc["activity_id"],
+            procedure_id=doc["procedure_id"],
+            arguments=dict(doc.get("arguments", {})),
+            state=doc.get("state", m.DYNAMIC_ACTIVITY.start),
+            removal_requested=bool(doc.get("removal_requested", False)),
+            invalid_reported=bool(doc.get("invalid_reported", False)),
+        )
+
+
+@dataclass
+class Spacecraft:
+    """Everything passplan-executive keeps for one spacecraft."""
+
+    scid: str
+    passplan_mode: str = m.PASSPLAN_MODE.start
+    dynamic_list_mode: str = m.DYNAMIC_LIST_MODE.start
+    commanding: str = m.COMMANDING.start
+    commanding_execution_id: str | None = None
+    schedule_version: int | None = None
+    list_version: int | None = None
+    dynamic: list[DynamicActivity] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    """Activities that left the list here (passed or removed), until a list arrives that
+    no longer has them: an older list must not bring them back."""
+    contacts: dict[str, ContactExecution] = field(default_factory=dict)
+    telemetry: Telemetry | None = None
+
+    def by_contact_id(self, contact_id: str) -> ContactExecution | None:
+        return next((c for c in self.contacts.values() if c.contact_id == contact_id), None)
+
+    def dynamic_activity(self, activity_id: str) -> DynamicActivity | None:
+        return next((a for a in self.dynamic if a.activity_id == activity_id), None)
+
+    def find_task(self, task_id: str) -> tuple[ContactExecution, Task] | None:
+        for contact in self.contacts.values():
+            task = contact.task(task_id)
+            if task is not None:
+                return contact, task
+        return None
