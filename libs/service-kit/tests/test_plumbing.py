@@ -124,7 +124,7 @@ class TestRedisKeys:
 async def test_clock_follower_applies_anchors_in_order() -> None:
     clock = SimClock(ManualWallClock(datetime(2026, 12, 21, tzinfo=UTC)))
     follower = clock_follower(clock, "127.0.0.1:1", "ground")
-    for version, speed in ((1, 10.0), (2, 60.0)):
+    for version, speed in ((1, 10.0), (2, 30.0)):
         payload = ClockSet(
             sim_epoch=datetime(2027, 1, 4, tzinfo=UTC),
             wall_anchor=datetime(2026, 12, 21, tzinfo=UTC),
@@ -140,7 +140,7 @@ async def test_clock_follower_applies_anchors_in_order() -> None:
         )
         await follower._handle(record)
     assert clock.anchor is not None
-    assert (clock.anchor.speed, clock.anchor.clock_version) == (60.0, 2)
+    assert (clock.anchor.speed, clock.anchor.clock_version) == (30.0, 2)
 
 
 async def test_consumer_ignores_bad_messages() -> None:

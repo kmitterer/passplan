@@ -30,7 +30,7 @@ SERVICE = "sim-clock"
 class ClockChange(RequestBody):
     """A speed change, a pause or a resume. At least one field; unknown fields are refused."""
 
-    speed: float | None = Field(default=None, gt=0, le=MAX_SPEED, description="0 < speed <= 60")
+    speed: float | None = Field(default=None, gt=0, le=MAX_SPEED, description="0 < speed <= 30")
     paused: bool | None = None
 
     @model_validator(mode="after")

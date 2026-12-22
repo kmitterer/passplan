@@ -32,10 +32,10 @@ async def settle() -> None:
 class TestAnchor:
     def test_reanchor_with_a_delay_continues_from_the_effective_moment(self) -> None:
         a = anchor(10)
-        new = a.reanchor(WALL0 + timedelta(seconds=1), speed=60, delay_s=CHANGE_DELAY_S)
+        new = a.reanchor(WALL0 + timedelta(seconds=1), speed=30, delay_s=CHANGE_DELAY_S)
         assert new.wall_anchor == WALL0 + timedelta(seconds=1.25)
         assert new.sim_epoch == SIM0 + timedelta(seconds=12.5)
-        assert (new.speed, new.clock_version) == (60, 2)
+        assert (new.speed, new.clock_version) == (30, 2)
 
     def test_sim_time_runs_at_speed(self) -> None:
         a = anchor(10)
@@ -60,10 +60,10 @@ class TestAnchor:
     def test_reanchor_keeps_time_continuous(self) -> None:
         a = anchor(10)
         wall = WALL0 + timedelta(seconds=6)
-        b = a.reanchor(wall, speed=60)
+        b = a.reanchor(wall, speed=30)
         assert b.sim_epoch == SIM0 + timedelta(seconds=60)
         assert b.wall_anchor == wall
-        assert (b.speed, b.paused, b.clock_version) == (60, False, 2)
+        assert (b.speed, b.paused, b.clock_version) == (30, False, 2)
         assert b.sim_at(wall) == a.sim_at(wall)
 
     def test_pause_then_resume_continues_from_pause_point(self) -> None:
@@ -233,7 +233,7 @@ class TestDeferredChange:
         clock = SimClock(wall, max_wait_s=100)
         clock.set_anchor(anchor(1))
         wall.advance(10)
-        new = self.change(clock, wall, speed=60)
+        new = self.change(clock, wall, speed=30)
         wall.advance(0.05)  # delivered 50 ms after the change
         clock.set_anchor(new)
         assert clock.anchor == anchor(1)  # GET /v1/clock shows the old speed
@@ -245,19 +245,19 @@ class TestDeferredChange:
         assert clock.anchor == new
         assert pending(clock) is None
         wall.advance(1)
-        assert clock.now() == SIM0 + timedelta(seconds=70.25)
+        assert clock.now() == SIM0 + timedelta(seconds=40.25)
 
     async def test_received_late_it_takes_effect_at_once(self) -> None:
         wall = ManualWallClock(WALL0)
         clock = SimClock(wall, max_wait_s=100)
         clock.set_anchor(anchor(1))
         wall.advance(10)
-        new = self.change(clock, wall, speed=60)
+        new = self.change(clock, wall, speed=30)
         wall.advance(0.3)  # 50 ms after its wall_anchor
         clock.set_anchor(new)
         assert clock.anchor == new
         assert pending(clock) is None
-        assert clock.now() == SIM0 + timedelta(seconds=10.25 + 0.05 * 60)
+        assert clock.now() == SIM0 + timedelta(seconds=10.25 + 0.05 * 30)
 
     async def test_every_follower_switches_at_the_same_instant(self) -> None:
         wall = ManualWallClock(WALL0)
@@ -317,12 +317,12 @@ class TestDeferredChange:
         clock.call_at(target, lambda: fired.append(clock.now()))
         await settle()
         wall.advance(30)
-        clock.set_anchor(self.change(clock, wall, speed=60))
+        clock.set_anchor(self.change(clock, wall, speed=30))
         await settle()
         wall.advance(0.25)  # 30.25 s simulated: the switch, not due
         await settle()
         assert fired == []
-        wall.advance(0.499)  # 29.94 s simulated at 60x: not yet
+        wall.advance(0.999)  # 29.97 s simulated at 30x: not yet
         await settle()
         assert fired == []
         wall.advance(0.001)

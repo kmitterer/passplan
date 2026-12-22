@@ -174,7 +174,7 @@
             "anyOf": [
               {
                 "type": "number",
-                "maximum": 60.0,
+                "maximum": 30.0,
                 "exclusiveMinimum": 0.0
               },
               {
@@ -182,7 +182,7 @@
               }
             ],
             "title": "Speed",
-            "description": "0 < speed <= 60"
+            "description": "0 < speed <= 30"
           },
           "paused": {
             "anyOf": [
@@ -213,7 +213,7 @@
           },
           "speed": {
             "type": "number",
-            "maximum": 60.0,
+            "maximum": 30.0,
             "exclusiveMinimum": 0.0,
             "title": "Speed"
           },

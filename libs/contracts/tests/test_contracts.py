@@ -59,12 +59,12 @@ class TestClockSet:
             "clock_version": 1,
         }
 
-    @pytest.mark.parametrize("speed", [0, -1, 60.01, 61])
+    @pytest.mark.parametrize("speed", [0, -1, 30.01, 31, 60])
     def test_speed_out_of_range_is_refused(self, speed: float) -> None:
         with pytest.raises(ValidationError):
             clock_set(speed=speed)
 
-    @pytest.mark.parametrize("speed", [0.5, 1, 60])
+    @pytest.mark.parametrize("speed", [0.5, 1, 30])
     def test_speed_in_range(self, speed: float) -> None:
         assert clock_set(speed=speed).speed == speed
 
