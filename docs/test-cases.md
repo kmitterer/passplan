@@ -100,7 +100,7 @@ The **Nominal contact** has the template in CONOPS §4.3: `gep-check` at AOS −
 |---|---|---|---|
 | TC-41 | Three contacts are active, one with a prompt and one with a stall | All three are shown without any selection, with task states, step k of N, prompt, stall and a countdown to LOS. Changes show within 1 s (real) | REQ-051, REQ-053 |
 | TC-42 | The operator opens an upcoming contact | Forecast shown, clearly marked as predicted. Dynamic activities look different from template ones. No forecast is loaded before it is opened | REQ-050, REQ-056 |
-| TC-43 | A contact that completed 6 days ago | Still in the history, with grade, results and reasons | REQ-052 |
+| TC-43 | Contacts that completed earlier in the run, after they have left the active view (corrected 2026-12-22, see v1-build-log.md) | In the history, newest first, with grade, results and reasons. The 7-day retention is checked by a unit test of the purge rule | REQ-052 |
 
 ## 7. Restarts and Redis
 
