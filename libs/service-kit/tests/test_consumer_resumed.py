@@ -17,7 +17,7 @@ def _resumed(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
     return [r for r in caplog.records if getattr(r, "event.action", None) == "consumer-resumed"]
 
 
-def test_one_line_per_topic_with_each_partitions_starting_offset(
+def test_one_line_with_each_partitions_next_offset(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.INFO)
@@ -29,13 +29,11 @@ def test_one_line_per_topic_with_each_partitions_starting_offset(
             TopicPartition("a.v1", 0): 12,
         },
     )
-    lines = _resumed(caplog)
-    assert [r.labels["topic"] for r in lines] == ["a.v1", "b.v1"]  # type: ignore[attr-defined]
-    assert lines[0].details == {  # type: ignore[attr-defined]
+    (line,) = _resumed(caplog)
+    assert line.details == {  # type: ignore[attr-defined]
         "consumer": "event-consumer",
-        "offsets": {"0": 12, "2": 0},
+        "offsets": {"a.v1:0": 12, "a.v1:2": 0, "b.v1:1": 7},
     }
-    assert lines[1].details["offsets"] == {"1": 7}  # type: ignore[attr-defined]
 
 
 def test_the_offsets_stay_a_json_object_in_the_log_line(caplog: pytest.LogCaptureFixture) -> None:
@@ -46,8 +44,7 @@ def test_the_offsets_stay_a_json_object_in_the_log_line(caplog: pytest.LogCaptur
     )
     line = json.loads(formatter.format(_resumed(caplog)[0]))
     assert line["event.action"] == "consumer-resumed"
-    assert line["labels"] == {"topic": "t"}
-    assert line["details"]["offsets"] == {"0": 3, "1": 9}
+    assert line["details"]["offsets"] == {"t:0": 3, "t:1": 9}
 
 
 class _Positions:
@@ -68,7 +65,7 @@ async def test_a_group_consumer_logs_after_each_assignment(
     assert _resumed(caplog) == []
     await listener.on_partitions_assigned({tp})
     (line,) = _resumed(caplog)
-    assert line.details == {"consumer": "g", "offsets": {"1": 41}}  # type: ignore[attr-defined]
+    assert line.details == {"consumer": "g", "offsets": {"t:1": 41}}  # type: ignore[attr-defined]
 
 
 async def test_unknown_positions_are_logged_without_stopping_the_consumer(
@@ -84,3 +81,13 @@ async def test_unknown_positions_are_logged_without_stopping_the_consumer(
     await listener.on_partitions_assigned({TopicPartition("t", 0)})
     (line,) = _resumed(caplog)
     assert getattr(line, "event.outcome") == "unknown"
+
+
+def test_a_consumer_that_rebuilds_from_a_compacted_topic_logs_consumer_replayed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    kafka.log_resumed("clock-follower", {TopicPartition("sim-clock.clock.v1", 0): 0}, replay=True)
+    assert _resumed(caplog) == []
+    (line,) = [r for r in caplog.records if getattr(r, "event.action", None) == "consumer-replayed"]
+    assert line.details["offsets"] == {"sim-clock.clock.v1:0": 0}  # type: ignore[attr-defined]

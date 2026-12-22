@@ -24,10 +24,10 @@ APP_RULES='-@all +@read +@write +@keyspace +@transaction +@connection +@hash +@s
              mission-planning command-control ground spacecraft; do
     echo "user $app on #$(hash "$(password_of "$app")") resetkeys ~$app:* resetchannels $APP_RULES"
   done
-  # Optional, for tests and operators only (TC-47, TC-59): may list, inspect and empty every
-  # key, but not write one. Off unless REDIS_OPS_PASSWORD is set.
-  if [ -n "${REDIS_OPS_PASSWORD:-}" ]; then
-    echo "user ops on #$(hash "$REDIS_OPS_PASSWORD") resetkeys ~* resetchannels -@all +@read +@connection +scan +keys +type +ttl +pttl +object +flushall +flushdb +info +acl|whoami"
+  # Read-only "inspector" for tests and operators (TC-59, design.md §6.8): lists every key,
+  # its type and TTL, never a value; nothing else. Off unless REDIS_PASSWORD_INSPECTOR is set.
+  if [ -n "${REDIS_PASSWORD_INSPECTOR:-}" ]; then
+    echo "user inspector on #$(hash "$REDIS_PASSWORD_INSPECTOR") resetkeys ~* resetchannels -@all +scan +type +pttl +ttl +exists +dbsize"
   fi
 } >"$ACL"
 

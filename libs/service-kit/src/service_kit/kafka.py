@@ -219,7 +219,12 @@ class EventConsumer:
         group_id: str | None = None,
         auto_offset_reset: str = "earliest",
         start_offsets: StartOffsets | None = None,
+        replay: bool = False,
     ) -> None:
+        """``replay``: the consumer has no saved position by design; it reads a compacted
+        topic from the beginning at every start to rebuild what it keeps in memory (the
+        clock follower, passplan-executive's catalog). It logs ``consumer-replayed`` instead
+        of ``consumer-resumed``."""
         if group_id is not None and start_offsets is not None:
             raise ValueError("use a consumer group or saved offsets, not both")
         self.name = name
@@ -230,6 +235,7 @@ class EventConsumer:
         self._group_id = group_id
         self._auto_offset_reset = auto_offset_reset
         self._start_offsets = start_offsets
+        self._replay = replay
         self._consumer: AIOKafkaConsumer | None = None
         self._task: asyncio.Task[None] | None = None
         self.started = asyncio.Event()
@@ -329,7 +335,7 @@ class EventConsumer:
             for tp in assignment:
                 if ends[tp] > starts[tp]:
                     self._catch_up[(tp.topic, tp.partition)] = ends[tp]
-        log_resumed(self.name, starts)
+        log_resumed(self.name, starts, replay=self._replay)
 
     async def _commit(self, record: Any) -> None:
         assert self._consumer is not None
@@ -432,21 +438,23 @@ class EventConsumer:
             return
 
 
-def log_resumed(consumer_name: str, starts: Mapping[TopicPartition, int]) -> None:
-    """Log ``consumer-resumed`` once per topic: ``details.offsets`` maps each partition (as a
-    string) to the offset of the first event the consumer reads there (design.md §6.8)."""
-    by_topic: dict[str, dict[str, int]] = {}
-    for tp in sorted(starts, key=lambda tp: (tp.topic, tp.partition)):
-        by_topic.setdefault(tp.topic, {})[str(tp.partition)] = starts[tp]
-    for topic, offsets in by_topic.items():
-        log.info(
-            "Consumer resumed",
-            extra={
-                "event.action": actions.CONSUMER_RESUMED,
-                "labels": {"topic": topic},
-                "details": {"consumer": consumer_name, "offsets": offsets},
-            },
-        )
+def log_resumed(
+    consumer_name: str, starts: Mapping[TopicPartition, int], *, replay: bool = False
+) -> None:
+    """Log ``consumer-resumed`` (``consumer-replayed`` for a consumer that re-reads a
+    compacted topic from the beginning by design) once: ``details.offsets`` maps
+    ``"<topic>:<partition>"`` to the next offset the consumer reads there (design.md §6.8)."""
+    offsets = {
+        f"{tp.topic}:{tp.partition}": starts[tp]
+        for tp in sorted(starts, key=lambda tp: (tp.topic, tp.partition))
+    }
+    log.info(
+        "Consumer replayed" if replay else "Consumer resumed",
+        extra={
+            "event.action": actions.CONSUMER_REPLAYED if replay else actions.CONSUMER_RESUMED,
+            "details": {"consumer": consumer_name, "offsets": offsets},
+        },
+    )
 
 
 class _ResumeLogger(ConsumerRebalanceListener):  # type: ignore[misc]

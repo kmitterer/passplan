@@ -18,6 +18,7 @@ REQUEST_FAILED = "request-failed"
 MIGRATIONS_APPLIED = "migrations-applied"
 OFFSET_NOT_COMMITTED = "offset-not-committed"
 CONSUMER_RESUMED = "consumer-resumed"
+CONSUMER_REPLAYED = "consumer-replayed"
 EVENT_DUPLICATE = "event-duplicate"
 OUTBOX_PUBLISHED = "outbox-published"
 # passplan-administrator: content and catalog (design.md §5.1)

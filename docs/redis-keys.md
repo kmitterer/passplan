@@ -14,9 +14,9 @@ Pattern: `<service>:<entity>:<id>[:<attribute>]`, from general to specific.
   Index sets are the exception and are plural: `contacts:active`.
 - **IDs come from events and requests, so they are checked before use:** letters, digits,
   `-`, `_` and `.`, at most 64 characters. Anything else is rejected.
-- **The `ops` user** (optional, for tests and operators: off unless `REDIS_OPS_PASSWORD` is
-  set) may list, read and empty every key (`SCAN`, `TYPE`, `TTL`, `FLUSHALL`), but write
-  none. The applications never use it.
+- **The `inspector` user** (for tests and operators; off unless `REDIS_PASSWORD_INSPECTOR`
+  is set) may only list keys and read their type and TTL (`SCAN`, `TYPE`, `PTTL`, `TTL`,
+  `EXISTS`, `DBSIZE`), never a value. The applications never use it.
 - No personal data or secrets in keys. No environment name: each environment has its own
   Redis.
 - **Keys are built only in one module,** `libs/service-kit/src/service_kit/redis_keys.py`.

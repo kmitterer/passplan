@@ -340,7 +340,12 @@ class TestRoutes:
                 "/v1/scenario/faults", json=body, headers={"Idempotency-Key": "a"}
             )
             assert created.status_code == 201
-            assert created.json() == body | {"index": 0, "source": "added", "state": "pending"}
+            assert created.json() == body | {
+                "index": 0,
+                "source": "added",
+                "state": "pending",
+                "posted_at": None,
+            }
             again = client.post("/v1/scenario/faults", json=body, headers={"Idempotency-Key": "a"})
             assert again.json() == created.json()
             for _ in range(200):

@@ -141,7 +141,7 @@ the host against the Compose stack's host ports.
 | `REDIS_HOST` / `REDIS_PORT` | `127.0.0.1` / `16379` | all | Redis |
 | `REDIS_USERNAME` | the application name | all | Redis ACL user |
 | `REDIS_PASSWORD` | none | all | Redis password (secret) |
-| `REDIS_OPS_PASSWORD` | empty (user off) | Compose `redis` | Password of the optional `ops` user: lists, reads and empties every key, writes none (tests: TC-47, TC-59) |
+| `REDIS_PASSWORD_INSPECTOR` | empty (user off) | Compose `redis` | Password of the read-only `inspector` user: `SCAN`, `TYPE`, `PTTL`, `TTL`, `EXISTS` and `DBSIZE` on every key, nothing else (tests: TC-59) |
 | `POSTGRES_HOST` / `POSTGRES_PORT` | `127.0.0.1` / `15432` | executive, administrator | PostgreSQL |
 | `POSTGRES_DB` / `POSTGRES_USER` | `passplan_executive` or `passplan_administrator` | executive, administrator | Own database and role |
 | `POSTGRES_PASSWORD` | none | executive, administrator | Database password (secret) |

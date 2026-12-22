@@ -348,8 +348,8 @@ services:
       REDIS_PASSWORD_COMMAND_CONTROL: ${REDIS_PASSWORD_COMMAND_CONTROL:?set in deploy/compose/.env}
       REDIS_PASSWORD_GROUND: ${REDIS_PASSWORD_GROUND:?set in deploy/compose/.env}
       REDIS_PASSWORD_SPACECRAFT: ${REDIS_PASSWORD_SPACECRAFT:?set in deploy/compose/.env}
-      # Optional: the read-and-flush "ops" user for tests (start.sh); off when empty
-      REDIS_OPS_PASSWORD: ${REDIS_OPS_PASSWORD:-}
+      # The read-only "inspector" user (start.sh); off when empty
+      REDIS_PASSWORD_INSPECTOR: ${REDIS_PASSWORD_INSPECTOR:-}
     volumes:
       - redis-data:/data
       - ./redis/start.sh:/scripts/start.sh:ro

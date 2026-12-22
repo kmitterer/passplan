@@ -81,6 +81,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             executive.on_catalog,
             auto_offset_reset="earliest",
             start_offsets=from_the_beginning,
+            replay=True,
         )
     )
     executive.catalog_read = catalog.caught_up

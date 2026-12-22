@@ -112,7 +112,9 @@ class FaultView(BaseModel):
         description="pending; posted (the target answered 2xx); rejected (the target "
         "refused it with a 4xx; not retried)"
     )
-    posted_at: Timestamp | None = Field(default=None, description="Simulated; once posted")
+    posted_at: Timestamp | None = Field(
+        default=None, description="Simulated; null until the entry is posted"
+    )
 
 
 class FaultList(BaseModel):
@@ -140,7 +142,6 @@ scenario_router = APIRouter(tags=["scenario"])
     "/v1/scenario/faults",
     status_code=201,
     response_model=FaultView,
-    response_model_exclude_none=True,
     responses={
         422: {"model": Problem, "description": "Bad entry (no `kind`, unknown target, ...)"},
         503: {"model": Problem, "description": "Not ready, or Redis unavailable"},
@@ -166,7 +167,7 @@ async def post_scenario_fault(
         if replay is not None:
             return JSONResponse(replay[1], status_code=replay[0])
     added = await runner.add(entry)
-    body = _view(added, "pending", None).model_dump(mode="json", exclude_none=True)
+    body = _view(added, "pending", None).model_dump(mode="json")
     if idempotency_key is not None:
         cache.put(idempotency_key, request_fingerprint, 201, body)
     return JSONResponse(body, status_code=201)
@@ -175,7 +176,6 @@ async def post_scenario_fault(
 @scenario_router.get(
     "/v1/scenario/faults",
     response_model=FaultList,
-    response_model_exclude_none=True,
     responses={503: {"model": Problem, "description": "Not ready"}},
     summary="The scenario runner's scripted faults and their state",
 )
