@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from functools import partial
 from pathlib import Path
@@ -35,10 +36,18 @@ from spacecraft.vehicle import Frame, Vehicle
 log = logging.getLogger(__name__)
 
 SERVICE = "spacecraft"
+STOP_FLUSH_S = 2.0
+MAX_COMMITS = 8
+"""Ticks whose commit may be outstanding; then a tick waits (Kafka or Redis down or slow)."""
+
+
+Message = tuple[str, str, CloudEvent]
 
 
 class Publisher(Protocol):
-    async def publish_many(self, messages: Sequence[tuple[str, str, CloudEvent]]) -> None: ...
+    async def publish_many(self, messages: Sequence[Message]) -> None: ...
+
+    async def queue_many(self, messages: Sequence[Message]) -> asyncio.Future[None]: ...
 
 
 class UnknownVehicleError(LookupError):
@@ -69,6 +78,10 @@ class Fleet:
         self._lock = asyncio.Lock()
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._committing: asyncio.Task[None] | None = None
+        """The last tick's commit: its frames acknowledged, then its vehicles saved."""
+        self._commits = 0
+        """Commits not yet done."""
         self.vehicles: dict[str, Vehicle] = {}
         self.loaded = asyncio.Event()
 
@@ -82,6 +95,11 @@ class Fleet:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
+        # Let the last ticks' saves land, briefly; what doesn't is redone after a restart.
+        with contextlib.suppress(Exception, asyncio.CancelledError):
+            await asyncio.wait_for(self.flush(), STOP_FLUSH_S)
+        if self._committing is not None:
+            self._committing.cancel()
 
     async def check(self) -> bool:
         return self.loaded.is_set()
@@ -142,13 +160,71 @@ class Fleet:
             await self._clock.wait_event(self._wake, due)
 
     async def tick(self) -> None:
-        """Bring every vehicle up to now: send every frame due without waiting for each in
-        turn, then save every changed vehicle in one pipeline (design.md §6.6, #18)."""
+        """Bring every vehicle up to now (design.md §6.6, #18).
+
+        Every frame due is queued for Kafka at once, in order, and every changed vehicle is
+        snapshotted; the tick then returns. A commit, one at a time and in tick order, waits
+        for the frames' acknowledgements and then saves the snapshots in one pipeline, so a
+        slow broker or Redis delays the saves, not the next frames. A vehicle is saved only
+        after the frames carrying its acks are acknowledged.
+        """
         async with self._lock:
+            if self._commits >= MAX_COMMITS:
+                await self.flush()
             now = self._clock.now()
+            anchor = self._clock.anchor
             due = [(vehicle, vehicle.run_until(now)) for vehicle in self.vehicles.values()]
-            await self._send_all(due)
-            await retrying("redis", partial(self._save_all, self.vehicles.values()))
+            if anchor is not None and not anchor.paused:
+                for _, frames in due:
+                    for frame in frames:
+                        metrics.FRAME_LATENESS.observe(
+                            max((now - frame.time).total_seconds() / anchor.speed, 0.0)
+                        )
+            messages = self._messages(due)
+            acknowledged: asyncio.Future[None] | None = None
+            if messages:
+                acknowledged = await retrying(
+                    "kafka", partial(self._publisher.queue_many, messages)
+                )
+                metrics.FRAMES_SENT.inc(len(messages))
+            records = self._snapshot(self.vehicles.values())
+            if acknowledged is None and not records:
+                return
+            self._commits += 1
+            self._committing = asyncio.create_task(
+                self._commit(self._committing, messages, acknowledged, records),
+                name="fleet-commit",
+            )
+
+    async def _commit(
+        self,
+        previous: asyncio.Task[None] | None,
+        messages: list[Message],
+        acknowledged: asyncio.Future[None] | None,
+        records: dict[str, dict[str, str]],
+    ) -> None:
+        try:
+            started = time.perf_counter()
+            if previous is not None:
+                await asyncio.shield(previous)
+            if acknowledged is not None:
+                try:
+                    await acknowledged
+                except Exception:
+                    # Sent again whole: a frame may arrive twice (at least once).
+                    await retrying("kafka", partial(self._publisher.publish_many, messages))
+            sent = time.perf_counter()
+            await retrying("redis", partial(self._write, records))
+            metrics.TICK_SECONDS.labels("send").observe(sent - started)
+            metrics.TICK_SECONDS.labels("save").observe(time.perf_counter() - sent)
+        finally:
+            self._commits -= 1
+
+    async def flush(self) -> None:
+        """Wait until every tick so far is committed."""
+        committing = self._committing
+        if committing is not None:
+            await asyncio.shield(committing)
 
     # ------------------------------------------------------------------ telecommands
 
@@ -162,6 +238,7 @@ class Fleet:
                 vehicle, frames = received
                 await self._send(vehicle, frames)
                 self._wake.set()
+            await self.flush()  # earlier ticks' saves first: they hold older states
             await retrying("redis", lambda: self._save(vehicle, record))
 
     def _receive(self, event: CloudEvent) -> tuple[Vehicle, list[Frame]] | None:
@@ -221,18 +298,23 @@ class Fleet:
                 raise UnknownVehicleError(scid)
             now = self._clock.now()
             await self._send(vehicle, vehicle.set_values(overrides, now))
+            await self.flush()
             await self._save(vehicle)
             return vehicle.frame_values()
 
     # ------------------------------------------------------------------ I/O
 
     async def _send(self, vehicle: Vehicle, frames: list[Frame]) -> None:
-        await self._send_all([(vehicle, frames)])
+        """Send one vehicle's frames and wait for them (telecommands, faults, loading)."""
+        messages = self._messages([(vehicle, frames)])
+        if not messages:
+            return
+        await retrying("kafka", partial(self._publisher.publish_many, messages))
+        metrics.FRAMES_SENT.inc(len(messages))
 
-    async def _send_all(self, due: Iterable[tuple[Vehicle, list[Frame]]]) -> None:
-        """Send the frames in order, one batch for all vehicles. A failed batch is sent
-        again whole, so a frame may arrive twice (at least once, like every event)."""
-        messages = [
+    @staticmethod
+    def _messages(due: Iterable[tuple[Vehicle, list[Frame]]]) -> list[Message]:
+        return [
             (
                 topics.SPACE_DOWNLINK.name,
                 vehicle.scid,
@@ -247,23 +329,24 @@ class Fleet:
             for vehicle, frames in due
             for frame in frames
         ]
-        if not messages:
-            return
-        await retrying("kafka", partial(self._publisher.publish_many, messages))
-        metrics.FRAMES_SENT.inc(len(messages))
 
-    async def _save_all(self, vehicles: Iterable[Vehicle]) -> None:
-        """Save every changed vehicle in one pipeline."""
-        changed = [vehicle for vehicle in vehicles if vehicle.changed]
-        if not changed:
+    @staticmethod
+    def _snapshot(vehicles: Iterable[Vehicle]) -> dict[str, dict[str, str]]:
+        """The record of every changed vehicle, now; they count as saved from here on."""
+        records = {vehicle.scid: vehicle.to_record() for vehicle in vehicles if vehicle.changed}
+        for vehicle in vehicles:
+            vehicle.changed = False
+        return records
+
+    async def _write(self, records: dict[str, dict[str, str]]) -> None:
+        """Save the snapshots in one pipeline."""
+        if not records:
             return
         async with self._redis.pipeline(transaction=True) as pipe:
-            for vehicle in changed:
-                mapping: dict[Any, Any] = vehicle.to_record()
-                pipe.hset(Spacecraft.vehicle(vehicle.scid), mapping=mapping)
+            for scid, record in records.items():
+                mapping: dict[Any, Any] = record
+                pipe.hset(Spacecraft.vehicle(scid), mapping=mapping)
             await pipe.execute()
-        for vehicle in changed:
-            vehicle.changed = False
 
     async def _save(self, vehicle: Vehicle | None, record: Any = None) -> None:
         if vehicle is None and record is None:

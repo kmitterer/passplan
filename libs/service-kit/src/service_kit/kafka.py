@@ -136,7 +136,14 @@ class EventProducer:
 
     async def publish_many(self, messages: Sequence[tuple[str, str, CloudEvent]]) -> None:
         """Send every ``(topic, key, event)`` in order without waiting for each in turn, then
-        wait for all the acknowledgements; raises the first failure (design.md §6.6, #18).
+        wait for all the acknowledgements; raises the first failure (design.md §6.6, #18)."""
+        await (await self.queue_many(messages))
+
+    async def queue_many(
+        self, messages: Sequence[tuple[str, str, CloudEvent]]
+    ) -> asyncio.Future[None]:
+        """Queue every ``(topic, key, event)`` in order and return at once with a future that
+        completes when all are acknowledged, or fails with the first failure.
 
         The order of events with the same key is kept: they are queued in order, and the
         idempotent producer keeps the order of a partition's batches.
@@ -151,15 +158,7 @@ class EventProducer:
                 event = event.model_copy(update={"traceparent": parent})
             sent = await self._producer.send(topic, value=event.to_bytes(), key=key.encode("utf-8"))
             pending.append((event.type, sent))
-        results = await asyncio.gather(*(sent for _, sent in pending), return_exceptions=True)
-        failure: BaseException | None = None
-        for (event_type, _), result in zip(pending, results, strict=True):
-            if isinstance(result, BaseException):
-                failure = failure or result
-            else:
-                EVENTS_PUBLISHED.labels(event_type).inc()
-        if failure is not None:
-            raise failure
+        return asyncio.ensure_future(_acknowledged(pending))
 
     async def publish_tombstone(self, topic: str, key: str) -> None:
         """Send a null value for ``key``, so compaction removes the key (design.md §2.2)."""
@@ -350,3 +349,15 @@ class EventConsumer:
                         },
                     },
                 )
+
+
+async def _acknowledged(pending: Sequence[tuple[str, asyncio.Future[Any]]]) -> None:
+    results = await asyncio.gather(*(sent for _, sent in pending), return_exceptions=True)
+    failure: BaseException | None = None
+    for (event_type, _), result in zip(pending, results, strict=True):
+        if isinstance(result, BaseException):
+            failure = failure or result
+        else:
+            EVENTS_PUBLISHED.labels(event_type).inc()
+    if failure is not None:
+        raise failure

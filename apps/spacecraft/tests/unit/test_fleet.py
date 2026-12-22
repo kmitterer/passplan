@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,7 +17,7 @@ from service_kit.fakes import FakeRedis, Recorder
 from service_kit.redis_keys import Spacecraft
 from service_kit.testing import offline_settings
 from simclock import Anchor, ManualWallClock, SimClock
-from spacecraft.fleet import Fleet
+from spacecraft.fleet import MAX_COMMITS, Fleet
 from spacecraft.main import SERVICE, create_app
 from spacecraft.scenario import load_scids
 
@@ -186,21 +187,85 @@ async def test_a_tick_sends_every_frame_in_one_batch_and_saves_in_one_pipeline()
     for offset, scid in enumerate(scids):
         await fleet.handle(uplink("TX_ON", f"c-{scid}", scid=scid), record(offset))
     wall.advance(0.5)  # every transmitter on: a frame due for each of the twelve
+    await fleet.flush()
     recorder.batches.clear()
     pipelines = redis.pipelines
     await fleet.tick()
+    await fleet.flush()
     assert recorder.batches == [12]
     assert redis.pipelines == pipelines + 1
     assert sorted(key for _, key, _ in recorder.sent) == sorted(scids)
     wall.advance(0.4)  # two more frame periods: every vehicle's frames, in order
     recorder.sent.clear()
     await fleet.tick()
+    await fleet.flush()
     assert recorder.batches[-1] == 24
     for scid in scids:
         times = [event.time for _, key, event in recorder.sent if key == scid]
         assert times == [T0 + timedelta(seconds=7), T0 + timedelta(seconds=9)]
     assert redis.pipelines == pipelines + 2
     assert all(not vehicle.changed for vehicle in fleet.vehicles.values())
+
+
+async def test_a_tick_does_not_wait_for_acks_and_saves_only_after_them() -> None:
+    clock, wall = clock_at(T0)
+    redis, recorder = FakeRedis(), Recorder()
+    fleet = make_fleet(clock, redis, recorder)
+    await fleet.load(["101", "102"])
+    await fleet.handle(uplink("TX_ON", "c-1"), record(1))
+    await fleet.handle(uplink("TX_ON", "c-2", scid="102"), record(2))
+    wall.advance(0.5)
+    acks: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    recorder.hold = acks
+    pipelines = redis.pipelines
+    await asyncio.wait_for(fleet.tick(), 1)  # returns with the acks outstanding
+    assert len(frames(recorder)) == 2
+    wall.advance(0.2)
+    await asyncio.wait_for(fleet.tick(), 1)  # the next frames are not held up either
+    assert len(frames(recorder)) == 4
+    await settle()
+    assert redis.pipelines == pipelines  # nothing saved before the acknowledgements
+    acks.set_result(None)
+    await fleet.flush()
+    assert redis.pipelines == pipelines + 2
+    stored = json.loads(redis.hashes[Spacecraft.vehicle("101")]["next_frame_at"])
+    assert stored == "2027-01-04T00:10:09.000Z"
+
+
+async def test_ticks_wait_once_too_many_commits_are_outstanding() -> None:
+    clock, wall = clock_at(T0)
+    redis, recorder = FakeRedis(), Recorder()
+    fleet = make_fleet(clock, redis, recorder)
+    await fleet.load(["101"])
+    await fleet.handle(uplink("TX_ON", "c-1"), record(1))
+    wall.advance(0.3)  # the first frame (T0 + 5 s) is due at the first tick
+    acks: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    recorder.hold = acks
+    for _ in range(MAX_COMMITS):
+        wall.advance(0.2)
+        await asyncio.wait_for(fleet.tick(), 1)
+    wall.advance(0.2)
+    blocked = asyncio.create_task(fleet.tick())
+    await settle()
+    assert not blocked.done()  # the broker is not acknowledging: stop piling up ticks
+    acks.set_result(None)
+    await asyncio.wait_for(blocked, 1)
+
+
+async def test_a_failed_batch_is_sent_again_before_saving() -> None:
+    clock, wall = clock_at(T0)
+    redis, recorder = FakeRedis(), Recorder()
+    fleet = make_fleet(clock, redis, recorder)
+    await fleet.load(["101"])
+    await fleet.handle(uplink("TX_ON", "c-1"), record(1))
+    wall.advance(0.5)
+    failed: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    failed.set_exception(ConnectionError("broker gone"))
+    recorder.hold = failed
+    await fleet.tick()
+    recorder.hold = None
+    await fleet.flush()
+    assert [time for time, _ in frames(recorder)] == [T0 + timedelta(seconds=5)] * 2
 
 
 class TestApi:
