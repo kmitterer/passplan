@@ -865,7 +865,9 @@ bodies with an `at` time and the emulator's name; sim-clock's scenario runner po
   values. `GET /v1/scenario/faults` returns `{"faults": [{at, target, fault, state,
   posted_at}]}`; `POST` answers 201 with the entry; a bad entry is 422; entries can't be
   removed. `fault-posted` and `consumer-resumed` put their data in `details`;
-  `details.offsets` maps `"<topic>:<partition>"` to the next offset to read. sim-clock
+  `details.offsets` maps `"<topic>:<partition>"` to the next offset to read. Consumers
+  that re-read a compacted topic from the start by design (clock followers, the executive's
+  catalog) log `consumer-replayed` with the same `details` instead. sim-clock
   consumes no topic. The emulators' `{service}:offset:…` row in `redis-keys.md` means the
   emulators only.
 - **Footprint (TC-49).** The test reports each container's peak memory and image size
