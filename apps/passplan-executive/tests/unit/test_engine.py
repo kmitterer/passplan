@@ -819,6 +819,27 @@ def test_a_template_change_rebuilds_upcoming_contacts_and_a_retired_template_rej
 
 
 @pytest.mark.req("REQ-007")
+@pytest.mark.tc("TC-06")
+def test_a_catalog_change_leaves_the_active_contact_unchanged(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = Sim(sc, catalog, new_id, T0)
+    sim.schedule(schedule(contact(1, AOS), contact(2, AOS + timedelta(hours=2))))
+    sim.run(AOS + timedelta(seconds=10))
+    active, upcoming = only_contact(sc, "C-101-0001"), only_contact(sc, "C-101-0002")
+    assert (active.phase, upcoming.phase) == ("active", "scheduled")
+    before = repr(active)
+    catalog.procedures["health-check"].retired = True
+    fx = engine.Effects()
+    engine.apply_catalog(engine.Ctx(sc, catalog, sim.now, new_id, fx), procedure_id="health-check")
+    assert repr(active) == before
+    later = upcoming.activity("health-check")
+    assert later is not None
+    assert later.invalid
+    assert fx.forecast
+
+
+@pytest.mark.req("REQ-007")
 def test_a_retired_procedure_makes_upcoming_activities_invalid(
     sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
 ) -> None:
@@ -1420,6 +1441,45 @@ def test_a_retry_cancels_the_execution_and_starts_a_new_one_after_its_finish(
     assert [(r.action, r.response) for r in sim.of(events.OPERATOR_ACTION_RECORD)] == [
         ("prompt.respond", "retry")
     ]
+
+
+@pytest.mark.req("REQ-031")
+@pytest.mark.tc("TC-30")
+def test_a_late_result_of_the_execution_a_retry_replaced_is_ignored(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    task = prompting(sim, "tx-on", AOS + timedelta(seconds=35))
+    first = task.current_execution_id
+    assert first is not None
+    sim.request(lambda ctx: operator_requests.respond(ctx, "P-1", "retry", OPERATOR))
+    sim.hang.discard("tx-on")
+    sim.hang.add("tx-on")  # the new execution keeps running
+    sim._apply(
+        lambda fx: engine.on_finish(
+            sim.ctx(fx),
+            TaskFinish(**_base(task), result="cancelled", step=1, message="cancelled"),
+        )
+    )
+    second = task.current_execution_id
+    assert second not in (None, first)
+    before = (task.state, sc.commanding_execution_id, len(sim.published))
+    sim._apply(
+        lambda fx: engine.on_finish(
+            sim.ctx(fx),
+            TaskFinish(
+                scid="101",
+                task_id=task.task_id,
+                execution_id=first,
+                result="fail",
+                step=1,
+                failed_step=1,
+                message="a late result",
+            ),
+        )
+    )
+    assert (task.state, sc.commanding_execution_id, len(sim.published)) == before
+    assert not task.complete
 
 
 @pytest.mark.req("REQ-042")
