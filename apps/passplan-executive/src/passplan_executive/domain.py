@@ -28,6 +28,7 @@ NO_LONGER_FITS = "no longer fits"
 BOUND_REACHED = "bound reached"
 CONTACT_STOPPED = "contact stopped"
 APPROVAL_MISSING = "approval-missing"
+SCHEDULE_REPLACED = "schedule-replaced"
 
 
 # ---------------------------------------------------------------- catalog copy
@@ -90,35 +91,23 @@ class Telemetry:
     sampled_at: datetime
     values: dict[str, Any]
 
-    @property
-    def transmitting(self) -> bool:
-        return self.values.get("tx_state") == "on"
-
 
 def check_constraints(
     constraints: list[str], telemetry: Telemetry | None, now: datetime
 ) -> str | None:
     """``None`` if every constraint holds, else the reason, naming the constraint and the
-    value seen (REQ-021).
-
-    Staleness: frames come only while the transmitter is on (design.md §6.4), so the limit
-    applies to a report sent while transmitting. A report with ``tx_state`` off is the last
-    the spacecraft sent before it went quiet, and its values are the latest there are. With
-    no report at all (the spacecraft hasn't transmitted since the stack started), nothing
-    can be checked and the constraints count as met; the start is logged.
-    """
-    if telemetry is None:
-        return None
-    age = (now - telemetry.sampled_at).total_seconds()
+    value seen (REQ-021). A value whose report was sampled more than 10 s (simulated) before
+    ``now`` counts as false, and so does a value never reported."""
     for text in constraints:
         try:
             constraint = parse_constraint(text)
         except ConstraintError:
             return f"constraint {text} not met: it doesn't parse"
-        if constraint.name not in telemetry.values:
+        if telemetry is None or constraint.name not in telemetry.values:
             return f"constraint {text} not met: {constraint.name} not reported"
         value = telemetry.values[constraint.name]
-        if telemetry.transmitting and age > STALE_AFTER_S:
+        age = (now - telemetry.sampled_at).total_seconds()
+        if age > STALE_AFTER_S:
             return (
                 f"constraint {text} not met: {constraint.name} = {_show(value)} is "
                 f"{age:.1f} s old (limit {STALE_AFTER_S:g} s)"
@@ -229,6 +218,7 @@ class ContactExecution:
     result: str | None = None
     reason: str | None = None
     held: bool = False
+    cancelled_at: datetime | None = None
     template_version: int | None = None
     window_start: datetime | None = None
     window_end: datetime | None = None

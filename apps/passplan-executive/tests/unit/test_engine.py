@@ -38,9 +38,9 @@ T0 = datetime(2030, 1, 1, tzinfo=UTC)
 
 PROCEDURES: dict[str, tuple[str, float, bool, list[str]]] = {
     "gep-check": ("ground", 10, False, []),
-    "tx-on": ("spacecraft", 20, False, ["battery_soc >= 20"]),
+    "tx-on": ("spacecraft", 20, False, []),
     "no-operation": ("spacecraft", 10, False, []),
-    "health-check": ("spacecraft", 20, False, []),
+    "health-check": ("spacecraft", 20, False, ["battery_soc >= 20"]),
     "tx-off": ("spacecraft", 15, False, []),
     "archive-telemetry": ("ground", 20, False, []),
     "spc-load": ("spacecraft", 60, False, ["battery_soc >= 30"]),
@@ -84,7 +84,7 @@ def procedure_update(pid: str) -> ProcedureUpdate:
         version=1,
         revision="b" * 64,
         description=pid,
-        scope=scope,  # type: ignore[arg-type]
+        scope=scope,
         arguments=[],
         constraints=constraints,
         expected_duration_s=duration,
@@ -162,7 +162,8 @@ def dynamic_list(
 class Sim:
     """Drives one spacecraft through simulated time with a stand-in for command-control:
     each execution begins at once and finishes pass after its procedure's expected duration
-    (or ``durations``), a cancel is confirmed 1 s later."""
+    (or ``durations``), a cancel is confirmed 1 s later. The spacecraft reports
+    ``telemetry`` fresh at every step unless it is ``None``."""
 
     def __init__(
         self, sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str], start: datetime
@@ -176,6 +177,11 @@ class Sim:
         self.hang: set[str] = set()
         self.pass_on_cancel: set[str] = set()
         self.finished: set[str] = set()
+        self.telemetry: dict[str, Any] | None = {
+            "tx_state": "on",
+            "battery_soc": 80,
+            "storage_used_pct": 40,
+        }
 
     # events published by passplan-executive
     def of(self, event_type: str) -> list[Any]:
@@ -184,6 +190,9 @@ class Sim:
     def times(self, event_type: str) -> list[datetime]:
         return [t for t, o in self.published if o.event_type == event_type]
 
+    def ctx(self, fx: engine.Effects) -> engine.Ctx:
+        return engine.Ctx(self.sc, self.catalog, self.now, self.new_id, fx)
+
     def at(self, when: datetime, fn: Callable[[], None]) -> None:
         self.queue.append((when, next(self.seq), fn))
         self.queue.sort(key=lambda q: (q[0], q[1]))
@@ -191,9 +200,9 @@ class Sim:
     def _collect(self, fx: engine.Effects) -> None:
         for out in fx.events:
             self.published.append((self.now, out))
-            if out.event_type == events.TASK_EXECUTE:
+            if isinstance(out.payload, TaskExecute):
                 self._execute(out.payload)
-            elif out.event_type == events.TASK_CANCEL:
+            elif isinstance(out.payload, TaskCancel):
                 self._cancel(out.payload)
 
     def _apply(self, fn: Callable[[engine.Effects], None]) -> None:
@@ -205,11 +214,11 @@ class Sim:
         duration = self.durations.get(
             ex.activity_id, self.catalog.procedures[ex.procedure_id].expected_duration_s
         )
-        base = dict(scid=ex.scid, task_id=ex.task_id, execution_id=ex.execution_id)
+        base = {"scid": ex.scid, "task_id": ex.task_id, "execution_id": ex.execution_id}
         self.at(
             self.now,
             lambda: self._apply(
-                lambda fx: engine.on_begin(self.sc, TaskBegin(**base, step_count=2), self.now, fx)
+                lambda fx: engine.on_begin(self.ctx(fx), TaskBegin(**base, step_count=2))
             ),
         )
         if ex.activity_id in self.hang:
@@ -223,37 +232,35 @@ class Sim:
         self.finished.add(base["execution_id"])
         finish = TaskFinish(
             **base,
-            result=result,  # type: ignore[arg-type]
+            result=result,
             step=2 if result == "pass" else 1,
             failed_step=2 if result == "fail" else None,
             message="completed 2 steps" if result == "pass" else f"{result} at step 2",
         )
-        self._apply(lambda fx: engine.on_finish(self.sc, finish, self.now, fx))
+        self._apply(lambda fx: engine.on_finish(self.ctx(fx), finish))
 
     def _cancel(self, cancel: TaskCancel) -> None:
-        base = dict(scid=cancel.scid, task_id=cancel.task_id, execution_id=cancel.execution_id)
-        found = engine._locate(self.sc, cancel.execution_id)
+        base = {
+            "scid": cancel.scid,
+            "task_id": cancel.task_id,
+            "execution_id": cancel.execution_id,
+        }
+        found = engine.locate(self.sc, cancel.execution_id)
         activity = found[1].activity_id if found else ""
         result = "pass" if activity in self.pass_on_cancel else "cancelled"
         self.at(self.now + timedelta(seconds=1), lambda: self._finish(base, result))
 
     def schedule(self, update: ContactScheduleUpdate) -> None:
-        self._apply(
-            lambda fx: engine.apply_schedule(
-                self.sc, update, self.catalog, self.now, fx, self.new_id
-            )
-        )
+        self._apply(lambda fx: engine.apply_schedule(self.ctx(fx), update))
 
     def lists(self, update: DynamicListUpdate) -> None:
-        self._apply(
-            lambda fx: engine.apply_dynamic_list(self.sc, update, self.catalog, fx, self.new_id)
-        )
+        self._apply(lambda fx: engine.apply_dynamic_list(self.ctx(fx), update))
 
     def run(self, until: datetime) -> None:
         while True:
-            self._apply(
-                lambda fx: engine.evaluate(self.sc, self.catalog, self.now, fx, self.new_id)
-            )
+            if self.telemetry is not None:
+                self.sc.telemetry = Telemetry(sampled_at=self.now, values=dict(self.telemetry))
+            self._apply(lambda fx: engine.evaluate(self.ctx(fx)))
             due = [
                 t
                 for t in (
@@ -272,6 +279,10 @@ class Sim:
 
 
 AOS = T0 + timedelta(hours=1)
+
+
+def payloads(fx: engine.Effects, event_type: str) -> list[Any]:
+    return [o.payload for o in fx.events if o.event_type == event_type]
 
 
 def tasks_started(sim: Sim) -> list[tuple[str, datetime]]:
@@ -298,7 +309,7 @@ def test_a_contact_is_built_with_its_templates_times(
     sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
 ) -> None:
     fx = engine.Effects()
-    engine.apply_schedule(sc, schedule(contact(1, AOS)), catalog, T0, fx, new_id)
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id, fx), schedule(contact(1, AOS)))
     built = only_contact(sc)
     assert built.state == "scheduled"
     assert built.start_at == AOS - timedelta(minutes=2)
@@ -329,14 +340,16 @@ def test_an_overlapping_contact_is_rejected_and_one_at_los_accepted(
     at_los = contact(3, overlapping.los + timedelta(minutes=5))
     after = contact(4, at_los.los)
     fx = engine.Effects()
-    engine.apply_schedule(sc, schedule(first, overlapping, at_los, after), catalog, T0, fx, new_id)
+    engine.apply_schedule(
+        engine.Ctx(sc, catalog, T0, new_id, fx), schedule(first, overlapping, at_los, after)
+    )
     assert only_contact(sc, "C-101-0002").state == "rejected"
     assert only_contact(sc, "C-101-0004").state == "scheduled"
-    rejects = [o.payload for o in fx.events if o.event_type == events.CONTACT_REJECT]
+    rejects = payloads(fx, events.CONTACT_REJECT)
     assert [(r.contact_id, r.overlapped_contact_id, r.reason) for r in rejects] == [
         ("C-101-0002", "C-101-0001", "overlap")
     ]
-    alerts = [o.payload for o in fx.events if o.event_type == events.ALERT_RAISE]
+    alerts = payloads(fx, events.ALERT_RAISE)
     assert [a.code for a in alerts] == ["contact-rejected"]
 
 
@@ -385,7 +398,10 @@ def test_a_new_schedule_moves_drops_adds_and_leaves_the_active_one(
     assert only_contact(sc, "C-101-0002").activities[0].earliest_start == AOS + timedelta(
         hours=3, seconds=-30
     )
-    assert only_contact(sc, "C-101-0003").state == "cancelled"
+    dropped_now = only_contact(sc, "C-101-0003")
+    assert dropped_now.state == "cancelled"
+    assert dropped_now.reason == "schedule-replaced"
+    assert dropped_now.cancelled_at == AOS
     assert only_contact(sc, "C-101-0005").state == "scheduled"
     assert sim.published[published:] == []  # nothing published for any of it
 
@@ -399,7 +415,7 @@ def test_a_thousand_contacts_build_quickly(catalog: Catalog, new_id: Callable[[]
         sc = Spacecraft(str(100 + scid))
         contacts = [contact(n, AOS + timedelta(minutes=30 * n)) for n in range(84)]
         update = schedule(*contacts, scid=sc.scid)
-        engine.apply_schedule(sc, update, catalog, T0, engine.Effects(), new_id)
+        engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id, engine.Effects()), update)
         assert len(sc.contacts) == 84
     assert time.perf_counter() - started < 1.0
 
@@ -410,12 +426,13 @@ def test_a_rejected_contact_that_moves_gets_a_new_contact_execution(
     first = contact(1, AOS)
     fx = engine.Effects()
     engine.apply_schedule(
-        sc, schedule(first, contact(2, first.los - timedelta(seconds=1))), catalog, T0, fx, new_id
+        engine.Ctx(sc, catalog, T0, new_id, fx),
+        schedule(first, contact(2, first.los - timedelta(seconds=1))),
     )
     rejected = only_contact(sc, "C-101-0002")
     fx = engine.Effects()
     engine.apply_schedule(
-        sc, schedule(first, contact(2, first.los), version=2), catalog, T0, fx, new_id
+        engine.Ctx(sc, catalog, T0, new_id, fx), schedule(first, contact(2, first.los), version=2)
     )
     again = only_contact(sc, "C-101-0002")
     assert again.state == "scheduled"
@@ -423,7 +440,7 @@ def test_a_rejected_contact_that_moves_gets_a_new_contact_execution(
     assert fx.deleted == {rejected.contact_execution_id}
 
 
-# ================================================================ running a contact (TC-11 to TC-17)
+# ================================================================ running a contact (TC-11 to 17)
 
 
 def nominal_run(sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str], *lists: str) -> Sim:
@@ -479,7 +496,8 @@ def test_nominal_contact_with_two_dynamic_activities(
         )
     ]
     assert [t.result for t in sim.of(events.TASK_COMPLETE)] == ["pass"] * 8
-    assert sc.dynamic == [] and sc.removed == ["A1", "A2"]
+    assert sc.dynamic == []
+    assert sc.removed == ["A1", "A2"]
     assert sc.commanding == "free"
 
 
@@ -528,7 +546,8 @@ def test_a_dynamic_activity_too_long_for_the_window_stays_listed(
     sim.lists(dynamic_list("thruster-burn", "dump-storage", "set-heater", ids=["H", "LONG", "OK"]))
     sim.run(AOS + timedelta(minutes=10))
     started = [a for a, _ in tasks_started(sim)]
-    assert "LONG" not in started and "H" not in started
+    assert "LONG" not in started
+    assert "H" not in started
     assert "OK" in started
     assert [a.activity_id for a in sc.dynamic] == ["H", "LONG"]
     ran = only_contact(sc)
@@ -543,42 +562,49 @@ def test_a_false_or_stale_constraint_stops_a_start(
     sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
 ) -> None:
     sim = nominal_run(sc, catalog, new_id, "spc-load")
-    sc.telemetry = Telemetry(sampled_at=AOS, values={"tx_state": "off", "battery_soc": 15})
-    sim.run(AOS + timedelta(seconds=45))
-    tx_on = only_contact(sc).activity("tx-on")
-    assert tx_on is not None
-    assert (tx_on.result, tx_on.reason) == (
+    assert sim.telemetry is not None
+    sim.telemetry["battery_soc"] = 15
+    sim.run(AOS + timedelta(seconds=65))
+    health = only_contact(sc).activity("health-check")
+    assert health is not None
+    assert (health.result, health.reason) == (
         "cancelled",
         "constraint battery_soc >= 20 not met: battery_soc = 15",
     )
-    # A report from 11 s ago while transmitting: stale, the dynamic activity stays listed
+    # The last report is 11 s old: stale, the dynamic activity stays listed
+    sim.telemetry = None
     sc.telemetry = Telemetry(
-        sampled_at=sim.now - timedelta(seconds=11), values={"tx_state": "on", "battery_soc": 90}
+        sampled_at=AOS + timedelta(seconds=54), values={"tx_state": "on", "battery_soc": 90}
     )
     sim.run(AOS + timedelta(seconds=120))
     assert [a.activity_id for a in sc.dynamic] == ["A1"]
     reason = only_contact(sc).refusals["A1"]
     assert reason.startswith("constraint battery_soc >= 30 not met: battery_soc = 90 is ")
-    assert "old (limit 10 s)" in reason
+    assert reason.endswith("s old (limit 10 s)")
 
 
+@pytest.mark.req("REQ-021")
 def test_constraints_against_the_latest_report() -> None:
     now = AOS
-    assert check_constraints(["battery_soc >= 20"], None, now) is None
-    quiet = Telemetry(
-        sampled_at=now - timedelta(hours=3), values={"tx_state": "off", "battery_soc": 80}
+    assert (
+        check_constraints(["battery_soc >= 20"], None, now)
+        == "constraint battery_soc >= 20 not met: battery_soc not reported"
     )
-    assert check_constraints(["battery_soc >= 20"], quiet, now) is None
-    fresh = Telemetry(
-        sampled_at=now - timedelta(seconds=10), values={"tx_state": "on", "battery_soc": 80}
-    )
+    fresh = Telemetry(sampled_at=now - timedelta(seconds=10), values={"battery_soc": 80})
     assert check_constraints(["battery_soc >= 20"], fresh, now) is None
+    stale = Telemetry(sampled_at=now - timedelta(seconds=10.5), values={"battery_soc": 80})
+    assert (
+        check_constraints(["battery_soc >= 20"], stale, now)
+        == "constraint battery_soc >= 20 not met: battery_soc = 80 is 10.5 s old (limit 10 s)"
+    )
+    assert check_constraints([], None, now) is None
     assert (
         check_constraints(["storage_used_pct > 0"], fresh, now)
         == "constraint storage_used_pct > 0 not met: storage_used_pct not reported"
     )
+    on = Telemetry(sampled_at=now, values={"tx_state": "on"})
     assert (
-        check_constraints(["tx_state == 'off'"], fresh, now)
+        check_constraints(["tx_state == 'off'"], on, now)
         == "constraint tx_state == 'off' not met: tx_state = 'on'"
     )
 
@@ -601,7 +627,8 @@ def test_tasks_are_cancelled_at_their_bounds(
     by_activity = {t.activity_id: t for t in ran.tasks}
     assert cancels[by_activity["A1"].task_id] == (ran.window_end, "bound reached")
     assert cancels[by_activity["archive-telemetry"].task_id] == (ran.stop_at, "bound reached")
-    assert by_activity["A1"].result == "cancelled" and by_activity["A1"].reason == "bound reached"
+    assert by_activity["A1"].result == "cancelled"
+    assert by_activity["A1"].reason == "bound reached"
     assert by_activity["archive-telemetry"].result == "cancelled"
     assert [a.activity_id for a in sc.dynamic] == ["A1"]  # relisted
 
@@ -653,12 +680,10 @@ def test_a_spacecraft_task_waits_while_another_execution_commands(
     assert [a for a, _ in tasks_started(sim)] == ["gep-check"]
     fx = engine.Effects()
     engine.on_finish(
-        sc,
+        engine.Ctx(sc, catalog, sim.now, new_id, fx),
         TaskFinish(
             scid="101", task_id="t", execution_id="elsewhere", result="pass", step=1, message="m"
         ),
-        sim.now,
-        fx,
     )
     assert sc.commanding == "free"
     sim.run(AOS + timedelta(seconds=41))
@@ -682,7 +707,7 @@ def test_an_event_of_an_execution_that_isnt_current_is_ignored(
         step=2,
         message="m",
     )
-    engine.on_finish(sc, finish, sim.now, fx)
+    engine.on_finish(engine.Ctx(sc, catalog, sim.now, new_id, fx), finish)
     assert not task.complete
     assert fx.events == []
 
@@ -695,7 +720,8 @@ def test_an_invalid_dynamic_activity_is_never_started(
     sim.run(AOS + timedelta(minutes=20))
     assert [a.code for a in sim.of(events.ALERT_RAISE)] == ["activity-invalid"]
     started = [a for a, _ in tasks_started(sim)]
-    assert "A1" not in started and "A2" in started
+    assert "A1" not in started
+    assert "A2" in started
     sim.lists(dynamic_list("no-such-procedure", version=2))
     assert len(sim.of(events.ALERT_RAISE)) == 1  # once per activity
 
@@ -760,26 +786,20 @@ def test_a_template_change_rebuilds_upcoming_contacts_and_a_retired_template_rej
 ) -> None:
     fx = engine.Effects()
     engine.apply_schedule(
-        sc,
+        engine.Ctx(sc, catalog, T0, new_id, fx),
         schedule(contact(1, AOS), contact(2, AOS + timedelta(hours=1), contact_type="later")),
-        catalog,
-        T0,
-        fx,
-        new_id,
     )
     assert only_contact(sc, "C-101-0002").state == "rejected"
     later = TemplateUpdate.model_validate(NOMINAL | {"contact_type": "later"})
     catalog.templates["later"] = Template("later", 1, later)
     fx = engine.Effects()
-    engine.apply_catalog(sc, catalog, T0, fx, new_id, contact_type="later")
+    engine.apply_catalog(engine.Ctx(sc, catalog, T0, new_id, fx), contact_type="later")
     assert only_contact(sc, "C-101-0002").state == "scheduled"
     catalog.templates["nominal"].retired = True
     fx = engine.Effects()
-    engine.apply_catalog(sc, catalog, T0, fx, new_id, contact_type="nominal")
+    engine.apply_catalog(engine.Ctx(sc, catalog, T0, new_id, fx), contact_type="nominal")
     assert only_contact(sc, "C-101-0001").state == "rejected"
-    assert [a.payload.code for a in fx.events if a.event_type == events.ALERT_RAISE] == [
-        "template-missing"
-    ]
+    assert [a.code for a in payloads(fx, events.ALERT_RAISE)] == ["template-missing"]
 
 
 @pytest.mark.req("REQ-007")
@@ -787,13 +807,11 @@ def test_a_retired_procedure_makes_upcoming_activities_invalid(
     sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
 ) -> None:
     fx = engine.Effects()
-    engine.apply_schedule(sc, schedule(contact(1, AOS)), catalog, T0, fx, new_id)
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id, fx), schedule(contact(1, AOS)))
     catalog.procedures["health-check"].retired = True
     fx = engine.Effects()
-    engine.apply_catalog(sc, catalog, T0, fx, new_id, procedure_id="health-check")
+    engine.apply_catalog(engine.Ctx(sc, catalog, T0, new_id, fx), procedure_id="health-check")
     activity = only_contact(sc).activity("health-check")
     assert activity is not None
     assert activity.invalid
-    assert [o.payload.code for o in fx.events if o.event_type == events.ALERT_RAISE] == [
-        "activity-invalid"
-    ]
+    assert [o.code for o in payloads(fx, events.ALERT_RAISE)] == ["activity-invalid"]
