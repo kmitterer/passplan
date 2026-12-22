@@ -19,7 +19,7 @@ from contracts import (
     ContactRequest,
     events,
 )
-from mission_planning.outcomes import OutcomeHandler
+from mission_planning.outcomes import OutcomeHandler, outcome_consumer
 from mission_planning.planner import Planner
 from mission_planning.state import PlanningState
 from simclock import Anchor, ManualWallClock, SimClock
@@ -27,6 +27,7 @@ from simclock import Anchor, ManualWallClock, SimClock
 REPO = Path(__file__).resolve().parents[4]
 T0 = datetime(2027, 1, 4, tzinfo=UTC)
 WALL = datetime(2026, 12, 21, 12, tzinfo=UTC)
+REMOVALS = "passplan-administrator.activity.v1"
 
 
 class FakeRedis:
@@ -220,8 +221,8 @@ async def test_the_next_step_waits_for_its_simulated_time(tmp_path: Path) -> Non
 # ---------------------------------------------------------------------- outcomes
 
 
-def record(offset: int) -> SimpleNamespace:
-    return SimpleNamespace(topic="passplan.activity.v1", partition=1, offset=offset)
+def record(offset: int, topic: str = "passplan.activity.v1") -> SimpleNamespace:
+    return SimpleNamespace(topic=topic, partition=1, offset=offset)
 
 
 @pytest.mark.req("REQ-705")
@@ -249,12 +250,39 @@ async def test_outcomes_of_issued_activities_are_recorded_with_the_offset() -> N
         data=ActivityRemove(scid="101", activity_id="op-1", procedure_id="p", actor="alice"),
     )
     await handler(complete, record(41))
-    await handler(foreign, record(42))
+    await handler(foreign, record(42, REMOVALS))
     outcomes = redis.hashes["mission-planning:spacecraft:101:outcomes"]
     assert set(outcomes) == {"spc-load-101-2027-01-05"}
     assert json.loads(outcomes["spc-load-101-2027-01-05"])["outcome"] == "completed"
-    assert redis.strings["mission-planning:offset:passplan.activity.v1:1"] == "42"
-    assert await state.next_offsets("passplan.activity.v1", [0, 1]) == {1: 43}
+    assert redis.strings["mission-planning:offset:passplan.activity.v1:1"] == "41"
+    assert await state.next_offsets("passplan.activity.v1", [0, 1]) == {1: 42}
+    assert redis.strings[f"mission-planning:offset:{REMOVALS}:1"] == "42"
+    assert await state.next_offsets(REMOVALS, [0, 1]) == {1: 43}
+
+
+@pytest.mark.req("REQ-105")
+async def test_a_removal_of_an_issued_activity_arrives_on_the_administrator_topic() -> None:
+    """BD-103: ``activity.remove`` has its own topic, which the outcome consumer reads."""
+    assert events.EVENT_TOPICS[events.ACTIVITY_REMOVE] == REMOVALS
+    consumer = outcome_consumer("kafka:9092", "mission-planning", PlanningState(FakeRedis()))  # type: ignore[arg-type]
+    assert REMOVALS in consumer.topics
+    redis = FakeRedis()
+    state = PlanningState(redis)  # type: ignore[arg-type]
+    await state.record_issued("101", "spc-load-101-2027-01-05")
+    removed = CloudEvent.build(
+        type=events.ACTIVITY_REMOVE,
+        source="passplan-administrator",
+        time=T0,
+        data=ActivityRemove(
+            scid="101",
+            activity_id="spc-load-101-2027-01-05",
+            procedure_id="spc-load",
+            actor="alice",
+        ),
+    )
+    await OutcomeHandler(state)(removed, record(7, REMOVALS))
+    outcome = redis.hashes["mission-planning:spacecraft:101:outcomes"]["spc-load-101-2027-01-05"]
+    assert json.loads(outcome)["outcome"] == "removed"
 
 
 @pytest.mark.req("REQ-045")

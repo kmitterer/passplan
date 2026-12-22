@@ -25,7 +25,7 @@ from contracts.payload import Payload
 CONTACT_SCHEDULE_UPDATE = "mission-planning.contact-schedule.update.v1"
 ACTIVITY_ADD = "mission-planning.activity.add.v1"
 ACTIVITY_COMPLETE = "passplan.activity.complete.v1"
-ACTIVITY_REMOVE = "passplan.activity.remove.v1"
+ACTIVITY_REMOVE = "passplan-administrator.activity.remove.v1"
 DYNAMIC_LIST_UPDATE = "passplan.dynamic-list.update.v1"
 PROCEDURE_UPDATE = "passplan.procedure.update.v1"
 PROCEDURE_RETIRE = "passplan.procedure.retire.v1"
@@ -71,7 +71,7 @@ EVENT_TOPICS: dict[str, str] = {
     CONTACT_SCHEDULE_UPDATE: topics.CONTACT_SCHEDULE.name,
     ACTIVITY_ADD: topics.MISSION_PLANNING_ACTIVITY.name,
     ACTIVITY_COMPLETE: topics.PASSPLAN_ACTIVITY.name,
-    ACTIVITY_REMOVE: topics.PASSPLAN_ACTIVITY.name,
+    ACTIVITY_REMOVE: topics.ADMINISTRATOR_ACTIVITY.name,
     DYNAMIC_LIST_UPDATE: topics.DYNAMIC_LIST.name,
     PROCEDURE_UPDATE: topics.PROCEDURE.name,
     PROCEDURE_RETIRE: topics.PROCEDURE.name,
