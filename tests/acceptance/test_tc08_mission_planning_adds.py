@@ -28,6 +28,7 @@ puts it back afterwards.
 from __future__ import annotations
 
 import time
+import uuid
 from typing import Any
 
 import pytest
@@ -38,7 +39,9 @@ from support import operator as op
 
 pytestmark = [pytest.mark.tc("TC-08"), pytest.mark.req("REQ-005", "REQ-102")]
 
-SCID = "111"
+# A SCID of the tests' own, with no contacts: on a scenario spacecraft passplan-executive can
+# select and complete one of the test's activities in a real contact (increment 4 on).
+SCID = f"{content.TEST_PREFIX}tc08-{uuid.uuid4().hex[:8]}"
 HANDLED_WITHIN_S = 5.0  # real; design.md §5.5: within 2 s of the activity.add, tests allow 5 s
 
 
@@ -166,7 +169,8 @@ def _set_mode(scid: str, mode: str) -> None:
 def test_tc08_list_is_the_same_in_both_dynamic_list_modes(
     stack_ready: None, list_cleanup: list[tuple[str, str]]
 ) -> None:
-    original = _executive_modes().get(SCID)
+    # any valid SCID starts in the automated modes (design.md §4.9); ours may not be listed yet
+    original = _executive_modes().get(SCID) or "automated"
     assert original in ("automated", "manual"), f"{SCID} has DynamicListMode {original!r}"
     problems: list[str] = []
     try:
