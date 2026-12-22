@@ -13,9 +13,9 @@ computes its delay again. While paused, timers don't fire.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
+from typing import Any
 
 from simclock.anchor import Anchor
 from simclock.wall import SystemWallClock, WallClock
@@ -158,10 +158,7 @@ class SimClock:
             await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
         finally:
             for waiter in waiters:
-                if not waiter.done():
-                    waiter.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await waiter
+                await _cancel_and_wait(waiter)
         return event.is_set()
 
     def call_at(self, target: datetime, callback: Callable[[], Awaitable[None] | None]) -> SimTimer:
@@ -175,10 +172,21 @@ class SimClock:
             await asyncio.wait({change, sleep}, return_when=asyncio.FIRST_COMPLETED)
         finally:
             for task in (change, sleep):
-                if not task.done():
-                    task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await task
+                await _cancel_and_wait(task)
+
+
+async def _cancel_and_wait(inner: asyncio.Future[Any]) -> None:
+    """Cancel a helper future and wait for it to end. Its own ``CancelledError`` is expected;
+    one meant for the task that waits is re-raised, so cancelling a waiter always ends it."""
+    if inner.done():
+        return
+    inner.cancel()
+    try:
+        await inner
+    except asyncio.CancelledError:
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise
 
 
 class SimTimer:
