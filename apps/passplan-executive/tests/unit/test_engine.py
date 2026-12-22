@@ -20,14 +20,16 @@ from contracts import (
     ListedActivity,
     ProcedureUpdate,
     ScheduledContact,
+    TaskAdvance,
     TaskBegin,
     TaskCancel,
     TaskExecute,
     TaskFinish,
+    TaskPrompt,
     TemplateUpdate,
     events,
 )
-from passplan_executive import engine, store
+from passplan_executive import engine, forecast, store
 from passplan_executive.domain import (
     Catalog,
     ContactExecution,
@@ -180,6 +182,8 @@ class Sim:
         self.durations: dict[str, float] = {}
         self.results: dict[str, str] = {}
         self.hang: set[str] = set()
+        self.silent: set[str] = set()  # never begins
+        self.deaf: set[str] = set()  # never confirms a cancel
         self.pass_on_cancel: set[str] = set()
         self.finished: set[str] = set()
         self.telemetry: dict[str, Any] | None = {
@@ -220,6 +224,8 @@ class Sim:
             ex.activity_id, self.catalog.procedures[ex.procedure_id].expected_duration_s
         )
         base = {"scid": ex.scid, "task_id": ex.task_id, "execution_id": ex.execution_id}
+        if ex.activity_id in self.silent:
+            return
         self.at(
             self.now,
             lambda: self._apply(
@@ -252,6 +258,8 @@ class Sim:
         }
         found = engine.locate(self.sc, cancel.execution_id)
         activity = found[1].activity_id if found else ""
+        if activity in self.deaf:
+            return
         result = "pass" if activity in self.pass_on_cancel else "cancelled"
         self.at(self.now + timedelta(seconds=1), lambda: self._finish(base, result))
 
@@ -820,6 +828,323 @@ def test_a_retired_procedure_makes_upcoming_activities_invalid(
     assert activity is not None
     assert activity.invalid
     assert [o.code for o in payloads(fx, events.ALERT_RAISE)] == ["activity-invalid"]
+
+
+# ================================================================ watchdog and prompts (inc 5)
+
+
+def _base(task: Any) -> dict[str, str]:
+    return {"scid": "101", "task_id": task.task_id, "execution_id": task.current_execution_id}
+
+
+def _gep_start() -> datetime:
+    return AOS - timedelta(seconds=30)
+
+
+@pytest.mark.req("REQ-031")
+@pytest.mark.tc("TC-41")
+def test_the_watchdog_stalls_a_task_that_never_begins_and_recovers_it(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    sim.silent.add("gep-check")
+    sim.run(_gep_start() + timedelta(seconds=29))
+    assert sim.of(events.TASK_STALL) == []
+    sim.run(_gep_start() + timedelta(seconds=45))
+    stalls = sim.of(events.TASK_STALL)
+    assert [(s.waiting_for, s.since) for s in stalls] == [("begin", _gep_start())]
+    assert sim.times(events.TASK_STALL) == [_gep_start() + timedelta(seconds=30)]
+    task = only_contact(sc).tasks[0]
+    assert task.state == "starting.stalled"
+    assert task.waiting_for == "begin"
+    assert not task.complete  # a stall isn't a failure
+    sim.run(_gep_start() + timedelta(seconds=120))
+    assert len(sim.of(events.TASK_STALL)) == 1  # once per stall
+    fx = engine.Effects()
+    engine.on_begin(sim.ctx(fx), TaskBegin(**_base(task), step_count=2))
+    recovers = payloads(fx, events.TASK_RECOVER)
+    assert [(r.task_id, r.since) for r in recovers] == [(task.task_id, _gep_start())]
+    assert task.state == "running.executing"
+    assert not task.stalled
+
+
+@pytest.mark.req("REQ-031")
+@pytest.mark.tc("TC-41")
+def test_a_task_without_progress_stalls_and_progress_recovers_it(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    sim.hang.add("gep-check")
+    sim.run(_gep_start() + timedelta(seconds=31))
+    task = only_contact(sc).tasks[0]
+    assert task.state == "running.stalled"
+    assert [s.waiting_for for s in sim.of(events.TASK_STALL)] == ["advance"]
+    sim.now = _gep_start() + timedelta(seconds=40)
+    fx = engine.Effects()
+    engine.on_advance(sim.ctx(fx), TaskAdvance(**_base(task), step=1, step_count=2))
+    assert len(payloads(fx, events.TASK_RECOVER)) == 1
+    assert task.state == "running.executing"
+    sim.run(_gep_start() + timedelta(seconds=69))
+    assert len(sim.of(events.TASK_STALL)) == 1  # the watchdog restarted at the progress
+    sim.run(_gep_start() + timedelta(seconds=71))
+    assert len(sim.of(events.TASK_STALL)) == 2
+
+
+@pytest.mark.req("REQ-031")
+def test_a_stalled_task_completing_publishes_no_recover_and_the_bound_still_applies(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    sim.hang.add("tx-on")
+    sim.deaf.add("tx-on")
+    contact_ = only_contact(sc)
+    sim.run(contact_.los - timedelta(seconds=1))
+    task = next(t for t in contact_.tasks if t.activity_id == "tx-on")
+    assert task.state == "running.stalled"
+    sim.run(contact_.los + timedelta(seconds=1))
+    assert [c.reason for c in sim.of(events.TASK_CANCEL)] == ["bound reached"]
+    assert task.state == "cancelling.waiting"
+    sim.run(contact_.los + timedelta(seconds=31))
+    assert [s.waiting_for for s in sim.of(events.TASK_STALL)] == ["advance", "finish"]
+    assert task.state == "cancelling.stalled"
+    fx = engine.Effects()
+    finish = TaskFinish(**_base(task), result="cancelled", step=0, message="cancelled")
+    engine.on_finish(sim.ctx(fx), finish)
+    assert task.complete
+    assert payloads(fx, events.TASK_RECOVER) == []
+    assert sim.of(events.TASK_RECOVER) == []
+
+
+@pytest.mark.req("REQ-042")
+@pytest.mark.req("REQ-031")
+def test_a_prompt_is_published_and_the_task_isnt_stalled_while_prompting(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    sim.hang.add("gep-check")
+    sim.run(_gep_start() + timedelta(seconds=5))
+    task = only_contact(sc).tasks[0]
+    fx = engine.Effects()
+    prompt = TaskPrompt(**_base(task), prompt_id="P-1", failed_step=1, text="Retry step 1?")
+    engine.on_prompt(sim.ctx(fx), prompt)
+    notices = payloads(fx, events.TASK_PROMPT)
+    assert [(n.prompt_id, n.failed_step, n.text) for n in notices] == [("P-1", 1, "Retry step 1?")]
+    assert events.topic_for(events.TASK_PROMPT) == "passplan.task.v1"
+    assert task.prompt_open
+    assert (task.prompt_id, task.prompt_text, task.prompt_failed_step) == (
+        "P-1",
+        "Retry step 1?",
+        1,
+    )
+    sim.run(_gep_start() + timedelta(seconds=120))
+    assert sim.of(events.TASK_STALL) == []
+    assert task.state == "running.prompting"
+
+
+@pytest.mark.req("REQ-031")
+def test_a_prompt_after_a_stall_recovers_it(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    sim.hang.add("gep-check")
+    sim.run(_gep_start() + timedelta(seconds=40))
+    task = only_contact(sc).tasks[0]
+    assert task.stalled
+    fx = engine.Effects()
+    prompt = TaskPrompt(**_base(task), prompt_id="P-2", text="Go on?")
+    engine.on_prompt(sim.ctx(fx), prompt)
+    assert [o.event_type for o in fx.events] == [events.TASK_RECOVER, events.TASK_PROMPT]
+    assert task.state == "running.prompting"
+    # stall, recover and prompt carry the task's own trace, like its other events
+    stall = [o for _, o in sim.published if o.event_type == events.TASK_STALL]
+    assert {trace_of(o) for o in [*stall, *fx.events]} == {task.trace_id}
+
+
+def test_a_prompt_during_a_cancel_isnt_published(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    sim.hang.add("tx-on")
+    sim.deaf.add("tx-on")
+    contact_ = only_contact(sc)
+    sim.run(contact_.los + timedelta(seconds=1))
+    task = next(t for t in contact_.tasks if t.activity_id == "tx-on")
+    assert m_top(task.state) == "cancelling"
+    fx = engine.Effects()
+    engine.on_prompt(sim.ctx(fx), TaskPrompt(**_base(task), prompt_id="P-3", text="x"))
+    assert payloads(fx, events.TASK_PROMPT) == []
+
+
+def m_top(state: str) -> str:
+    return state.split(".", 1)[0]
+
+
+# ================================================================ deletion and forecast flag
+
+
+@pytest.mark.req("REQ-052")
+@pytest.mark.tc("TC-43")
+def test_a_finished_contact_is_deleted_seven_simulated_days_after_it_stopped(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    contact_ = only_contact(sc)
+    sim.run(contact_.stop_at + timedelta(days=6, hours=23))
+    assert contact_.state.startswith("complete")
+    assert sc.by_contact_id("C-101-0001") is not None
+    assert engine.next_due(sc, sim.now) == contact_.stop_at + timedelta(days=7)
+    fx = engine.Effects()
+    sim.now = contact_.stop_at + timedelta(days=7)
+    engine.evaluate(sim.ctx(fx))
+    assert sc.by_contact_id("C-101-0001") is None
+    assert fx.deleted == {contact_.contact_execution_id}
+    assert fx.events == []
+
+
+@pytest.mark.req("REQ-055")
+def test_changes_that_affect_the_forecast_flag_it(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    fx = engine.Effects()
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id, fx), schedule(contact(1, AOS)))
+    assert fx.forecast
+    fx = engine.Effects()
+    engine.apply_dynamic_list(engine.Ctx(sc, catalog, T0, new_id, fx), dynamic_list("set-heater"))
+    assert fx.forecast
+    sim = Sim(sc, catalog, new_id, T0)
+    sim.hang.add("gep-check")
+    sim.run(_gep_start() + timedelta(seconds=1))
+    task = only_contact(sc).tasks[0]
+    fx = engine.Effects()
+    engine.on_advance(sim.ctx(fx), TaskAdvance(**_base(task), step=1, step_count=2))
+    assert not fx.forecast  # progress alone doesn't change the forecast
+    fx = engine.Effects()
+    finish = TaskFinish(**_base(task), result="pass", step=2, message="done")
+    engine.on_finish(sim.ctx(fx), finish)
+    assert fx.forecast
+
+
+# ================================================================ forecasts (REQ-055, REQ-056)
+
+
+def _offsets(update: Any, contact_index: int = 0) -> list[tuple[str, str, float | None]]:
+    """(activity, kind, start in seconds from the contact's AOS) of one forecast contact."""
+    fc = update.contacts[contact_index]
+    return [
+        (
+            a.activity_id,
+            a.kind,
+            (a.projected_start - fc.aos).total_seconds() if a.projected_start else None,
+        )
+        for a in fc.activities
+    ]
+
+
+@pytest.mark.req("REQ-055")
+@pytest.mark.tc("TC-42")
+def test_the_forecast_projects_template_and_dynamic_activities(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    ctx = engine.Ctx(sc, catalog, T0, new_id)
+    engine.apply_schedule(ctx, schedule(contact(1, AOS), contact(2, AOS + timedelta(hours=2))))
+    engine.apply_dynamic_list(
+        ctx, dynamic_list("set-heater", "dump-storage", "thruster-burn", "no-such-procedure")
+    )
+    update = forecast.compute(sc, catalog, T0)
+    assert (update.scid, update.computed_at, update.truncated) == ("101", T0, False)
+    assert (update.schedule_version, update.list_version) == (1, 1)
+    assert [c.contact_id for c in update.contacts] == ["C-101-0001", "C-101-0002"]
+    assert _offsets(update) == [
+        ("gep-check", "template", -30),
+        ("tx-on", "template", 30),
+        ("no-operation", "template", 50),
+        ("health-check", "template", 60),
+        ("A1", "dynamic", 80),
+        ("A2", "dynamic", 95),
+        ("tx-off", "template", 570),
+        ("archive-telemetry", "template", 600),
+    ]
+    first = update.contacts[0]
+    a2 = next(a for a in first.activities if a.activity_id == "A2")
+    assert a2.projected_end is not None
+    assert a2.projected_start is not None
+    assert (a2.projected_end - a2.projected_start).total_seconds() == 120
+    scopes = {a.activity_id: a.scope for a in first.activities}
+    assert (scopes["gep-check"], scopes["tx-on"], scopes["A2"]) == (
+        "ground",
+        "spacecraft",
+        "spacecraft",
+    )
+    assert first.dynamic_window_start == AOS + timedelta(seconds=60)
+    # each dynamic activity is projected once: the second contact has templates only
+    assert [k for _, k, _ in _offsets(update, 1)] == ["template"] * 6
+    assert update.contacts[1].state == "scheduled"
+
+
+@pytest.mark.req("REQ-055")
+def test_the_forecast_explains_activities_that_cant_run(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    ctx = engine.Ctx(sc, catalog, T0, new_id)
+    engine.apply_schedule(ctx, schedule(contact(1, AOS, minutes=3)))
+    del catalog.procedures["no-operation"]
+    built = only_contact(sc)
+    tx_off = next(a for a in built.activities if a.activity_id == "tx-off")
+    tx_off.hazardous = True
+    update = forecast.compute(sc, catalog, T0)
+    rows = {a.activity_id: a for a in update.contacts[0].activities}
+    assert rows["no-operation"].reason == "procedure no-operation doesn't exist"
+    assert rows["no-operation"].projected_start is None
+    assert (rows["tx-off"].reason, rows["tx-off"].approval) == ("approval-missing", "required")
+    assert rows["tx-on"].projected_start == AOS + timedelta(seconds=30)
+    # a 3-minute contact: health-check (20 s) still fits, the dynamic window is too short
+    assert all(a.kind == "template" for a in update.contacts[0].activities)
+
+
+@pytest.mark.req("REQ-055")
+def test_a_manual_dynamic_list_projects_no_dynamic_activities(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    ctx = engine.Ctx(sc, catalog, T0, new_id)
+    engine.apply_schedule(ctx, schedule(contact(1, AOS)))
+    engine.apply_dynamic_list(ctx, dynamic_list("set-heater"))
+    sc.dynamic_list_mode = "manual"
+    update = forecast.compute(sc, catalog, T0)
+    assert all(a.kind == "template" for a in update.contacts[0].activities)
+
+
+@pytest.mark.req("REQ-055")
+@pytest.mark.req("REQ-056")
+def test_the_forecast_of_an_active_contact_leaves_out_what_is_done(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id, "set-heater")
+    sim.hang.add("no-operation")
+    sim.run(AOS + timedelta(seconds=55))
+    update = forecast.compute(sc, catalog, sim.now)
+    fc = update.contacts[0]
+    assert fc.state == "active"
+    rows = [(a.activity_id, a.running) for a in fc.activities]
+    assert rows[0] == ("no-operation", True)
+    assert "gep-check" not in [a for a, _ in rows]
+    assert "tx-on" not in [a for a, _ in rows]
+    running = fc.activities[0]
+    assert running.projected_start == AOS + timedelta(seconds=50)
+    assert running.projected_end == AOS + timedelta(seconds=60)
+    assert [a for a, _ in rows[1:]] == ["health-check", "A1", "tx-off", "archive-telemetry"]
+    health = fc.activities[1]
+    assert health.projected_start == AOS + timedelta(seconds=60)
+
+
+@pytest.mark.req("REQ-055")
+def test_the_forecast_is_capped(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    contacts = [contact(n, AOS + timedelta(minutes=30 * n)) for n in range(1, 103)]
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id), schedule(*contacts))
+    update = forecast.compute(sc, catalog, T0)
+    assert update.truncated
+    assert len(update.contacts) == forecast.MAX_CONTACTS
 
 
 # ================================================================ hand-over, traces and logs

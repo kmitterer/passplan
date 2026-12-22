@@ -18,6 +18,7 @@ from service_kit.redis_keys import Executive as Keys
 from service_kit.redis_store import RedisStore, next_offsets
 
 from passplan_executive.api import faults_router, router
+from passplan_executive.forecaster import Forecaster
 from passplan_executive.reconcile import http_lookup
 from passplan_executive.service import Executive
 
@@ -55,6 +56,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     executive = runtime.add(
         Executive(database, relay, runtime.clock, redis=redis, lookup=http_lookup(command_control))
     )
+    forecaster = runtime.add(
+        Forecaster(
+            lambda: executive.fleet,
+            lambda: executive.catalog,
+            executive.ready,
+            producer,
+            runtime.clock,
+            redis=redis,
+        )
+    )
+    executive.forecast_hook = forecaster.mark
 
     async def from_the_beginning(topic: str, partitions: list[int]) -> dict[int, int]:
         return {}
@@ -102,6 +114,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     routers = [router, faults_router] if _enabled("FAULTS_ENABLED") else [router]
     app = build_app(runtime, title=SERVICE, description=__doc__ or "", routers=routers)
     app.state.executive = executive
+    app.state.forecaster = forecaster
     app.state.relay = relay
     return app
 

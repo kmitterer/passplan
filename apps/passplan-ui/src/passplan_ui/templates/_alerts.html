@@ -1,0 +1,10 @@
+{% if not alert_list %}<p class="empty">No alerts.</p>{% else %}
+<ul class="alerts">
+{% for a in alert_list %}
+  <li id="alert-{{ a.alert_id }}" class="alert {{ a.severity }}" data-code="{{ a.code }}" data-severity="{{ a.severity }}" data-scid="{{ a.scid }}">
+    <span class="when">{{ a.raised_at|hm }}</span> <span class="severity">{{ a.severity }}</span>
+    <span class="scid">{{ a.scid }}</span> <span class="code">{{ a.code }}</span>: {{ a.message }}
+  </li>
+{% endfor %}
+</ul>
+{% endif %}

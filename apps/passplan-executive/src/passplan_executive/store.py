@@ -99,6 +99,10 @@ task_table = sa.Table(
     sa.Column("cancel_reason", sa.Text),
     sa.Column("started_at", TS),
     sa.Column("finished_at", TS),
+    sa.Column("watch_since", TS),
+    sa.Column("prompt_id", sa.Text),
+    sa.Column("prompt_text", sa.Text),
+    sa.Column("prompt_failed_step", sa.Integer),
     sa.Column("trace_id", sa.Text),
 )
 execution_table = sa.Table(
@@ -208,6 +212,10 @@ def _task_row(t: Task) -> dict[str, Any]:
         "cancel_reason": t.cancel_reason,
         "started_at": t.started_at,
         "finished_at": t.finished_at,
+        "watch_since": t.watch_since,
+        "prompt_id": t.prompt_id,
+        "prompt_text": t.prompt_text,
+        "prompt_failed_step": t.prompt_failed_step,
         "trace_id": t.trace_id,
     }
 
@@ -232,6 +240,10 @@ def _task_from_row(row: Mapping[Any, Any]) -> Task:
         started_at=row["started_at"],
         finished_at=row["finished_at"],
         trace_id=row["trace_id"],
+        watch_since=row["watch_since"],
+        prompt_id=row["prompt_id"],
+        prompt_text=row["prompt_text"],
+        prompt_failed_step=row["prompt_failed_step"],
     )
 
 

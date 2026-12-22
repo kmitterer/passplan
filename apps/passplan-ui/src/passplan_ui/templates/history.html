@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}History{% endblock %}
+{% block main %}
+<h1>History</h1>
+<p class="note">Completed contacts, newest first. passplan-executive keeps them for 7 simulated days.</p>
+{% if not contacts %}<p class="empty">No completed contact.</p>{% else %}
+<table id="history-contacts" class="contacts">
+  <thead><tr><th>SCID</th><th>Contact</th><th>Antenna</th><th>AOS</th><th>LOS</th><th>Grade</th><th>Reason</th></tr></thead>
+  <tbody>
+  {% for c in contacts %}
+  <tr id="history-{{ c.contact_id }}" class="result-{{ c.result or '' }}" data-scid="{{ c.scid }}" data-contact-id="{{ c.contact_id }}"
+    data-antenna="{{ c.antenna }}" data-aos="{{ c.aos|t }}" data-los="{{ c.los|t }}" data-state="{{ c.state }}"
+    data-result="{{ c.result or '' }}" data-reason="{{ c.reason or '' }}">
+    <td>{{ c.scid }}</td>
+    <td><a href="/history/{{ c.contact_id }}">{{ c.contact_id }}</a></td>
+    <td>{{ c.antenna }}</td>
+    <td>{{ c.aos|hm }}</td>
+    <td>{{ c.los|hm }}</td>
+    <td class="result {{ c.result or '' }}">{{ c.result or "" }}</td>
+    <td>{{ c.reason or "" }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}
