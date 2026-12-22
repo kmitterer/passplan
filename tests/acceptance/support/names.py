@@ -48,6 +48,12 @@ TASK_RECOVER = "passplan.task.recover.v1"
 CONTACT_REQUEST_TOPIC = "passplan.contact-request.v1"
 OPERATOR_ACTION_TOPIC = "passplan.operator-action.v1"
 STALL_CAUSES = {"begin", "advance", "finish"}  # BD-89
+# Increment 6 (event-catalog.md §2.3 to §2.5).
+CONTACT_HOLD = "passplan.contact.hold.v1"
+CONTACT_RESUME = "passplan.contact.resume.v1"
+APPROVAL_REQUEST = "passplan.approval.request.v1"  # on passplan.contact.v1
+CONTACT_REQUEST = "passplan.contact.request.v1"  # on passplan.contact-request.v1
+OPERATOR_ACTION_RECORD = "passplan.operator-action.record.v1"  # E-16
 
 # Task events (design.md §6.3, event-catalog.md §2.2), keyed by SCID. The command-control
 # tests publish passplan-executive's requests themselves (support/cc.py).
