@@ -125,6 +125,16 @@ class UiStore:
             await pipe.execute()
         return was_active, state == "active"
 
+    async def _hashes(self, keys: list[str]) -> list[dict[str, Any]]:
+        """Several hashes in one round trip; missing ones are left out."""
+        if not keys:
+            return []
+        async with self.redis.pipeline(transaction=False) as pipe:
+            for key in keys:
+                pipe.hgetall(key)
+            found = await pipe.execute()
+        return [_decode(fields) for fields in found if fields]
+
     async def contact(self, contact_id: str) -> dict[str, Any] | None:
         """One contact with its ``tasks``, or ``None`` if not cached."""
         fields = await self.redis.hgetall(Keys.contact(contact_id))
@@ -132,12 +142,7 @@ class UiStore:
             return None
         contact = _decode(fields)
         task_ids = await self.redis.zrange(Keys.contact_tasks(contact_id), 0, -1)
-        tasks = []
-        for task_id in task_ids:
-            task = await self.redis.hgetall(Keys.task(task_id))
-            if task:
-                tasks.append(_decode(task))
-        contact["tasks"] = tasks
+        contact["tasks"] = await self._hashes([Keys.task(task_id) for task_id in task_ids])
         return contact
 
     async def active(self) -> list[dict[str, Any]]:
@@ -214,16 +219,16 @@ class UiStore:
     ) -> list[dict[str, Any]]:
         """Upcoming contacts by AOS, of one spacecraft or all, with AOS in [start, end)."""
         scids = [scid] if scid else sorted(await self.scids())
-        found = []
+        low = "-inf" if start is None else start.timestamp()
+        high = "+inf" if end is None else f"({end.timestamp()}"
+        ids: list[str] = []
         for one in scids:
-            for contact_id in await self.redis.zrange(Keys.spacecraft_contacts(one), 0, -1):
-                fields = await self.redis.hgetall(Keys.contact(contact_id))
-                if not fields:
-                    continue
-                contact = _decode(fields)
-                aos = parse_time(contact["aos"])
-                if (start is None or aos >= start) and (end is None or aos < end):
-                    found.append(contact)
+            ids += await self.redis.zrangebyscore(Keys.spacecraft_contacts(one), low, high)
+        found = []
+        for contact in await self._hashes([Keys.contact(contact_id) for contact_id in ids]):
+            aos = parse_time(contact["aos"])
+            if (start is None or aos >= start) and (end is None or aos < end):
+                found.append(contact)
         found.sort(key=lambda c: (c["aos"], c["scid"], c["contact_id"]))
         return found
 
