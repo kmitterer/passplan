@@ -306,9 +306,13 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
   inbox and the Redis cache; startup that reloads state and reconciles with
   `GET /v1/executions/{id}`; the read routes `GET /v1/contacts`, `GET /v1/contacts/{id}` and
   `GET /v1/spacecraft`; `passplan.activity.complete`.
-- **Increment 6:** the watchdog, prompts and retry, hold, manual mode, pause, approvals,
-  roles, `spc-load` checks, contact requests, forecasts, operator-action records and every
-  operator `POST`/`PUT` route. Until then a `command-control.task.prompt` is logged and the
+- **Increment 5** (TC-41 needs them): forecasts (REQ-055, REQ-056, `GET
+  /v1/spacecraft/{scid}/forecast`, `passplan.forecast.update`); publishing
+  `passplan.task.prompt` for a `command-control.task.prompt`; the watchdog (`task.stall`,
+  `task.recover`).
+- **Increment 6:** prompt responses and retry, hold, manual mode, pause, approvals, roles,
+  `spc-load` checks, contact requests, operator-action records and every operator
+  `POST`/`PUT` route. Until increment 5 a `command-control.task.prompt` is logged and the
   task waits for its bound.
 - **Fault hook for TC-45:** `POST /v1/faults` with `{"kind": "hold-outbox"}` stops the outbox
   relay from publishing (rows still commit), and `{"kind": "release-outbox"}` starts it again;
@@ -743,7 +747,7 @@ from the offsets saved in Redis (ADR 0008).
 
 ---
 
-## 7. passplan-ui (ADR 0011) — *details before increment 5*
+## 7. passplan-ui (ADR 0011)
 
 FastAPI, Jinja2 templates and HTMX (vendored in the repository), one CSS file and a few lines
 of JavaScript for countdowns, which run in the browser from LOS and the clock anchor. It
@@ -754,6 +758,44 @@ doesn't have, and sends the operator's requests to them.
 Four screens: **active contacts** (all, without selection, with prompts, approvals and
 alerts), **upcoming contacts** (forecast on opening one, marked as predicted), **one
 spacecraft's dynamic list** (edit, modes), and **history**.
+
+### 7.1 Screens and updates (increment 5)
+
+Keep it plain: server-rendered tables, no client framework, readable on a laptop screen and
+a projector. HTMX and its SSE extension are vendored under `apps/passplan-ui/static/`, pinned
+by version with their SHA-256 in a comment, from the projects' official releases.
+
+- **Layout.** Every page has a header with the simulated time and speed (ticking in the
+  browser from the clock anchor, paused when the clock is), the demo user and role picker
+  (two fixed demo users, `operator` and `ops-lead`, kept in a cookie and sent as
+  `X-Demo-User` / `X-Demo-Role`), links to the four screens, and the count of open prompts
+  and alerts.
+- **Active** (`/`, the default): one panel per active contact, all of them, no selection
+  (REQ-051). Each shows SCID, contact ID, antenna, contact window, scheduled AOS and LOS,
+  ground AOS and LOS when known, a countdown to LOS, held, and a table of tasks: activity,
+  procedure, kind (template or dynamic), state, step k of N, result, reason, stalled. The
+  running task is highlighted. An open prompt shows its text. Below: the latest alerts.
+- **Upcoming** (`/upcoming?scid=&from=&to=`, default the next 24 h): contacts by AOS, with
+  antenna, AOS, LOS, contact type, and rejected ones with their reason. Opening one
+  (`/upcoming/{contact_id}`) loads its forecast then, never before (TC-42): template
+  activities with predicted start and end, and the dynamic activities projected into the
+  dynamic window, in a visibly different style (italic, tinted, labelled "dynamic"). The
+  whole forecast panel is labelled **Predicted** and uses a dashed border; as-run results
+  never appear in it (REQ-056).
+- **Spacecraft** (`/spacecraft/{scid}`): its dynamic list in order, PassplanMode,
+  DynamicListMode and active `schedule_version`. Read-only in increment 5; edits and mode
+  buttons come in increment 6.
+- **History** (`/history?scid=`): completed contacts newest first with grade; opening one
+  shows every task's result and reason (REQ-052). passplan-executive keeps completed contacts
+  for 7 simulated days and then deletes them.
+- **Live updates** (REQ-053, within 1 s real): passplan-ui's consumers update Redis
+  ([redis-keys.md §4](redis-keys.md)) and send an SSE event named after the fragment that
+  changed (`contact-{contact_id}`, `contacts-active`, `alerts`, `clock`). The page's HTMX
+  elements reload that fragment on the event. A browser that reconnects reloads the page.
+- **Loading.** On start, and on a cache miss, passplan-ui reads passplan-executive's API and
+  then follows events. Pages render from Redis.
+- **Tests** check the HTML over HTTP and the SSE stream; no browser is needed. Elements carry
+  stable `id` and `data-` attributes (state, kind, predicted) for this.
 
 ---
 
@@ -909,8 +951,8 @@ cases and all earlier ones passing ([ways-of-working.md](ways-of-working.md)).
 | 2 | **Reference data and planning input.** passplan-administrator: content, catalog events, dynamic lists. mission-planning: scenario, visibilities, schedules, `activity.add`, load files. Demo content. OpenAPI documents exported to `api/` | TC-08 and TC-09 for passplan-administrator's part; TC-06 for the catalog side |
 | 3 | **Emulated execution.** command-control's procedure runner, spacecraft, ground and the RF path (§6.3 to §6.5); the demo procedures and Nominal template | No TC of its own: spec tests of §6.3 to §6.5 driven by `task.execute` directly (begin, advance, prompt, finish, cancel), and one Nominal contact run by a stand-in for passplan-executive |
 | 4 | **passplan-executive core.** Contact building, overlap rejection, contact window, template and dynamic tasks, bounds, grading, outbox, inbox, Redis cache | TC-01 to TC-05, TC-10, TC-11 to TC-17, TC-21, TC-45, TC-48 |
-| 5 | **UI.** The four screens with live updates and the operator's requests | TC-41, TC-42, TC-43 |
-| 6 | **The rest of the behavior.** Prompts and retry, watchdog, hold, manual mode, pause, approvals and roles, `spc-load` and contact requests, alerts, forecasts, operator-action records | TC-06, TC-07, TC-18 to TC-20, TC-22 to TC-40 |
+| 5 | **UI and forecasts.** The four screens with live updates, read-only; forecasts, prompt publication and the watchdog in passplan-executive (§4.8, §7.1) | TC-07, TC-41, TC-42, TC-43 |
+| 6 | **The rest of the behavior.** Prompt responses and retry, hold, manual mode, pause, approvals and roles, `spc-load` and contact requests, the remaining alerts, operator-action records, and their UI buttons | TC-06, TC-18 to TC-20, TC-22 to TC-40 |
 | 7 | **Hardening.** Restarts and Redis, scenarios and faults, clock-speed changes, memory | TC-44, TC-46, TC-47, TC-49, TC-51, TC-52, TC-56, TC-59, TC-62 |
 
 TC-57, TC-58 and TC-60 are deferred (BD-93, BD-94), and TC-61 with Kubernetes (BD-100).
