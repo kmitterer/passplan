@@ -1,6 +1,8 @@
 # passplan demo: eight applications and their infrastructure (design.md §10.1).
 # Run from the repository root:  make up   (or ./scripts/dev.ps1 up)
 # Host ports are bound to 127.0.0.1 only. Secrets come from deploy/compose/.env (git-ignored).
+# CPU limits are caps against a runaway container, not a budget that adds up to 4 cores:
+# total use is checked by TC-49 against REQ-701's 4 cores (design.md §10.1).
 name: passplan
 
 x-hardening: &hardening
@@ -68,8 +70,7 @@ services:
         condition: service_healthy
     deploy:
       resources:
-        # 0.5: it renders every page and fragment; 0.25 came from kafka (TC-41, 1 s budget)
-        limits: {cpus: "0.5", memory: 160M}
+        limits: {cpus: "1.0", memory: 160M}
 
   passplan-executive:
     <<: *app
@@ -96,7 +97,7 @@ services:
         condition: service_healthy
     deploy:
       resources:
-        limits: {cpus: "0.5", memory: 256M}
+        limits: {cpus: "1.0", memory: 256M}
 
   passplan-administrator:
     <<: *app
@@ -123,7 +124,7 @@ services:
         condition: service_healthy
     deploy:
       resources:
-        limits: {cpus: "0.25", memory: 192M}
+        limits: {cpus: "1.0", memory: 192M}
 
   sim-clock:
     <<: *app
@@ -150,7 +151,7 @@ services:
       <<: *infra-ready
     deploy:
       resources:
-        limits: {cpus: "0.25", memory: 128M}
+        limits: {cpus: "1.0", memory: 128M}
 
   mission-planning:
     <<: *app
@@ -174,7 +175,7 @@ services:
       <<: *infra-ready
     deploy:
       resources:
-        limits: {cpus: "0.25", memory: 128M}
+        limits: {cpus: "1.0", memory: 128M}
 
   command-control:
     <<: *app
@@ -196,7 +197,7 @@ services:
       <<: *infra-ready
     deploy:
       resources:
-        limits: {cpus: "0.25", memory: 128M}
+        limits: {cpus: "1.0", memory: 128M}
 
   ground:
     <<: *app
@@ -214,7 +215,7 @@ services:
       <<: *infra-ready
     deploy:
       resources:
-        limits: {cpus: "0.25", memory: 128M}
+        limits: {cpus: "1.0", memory: 128M}
 
   spacecraft:
     <<: *app
@@ -236,9 +237,7 @@ services:
       <<: *infra-ready
     deploy:
       resources:
-        # 0.5: at 30x with twelve vehicles transmitting it uses about a quarter of a core in
-        # bursts; a 0.25 quota throttles it and delays frames by up to 90 ms (#18).
-        limits: {cpus: "0.5", memory: 128M}
+        limits: {cpus: "1.0", memory: 128M}
 
   kafka:
     <<: *hardening
@@ -278,8 +277,7 @@ services:
       retries: 10
     deploy:
       resources:
-        # 0.75: steady load at 30x is about 0.3 core; 0.25 went to passplan-ui
-        limits: {cpus: "0.75", memory: 640M}
+        limits: {cpus: "1.5", memory: 640M}
 
   kafka-init:
     <<: *hardening
@@ -327,10 +325,7 @@ services:
       retries: 10
     deploy:
       resources:
-        # 0.25: it serves only passplan-executive's state and outbox; measured 1 to 5 % of a
-        # core with twelve spacecraft transmitting at 30x. The 0.25 went to spacecraft, so the
-        # limits still add up to 4 cores (design.md §10.1, REQ-701).
-        limits: {cpus: "0.25", memory: 256M}
+        limits: {cpus: "1.0", memory: 256M}
 
   redis:
     <<: *hardening
@@ -363,7 +358,7 @@ services:
       retries: 10
     deploy:
       resources:
-        limits: {cpus: "0.25", memory: 128M}
+        limits: {cpus: "0.5", memory: 128M}
 
 volumes:
   kafka-data:

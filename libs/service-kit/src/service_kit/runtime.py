@@ -18,6 +18,7 @@ from typing import Protocol
 from simclock import SimClock
 
 from service_kit import actions
+from service_kit.loop_lag import watch_loop_lag
 from service_kit.metrics import DEPENDENCY_UP, HTTP_IN_FLIGHT
 from service_kit.settings import Settings
 
@@ -58,6 +59,7 @@ class ServiceRuntime:
         self.shutting_down = False
         self.in_flight = 0
         self._readiness_task: asyncio.Task[None] | None = None
+        self._lag_task: asyncio.Task[None] | None = None
         self._checked = asyncio.Event()
 
     def add[C: Component](self, component: C) -> C:
@@ -73,6 +75,7 @@ class ServiceRuntime:
 
     async def startup(self) -> None:
         self.shutting_down = False
+        self._lag_task = asyncio.create_task(watch_loop_lag(), name="loop-lag")
         for component in self.components:
             await component.start()
         self._readiness_task = asyncio.create_task(self._readiness_loop(), name="readiness")
@@ -83,10 +86,11 @@ class ServiceRuntime:
 
     async def shutdown(self) -> None:
         self.shutting_down = True
-        if self._readiness_task is not None:
-            self._readiness_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._readiness_task
+        for task in (self._readiness_task, self._lag_task):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
         for component in reversed(self.components):
             try:
                 await component.stop()

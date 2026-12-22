@@ -44,7 +44,7 @@ application → stdout (ECS JSON) → Filebeat → Elasticsearch → Kibana
 | `event.action` | keyword | Business events: `<item>-<past verb>`, from the list in the code |
 | `event.outcome` | keyword | `success`, `failure` or `unknown` |
 | `event.reason` | keyword | Why, as a short code such as `time-fit`, `bound-reached` or `approval-missing` |
-| `event.duration` | long | Nanoseconds, for requests and task executions |
+| `event.duration` | long | Nanoseconds, for requests, task executions and event-loop lag |
 | `http.request.method`, `http.response.status_code`, `url.path` | keyword, long, keyword | HTTP requests |
 | `error.type`, `error.message`, `error.stack_trace` | keyword, text, text | Exceptions. The whole stack trace is one field, so one exception is one entry |
 | `user.name`, `user.roles` | keyword | Operator actions. `user.name` is the demo user, never a real name or email |
@@ -106,6 +106,7 @@ A new field is added here first. IDs are strings in every application, including
 |---|---|---|
 | `event-ignored` | warn | A message isn't a CloudEvent (or has a type the topic doesn't carry); it is skipped. Every application |
 | `event-rejected` | warn | A CloudEvent's payload doesn't validate; it is skipped. Every application |
+| `event-loop-lag` | warn | The event loop woke more than 250 ms late (real) from a 100 ms sleep: something blocked it. `event.duration` is the lag. Every application (#27) |
 | `execution-requested` | info | command-control accepted a `task.execute` |
 | `execution-duplicate` | info | A `task.execute` with an `execution_id` already known is ignored (REQ-030) |
 | `execution-begun` | info | The script loaded; `task.begin` published |

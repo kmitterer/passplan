@@ -49,7 +49,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from support import admin, cc, kafka, lists, names, procs, rf, simtime
+from support import admin, cc, config, content, kafka, lists, names, planning, procs, rf, simtime
 from support import executive as ex
 
 pytestmark = [
@@ -102,16 +102,29 @@ HEATER = [{"state": "on"}, {"state": "off"}]
 # simulated: the checks after contact.stop take about a minute at 10x; the next contact's
 # tx-on comes at its AOS + 30 s
 NEXT_GAP_S = 180
+DAILY_MARGIN = timedelta(minutes=2)  # mission-planning's daily `spc-load` takes a moment to list
+PICK_RETRY = timedelta(days=2)  # simulated: how far `_pick` runs the clock to find a contact
 
 
-def _pick(now: datetime) -> rf.Contact:
-    """The next `nominal` contact, AOS at least LEAD_S ahead, of a spacecraft whose
+def _eligible(now: datetime, daily: timedelta) -> list[rf.Contact]:
+    """The next `nominal` contacts, AOS at least LEAD_S ahead, of a spacecraft whose
     transmitter is off, with no other contact of it before or running, and none starting
     until NEXT_GAP_S after its `contact.stop` (passplan-executive runs that next contact too:
-    its `tx-on` would bring frames and leave the transmitter on before the checks end); one
-    whose list is empty if there is one among the next twelve."""
+    its `tx-on` would bring frames and leave the transmitter on before the checks end); the
+    first twelve. Not one whose time, from now
+    to its `contact.stop`, spans mission-planning's daily cycle (`daily_at` of the scenario,
+    design.md §6.1): the `spc-load` it adds to the list would appear mid-contact."""
     off = {s for s, v in rf.vehicles().items() if v.get("tx_state") == "off"}
     contacts = rf.real_contacts()
+
+    def spans_daily_cycle(c: rf.Contact) -> bool:
+        end = ex.stop_at(c) + DAILY_MARGIN
+        day = planning.day_start(now)
+        while day + daily <= end:
+            if day + daily > now - DAILY_MARGIN:
+                return True
+            day += timedelta(days=1)
+        return False
 
     def ok(c: rf.Contact) -> bool:
         return (
@@ -125,14 +138,38 @@ def _pick(now: datetime) -> rf.Contact:
                 o.scid == c.scid and c.aos < o.aos < ex.stop_at(c) + timedelta(seconds=NEXT_GAP_S)
                 for o in contacts
             )
+            and not spans_daily_cycle(c)
         )
 
-    found = [c for c in contacts if ok(c)][:12]
-    assert found, "no nominal contact ahead in Mission Planning's latest schedules"
-    for c in found:
-        if not ex.listed(c.scid):
-            return c
-    return found[0]
+    return [c for c in contacts if ok(c)][:12]
+
+
+def _pick() -> rf.Contact:
+    """A contact `_eligible` accepts: one whose list is empty if there is one among them,
+    else the first. If none is left (every contact in Mission Planning's latest schedules spans the
+    daily cycle), runs the clock at 30x past the next daily cycle, when Mission Planning
+    publishes new schedules, and tries again, for at most PICK_RETRY (simulated)."""
+    daily = planning.daily_time(content.scenario())
+    give_up = simtime.now() + PICK_RETRY
+    while True:
+        now = simtime.now()
+        found = _eligible(now, daily)
+        if found:
+            for c in found:
+                if not ex.listed(c.scid):
+                    return c
+            return found[0]
+        cycle = planning.day_start(now) + daily
+        if cycle + DAILY_MARGIN <= now:
+            cycle += timedelta(days=1)
+        after = cycle + DAILY_MARGIN
+        assert after <= give_up, (
+            "no nominal contact ahead in Mission Planning's latest schedules, "
+            f"also after running the clock to {simtime.fmt(now)}"
+        )
+        simtime.advance_to(
+            after, then_speed=10, max_real_s=PICK_RETRY.total_seconds() / config.MAX_SPEED
+        )
 
 
 def _exe(rec: kafka.Record) -> cc.Execution:
@@ -166,7 +203,7 @@ def test_tc11_nominal_contact_with_two_dynamic_activities(
     if changing:
         report.append(f"TC-11 ({speed}): speeds {speeds}, changed every {period} s")
     template = ex.catalog_template("nominal")
-    c = _pick(simtime.now())
+    c = _pick()
     others = ex.listed(c.scid)
     storage = rf.vehicle(c.scid).get("storage_used_pct")
     if isinstance(storage, (int, float)) and storage >= STORAGE_LIMIT - 5:
