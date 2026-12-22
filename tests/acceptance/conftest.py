@@ -15,7 +15,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from support import admin, clock, config, content, procs, rf
+from support import admin, clock, config, content, procs, rf, simtime
 from support import http as web
 
 _TC = re.compile(r"^TC-\d{2}$")
@@ -74,8 +74,9 @@ def restore_clock(stack_ready: None) -> Iterator[tuple[float, bool]]:
     try:
         yield before.speed, before.paused
     finally:
-        resp = clock.put_clock(before.speed, before.paused)
-        assert resp.is_success, f"could not restore the clock: HTTP {resp.status_code}"
+        # Waits until the change has taken effect (design.md §3), so the next test starts
+        # at the restored setting.
+        simtime.set_speed(before.speed, before.paused)
 
 
 @pytest.fixture(scope="session")

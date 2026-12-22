@@ -396,12 +396,15 @@ def test_spec_timers_follow_speed_changes(
     cc_procs: procs.Procedures, restore_clock: tuple[float, bool]
 ) -> None:
     """Timers are in simulated time and re-armed when the speed changes (design.md §3). A
-    60 s sleep begun at 1x and sped up to 60x after 2 s (real) ends 60 s (simulated) after it
-    began, well before 60 s real; one begun at 60x and slowed to 10x after 0.25 s (real)
-    also ends 60 s (simulated) after it began."""
+    60 s sleep begun at 1x and sped up to 60x after 2 s (real), and ones begun at 60x and
+    slowed to 1x or 10x after 0.25 s (real), each end 60 s (simulated) after they began,
+    within the 2 s tolerance. The change takes effect 250 ms after it is made (§3), so each
+    case also checks that it took effect while the sleep was still running: otherwise it
+    would not test anything."""
     scid = rf.quiet_scid(600)
     problems: list[str] = []
-    for first, second, after_real in ((1.0, 60.0, 2.0), (60.0, 10.0, 0.25)):
+    for first, second, after_real in ((1.0, 60.0, 2.0), (60.0, 1.0, 0.25), (60.0, 10.0, 0.25)):
+        what = f"{first:g}x then {second:g}x"
         simtime.set_speed(first)
         exe = cc.Execution(scid, cc_procs["sleeper"], arguments={"sleep_s": 60})
         with cc.tap() as t:
@@ -409,12 +412,23 @@ def test_spec_timers_follow_speed_changes(
             begin = cc.wait_type(t, exe, names.TASK_BEGIN, 10)
             assert begin is not None, "no task.begin"
             time.sleep(after_real)
-            simtime.set_speed(second)
+            simtime.set_speed(second)  # returns once the change has taken effect
+            changed_after = (simtime.now() - cc.sim_time(begin)).total_seconds()
+            if changed_after > 60 - TOL:
+                problems.append(
+                    f"{what}: the change took effect {changed_after:.1f} s (simulated) into the "
+                    "60 s sleep, too late for this case to test anything"
+                )
             adv = cc.wait_type(t, exe, names.TASK_ADVANCE, 60 / second + 15)
             if adv is None:
-                problems.append(f"{first}x then {second}x: the sleep did not end in time")
+                problems.append(f"{what}: the sleep did not end in time")
                 continue
-            _timing(problems, f"{first}x then {second}x: sleep", cc.gap_s(begin, adv), 60)
+            _timing(
+                problems,
+                f"{what} (changed {changed_after:.1f} s in): sleep",
+                cc.gap_s(begin, adv),
+                60,
+            )
             assert cc.wait_finish(t, exe, 30), "no task.finish"
     assert not problems, "\n".join(problems)
 
@@ -423,23 +437,38 @@ def test_spec_timers_follow_speed_changes(
 def test_spec_a_paused_clock_pauses_sleeps_and_timeouts(
     cc_procs: procs.Procedures, restore_clock: tuple[float, bool]
 ) -> None:
-    """While the clock is paused nothing times out: a 10 s sleep and a 4 s `wait_for`
+    """While the clock is paused nothing times out: a 20 s sleep and a 10 s `wait_for`
     timeout, begun at 10x and paused for 3 s (real), neither end during the pause and end
-    10 s and 4 s (simulated) after they began."""
+    20 s and 10 s (simulated) after they began. The pause takes effect 250 ms (real, 2.5 s
+    simulated at 10x) after it is made (design.md §3); the test checks that both were still
+    running when it did, otherwise it would not test anything."""
     simtime.set_speed(10)
     scid = rf.quiet_scid(600)
-    sleeper = cc.Execution(scid, cc_procs["sleeper"], arguments={"sleep_s": 10})
+    sleeper = cc.Execution(scid, cc_procs["sleeper"], arguments={"sleep_s": 20})
     waiter = cc.Execution(
-        scid, cc_procs["wait-one"], arguments={"condition": "zz_no_such_value == 1", "timeout_s": 4}
+        scid,
+        cc_procs["wait-one"],
+        arguments={"condition": "zz_no_such_value == 1", "timeout_s": 10},
     )
     problems: list[str] = []
     with cc.tap() as t:
         cc.execute(sleeper)
         cc.execute(waiter)
+        begins: dict[str, kafka.Record] = {}
         for exe in (sleeper, waiter):
-            assert cc.wait_type(t, exe, names.TASK_BEGIN, 10), "no task.begin"
-        simtime.set_speed(10, paused=True)
+            begin = cc.wait_type(t, exe, names.TASK_BEGIN, 10)
+            assert begin is not None, "no task.begin"
+            begins[exe.execution_id] = begin
+        simtime.set_speed(10, paused=True)  # returns once the pause has taken effect
         paused_at = time.monotonic()
+        frozen = simtime.now()
+        for exe, length in ((sleeper, 20), (waiter, 10)):
+            into = (frozen - cc.sim_time(begins[exe.execution_id])).total_seconds()
+            if into > length - TOL:
+                problems.append(
+                    f"the pause took effect {into:.1f} s (simulated) into a {length} s timer, "
+                    "too late for this test to test anything"
+                )
         try:
             time.sleep(3.0)
         finally:
@@ -457,10 +486,10 @@ def test_spec_a_paused_clock_pauses_sleeps_and_timeouts(
         rs, rw = cc.events(t, sleeper), cc.events(t, waiter)
     adv = _first(rs, names.TASK_ADVANCE)
     if adv is not None:
-        _timing(problems, "sleep across the pause", cc.gap_s(rs[0], adv), 10)
+        _timing(problems, "sleep across the pause", cc.gap_s(rs[0], adv), 20)
     fin = _first(rw, names.TASK_FINISH)
     if fin is not None:
-        _timing(problems, "timeout across the pause", cc.gap_s(rw[0], fin), 4)
+        _timing(problems, "timeout across the pause", cc.gap_s(rw[0], fin), 10)
         if fin.data.get("result") != "fail":
             problems.append(f"wait_for result {fin.data.get('result')!r}, expected fail")
     assert not problems, "\n".join(problems)

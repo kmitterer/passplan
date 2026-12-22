@@ -38,9 +38,43 @@ def state() -> clock.ClockSample:
         return clock.get_clock(c, "sim-clock")
 
 
+# design.md §3: a change takes effect 250 ms (real) after it is made.
+CHANGE_DELAY_REAL_S = 0.25
+# A bound on waiting for sim-clock's GET /v1/clock to show a change, never a tolerance.
+CHANGE_WAIT_REAL_S = 5.0
+
+
 def set_speed(speed: float, paused: bool = False) -> None:
+    """PUT /v1/clock, then wait until the change has taken effect (design.md §3: 250 ms
+    later, every application at the same instant): at least 250 ms after the request was
+    sent, and until sim-clock's GET /v1/clock shows the new speed, pause state and the
+    clock_version the PUT returned. So whatever a test measures after this call runs at the
+    new setting."""
+    sent = time.monotonic()
     resp = clock.put_clock(speed, paused)
     assert resp.is_success, f"PUT /v1/clock speed={speed}: HTTP {resp.status_code}"
+    version = clock.response_version(resp)
+    remaining = sent + CHANGE_DELAY_REAL_S - time.monotonic()
+    if remaining > 0:
+        time.sleep(remaining)
+    deadline = time.monotonic() + CHANGE_WAIT_REAL_S
+    with web.client("sim-clock") as c:
+        while True:
+            view = clock.get_clock(c, "sim-clock")
+            if (
+                view.speed == speed
+                and view.paused == paused
+                and (version is None or view.clock_version >= version)
+            ):
+                return
+            if time.monotonic() > deadline:
+                raise AssertionError(
+                    f"PUT /v1/clock speed={speed} paused={paused} (clock_version {version}) had "
+                    f"not taken effect {CHANGE_DELAY_REAL_S + CHANGE_WAIT_REAL_S:.2f} s later: "
+                    f"sim-clock shows speed {view.speed}, paused {view.paused}, "
+                    f"clock_version {view.clock_version}"
+                )
+            time.sleep(0.01)
 
 
 def run_until(target: datetime, max_real_s: float, fast: float = config.MAX_SPEED) -> None:

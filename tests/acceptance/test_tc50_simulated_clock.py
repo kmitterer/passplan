@@ -28,7 +28,7 @@ import time
 import httpx
 import pytest
 
-from support import clock, config
+from support import clock, config, simtime
 from support import http as web
 
 pytestmark = [pytest.mark.tc("TC-50"), pytest.mark.req("REQ-702")]
@@ -51,8 +51,11 @@ def clients(stack_ready: None):
 
 
 def _set_clock(speed: float, paused: bool) -> None:
-    resp = clock.put_clock(speed, paused)
-    assert resp.is_success, f"PUT /v1/clock speed={speed} paused={paused}: HTTP {resp.status_code}"
+    """PUT /v1/clock and wait until sim-clock shows the change, which takes effect 250 ms
+    (real) after it is made (design.md §3). Waiting for the clock_version the PUT returned,
+    not only the speed, matters when the speed doesn't change: GET /v1/clock shows the old
+    anchor until then."""
+    simtime.set_speed(speed, paused)
 
 
 def _wait_for_everyone(
@@ -87,30 +90,11 @@ def _sample_all(clients: dict[str, httpx.Client]) -> dict[str, clock.ClockSample
 
 
 def _offset_real(s: clock.ClockSample, speed: float) -> float:
-    """Where this application's clock is, in real seconds, relative to an ideal clock at
-    `speed` started at host time 0. Only differences between applications mean anything."""
-    return s.sim_time / speed - s.wall_mid
-
-
-def _allowance(a: clock.ClockSample, b: clock.ClockSample, speed: float) -> float:
-    return TOLERANCE_REAL_S + (a.rtt + b.rtt) / 2 + 2 * ROUNDING_SIM_S / speed
+    return clock.offset_real(s, speed)
 
 
 def _check_agreement(samples: dict[str, clock.ClockSample], speed: float) -> list[str]:
-    problems = []
-    apps = list(samples)
-    for i, a in enumerate(apps):
-        for b in apps[i + 1 :]:
-            sa, sb = samples[a], samples[b]
-            diff = abs(_offset_real(sa, speed) - _offset_real(sb, speed))
-            allowed = _allowance(sa, sb, speed)
-            if diff > allowed:
-                problems.append(
-                    f"{a} vs {b}: {diff * 1000:.1f} ms real apart (allowed {allowed * 1000:.1f}: "
-                    f"{a}={sa.sim_time_text} rtt {sa.rtt * 1000:.1f} ms, "
-                    f"{b}={sb.sim_time_text} rtt {sb.rtt * 1000:.1f} ms)"
-                )
-    return problems
+    return clock.agreement_problems(samples, speed)
 
 
 def _check_formats(samples: dict[str, clock.ClockSample]) -> list[str]:

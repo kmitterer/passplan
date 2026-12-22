@@ -124,8 +124,7 @@ def cycle(stack_ready: None) -> Cycle:
             time.sleep(2.0)
         return result
     finally:
-        resp = clock.put_clock(before.speed, before.paused)
-        assert resp.is_success, f"could not restore the clock: HTTP {resp.status_code}"
+        simtime.set_speed(before.speed, before.paused)
 
 
 # The spec gives no bound on how long one cycle (12 schedules, 12 load files, 12 adds) may
