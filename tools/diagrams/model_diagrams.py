@@ -1,9 +1,9 @@
-"""Draw the model's state machines, structure, activities and use cases as Mermaid,
-straight from model/*.sysml.
+"""Draw the model's views as Mermaid, straight from model/*.sysml.
 
 Writes docs/state-machines.md (from behavior.sysml), docs/structure.md (from
-structure.sysml), docs/activities.md (from activities.sysml) and docs/use-cases.md (from
-usecases.sysml). The documents are generated, never edited by hand: a unit test
+structure.sysml), docs/activities.md (from activities.sysml), docs/use-cases.md (from
+usecases.sysml), docs/components.md (from components.sysml) and docs/deployment.md (from
+deployment.sysml). The documents are generated, never edited by hand: a unit test
 (tests/tools/test_model_diagrams.py) fails when they no longer match the model.
 
     python tools/diagrams/model_diagrams.py           # write the documents
@@ -585,9 +585,6 @@ def render_structure_doc(s: Structure) -> str:
     return "\n".join(out) + "\n"
 
 
-# ================================================================ entry point
-
-
 # ================================================================ activities
 
 ACTIVITIES = REPO / "model" / "activities.sysml"
@@ -938,6 +935,288 @@ def render_use_cases_doc(
     return "\n".join(out) + "\n"
 
 
+# ================================================================ components
+
+COMPONENTS = REPO / "model" / "components.sysml"
+DEPLOYMENT = REPO / "model" / "deployment.sysml"
+COMPONENTS_DOC = REPO / "docs" / "components.md"
+DEPLOYMENT_DOC = REPO / "docs" / "deployment.md"
+
+LAYERS = {
+    "InboundAdapter": "Inbound adapters",
+    "ApplicationService": "Application",
+    "DomainModel": "Domain",
+    "OutboundAdapter": "Outbound adapters",
+}
+
+
+@dataclass
+class Component:
+    name: str
+    layer: str  # a key of LAYERS
+    doc: str
+
+
+@dataclass
+class Components:
+    application: str  # part def
+    doc: str
+    components: dict[str, Component]
+    serves: list[tuple[str, str]]  # (component, port)
+    depends: list[tuple[str, str]]  # (client, supplier)
+
+
+_PART_USAGE = re.compile(r"\bpart\s+(\w+)\s*:\s*(\w+)\s*(\{|;)")
+_TYPED_CONNECTION = re.compile(r"\bconnection\s*:\s*(\w+)\s+connect\s+(\w+)\s+to\s+(\w+)\s*;")
+
+
+def _usages(body: str) -> list[tuple[str, str, str]]:
+    """``(name, type, body)`` of the part usages directly inside ``body``."""
+    found: list[tuple[str, str, str]] = []
+    i = 0
+    while True:
+        m = _PART_USAGE.search(body, i)
+        if m is None:
+            return found
+        if m.group(3) == "{":
+            end = block_end(body, m.end() - 1)
+            found.append((m.group(1), m.group(2), body[m.end() : end - 1]))
+            i = end
+        else:
+            found.append((m.group(1), m.group(2), ""))
+            i = m.end()
+
+
+def _top_usage(text: str, name: str) -> tuple[str, str]:
+    """``(type, body)`` of the package-level ``part name : Type {...}``."""
+    m = re.search(rf"\bpart\s+{name}\s*:\s*(\w+)\s*\{{", text)
+    if m is None:
+        raise ValueError(f"no part {name}")
+    return m.group(1), text[m.end() : block_end(text, m.end() - 1) - 1]
+
+
+def parse_components(text: str, structure: Structure) -> Components:
+    application, body = _top_usage(text, "passplanExecutiveComponents")
+    components = {}
+    for name, layer, block in _usages(body):
+        if layer not in LAYERS:
+            raise ValueError(f"component {name}: {layer} is not a layer")
+        components[name] = Component(name, layer, own_doc(block))
+    ports = {p.name for p in structure.ports[application]}
+    serves, depends = [], []
+    for kind, a, b in _TYPED_CONNECTION.findall(strip_comments(body)):
+        if a not in components:
+            raise ValueError(f"no component {a!r}")
+        if kind == "Serves":
+            if b not in ports:
+                raise ValueError(f"{application} has no port {b!r}")
+            serves.append((a, b))
+        elif kind == "DependsOn":
+            if b not in components:
+                raise ValueError(f"no component {b!r}")
+            depends.append((a, b))
+        else:
+            raise ValueError(f"unknown connection {kind}")
+    unserved = ports - {p for _, p in serves}
+    if unserved:
+        raise ValueError(f"no adapter for port(s) {sorted(unserved)}")
+    for c in components:
+        if not any(c in pair for pair in serves + depends):
+            raise ValueError(f"component {c!r} is connected to nothing")
+    return Components(application, own_doc(body), components, serves, depends)
+
+
+def render_components_doc(c: Components, structure: Structure) -> str:
+    lines = ["flowchart TB"]
+    for layer, title in LAYERS.items():
+        lines.append(f'    subgraph {layer}["{title}"]')
+        lines.append("        direction LR")
+        for comp in c.components.values():
+            if comp.layer == layer:
+                lines.append(f'        {comp.name}["{humanize(comp.name)}"]')
+        lines.append("    end")
+    lines += [f"    {a} --> {b}" for a, b in c.depends]
+    ports = {p.name: p for p in structure.ports[c.application]}
+    out = [
+        GENERATED.format(source="model/components.sysml"),
+        "",
+        "# Components",
+        "",
+        "passplan-executive's code as components, drawn from `model/components.sysml`, in",
+        "the ports and adapters layers of [design.md](design.md) section 4.1. Only",
+        "passplan-executive is decomposed: the other applications are small services with",
+        "one job each. How the applications connect is in [structure.md](structure.md), and",
+        "where they run in [deployment.md](deployment.md).",
+        "",
+        "- An arrow points from a component to one it calls.",
+        "- The port table maps each of the application's ports to the adapters that carry it.",
+        "",
+        "```mermaid",
+        "\n".join(lines),
+        "```",
+        "",
+        "## Components",
+        "",
+        "| Component | Layer | Responsibility | Calls |",
+        "|---|---|---|---|",
+    ]
+    for comp in c.components.values():
+        calls = ", ".join(humanize(b) for a, b in c.depends if a == comp.name)
+        out.append(
+            f"| {humanize(comp.name)} | {LAYERS[comp.layer]} | {_prose(comp.doc)} | {calls} |"
+        )
+    out += [
+        "",
+        "## Ports",
+        "",
+        "| Port | Interface | Role | Adapters |",
+        "|---|---|---|---|",
+    ]
+    for name, port in ports.items():
+        adapters = ", ".join(humanize(a) for a, p in c.serves if p == name)
+        role = "provides" if port.provided else "uses"
+        out.append(f"| `{name}` | {port.interface} | {role} | {adapters} |")
+    return "\n".join(out) + "\n"
+
+
+# ================================================================ deployment
+
+
+@dataclass
+class Placed:
+    name: str
+    kind: str  # part def
+    doc: str
+    attributes: dict[str, str]
+
+
+@dataclass
+class Deployment:
+    doc: str
+    parts: dict[str, Placed]
+    links: list[tuple[str, str, str]]  # (connection def, from, to)
+    allocations: dict[str, str]  # container -> demoSystem part
+
+
+_REDEFINE = re.compile(r':>>\s*(\w+)\s*=\s*(?:"([^"]*)"|(\d+))\s*;')
+_ALLOCATE = re.compile(r"\ballocate\s+demoSystem\.(\w+)\s+to\s+(\w+)\s*;")
+CONTAINER_KINDS = ("ApplicationContainer", "InfrastructureContainer", "OneShotContainer")
+STORE_KINDS = ("HostDirectory", "NamedVolume")
+
+
+def service_name(part: str) -> str:
+    """Compose service name of a container part: ``kafkaInit`` -> ``kafka-init``."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", part).lower()
+
+
+def parse_deployment(text: str, structure: Structure) -> Deployment:
+    _, body = _top_usage(text, "composeDeployment")
+    parts = {}
+    for name, kind, block in _usages(body):
+        if kind not in CONTAINER_KINDS + STORE_KINDS:
+            raise ValueError(f"{name}: {kind} is not a container or store")
+        attrs = {m[0]: m[1] or m[2] for m in _REDEFINE.findall(strip_comments(block))}
+        parts[name] = Placed(name, kind, own_doc(block), attrs)
+    links = _TYPED_CONNECTION.findall(strip_comments(body))
+    for kind, a, b in links:
+        if a not in parts or b not in parts:
+            raise ValueError(f"{kind} {a} to {b}: no such part")
+        store = parts[b].kind in STORE_KINDS
+        if store != kind.endswith("Mount"):
+            raise ValueError(f"{kind} {a} to {b}: wrong kind of end")
+    allocations = {container: app for app, container in _ALLOCATE.findall(body)}
+    for container, app in allocations.items():
+        if app not in structure.parts or container not in parts:
+            raise ValueError(f"allocate demoSystem.{app} to {container}: no such part")
+    apps = {n for n, p in parts.items() if p.kind == "ApplicationContainer"}
+    if apps != set(allocations) or set(allocations.values()) != set(structure.parts):
+        raise ValueError("every application container runs exactly one demoSystem part")
+    return Deployment(own_doc(body), parts, links, allocations)
+
+
+_DEPLOYMENT_STYLES = {
+    "ApplicationContainer": "fill:#e8eefc,stroke:#4a6fd4",
+    "InfrastructureContainer": "fill:#fdf0e0,stroke:#c98a2c",
+    "OneShotContainer": "fill:#fdf0e0,stroke:#c98a2c,stroke-dasharray:4 3",
+    "HostDirectory": "fill:#eef7ee,stroke:#4f9a52",
+    "NamedVolume": "fill:#eef7ee,stroke:#4f9a52",
+}
+
+
+def render_deployment_doc(d: Deployment) -> str:
+    def label(p: Placed) -> str:
+        if p.kind in STORE_KINDS:
+            return f"{p.attributes.get('path', p.name)}"
+        port = f"<br/>127.0.0.1:{p.attributes['hostPort']}" if "hostPort" in p.attributes else ""
+        return f"{service_name(p.name)}{port}"
+
+    lines = ["flowchart LR"]
+    for p in d.parts.values():
+        shape = ('[("', '")]') if p.kind in STORE_KINDS else ('["', '"]')
+        lines.append(f"    {p.name}{shape[0]}{label(p)}{shape[1]}")
+    for kind, a, b in d.links:
+        if kind == "Uses":
+            lines.append(f"    {a} --> {b}")
+        else:
+            lines.append(f"    {a} -.-|{'ro' if kind == 'ReadOnlyMount' else 'rw'}| {b}")
+    for kind, style in _DEPLOYMENT_STYLES.items():
+        members = [p.name for p in d.parts.values() if p.kind == kind]
+        lines.append(f"    classDef {kind} {style}")
+        lines.append(f"    class {','.join(members)} {kind}")
+    out = [
+        GENERATED.format(source="model/deployment.sysml"),
+        "",
+        "# Deployment",
+        "",
+        "The demo as Docker Compose runs it (`make up`), drawn from `model/deployment.sysml`.",
+        "A unit test checks the model against `deploy/compose/docker-compose.yml`: the",
+        "containers, images, host ports, mounts and the services each one waits for. CPU and",
+        "memory limits are tuning values and stay in the Compose file",
+        "([design.md](design.md) section 10.1). Kubernetes is deferred to v2 (BD-100).",
+        "",
+        "- All containers run on one Docker host, on the demo's network. Blue boxes are the",
+        "  applications, orange ones the services they use (dashed: runs once at start-up),",
+        "  and green cylinders storage.",
+        "- Solid arrows: the container uses that service over the network.",
+        "- Dotted lines: mounts, read-only (`ro`) or read-write (`rw`).",
+        "- Every application listens on 8080 inside the network; host ports are bound to",
+        "  127.0.0.1 only.",
+        "",
+        "```mermaid",
+        "\n".join(lines),
+        "```",
+        "",
+        "## Containers",
+        "",
+        "| Container | Kind | Image | Host port | Runs | Uses | Mounts |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for p in d.parts.values():
+        if p.kind in STORE_KINDS:
+            continue
+        uses = ", ".join(service_name(b) for k, a, b in d.links if a == p.name and k == "Uses")
+        mounts = ", ".join(
+            f"{d.parts[b].attributes.get('path', b)} ({'ro' if k == 'ReadOnlyMount' else 'rw'})"
+            for k, a, b in d.links
+            if a == p.name and k.endswith("Mount")
+        )
+        runs = APP_NAMES.get(d.allocations.get(p.name, ""), "")
+        out.append(
+            f"| {service_name(p.name)} | {humanize(p.kind)} | `{p.attributes.get('image', '')}` "
+            f"| {p.attributes.get('hostPort', '')} | {runs} | {uses} | {mounts} |"
+        )
+    out += ["", "## Storage", "", "| Store | Kind | Mounted by | Holds |", "|---|---|---|---|"]
+    for p in d.parts.values():
+        if p.kind not in STORE_KINDS:
+            continue
+        users = ", ".join(service_name(a) for k, a, b in d.links if b == p.name)
+        out.append(
+            f"| `{p.attributes.get('path', p.name)}` | {humanize(p.kind)} | {users} "
+            f"| {_prose(p.doc)} |"
+        )
+    return "\n".join(out) + "\n"
+
+
 # ================================================================ entry point
 
 
@@ -953,6 +1232,12 @@ def documents() -> dict[Path, str]:
         ACTIVITIES_DOC: render_activities_doc(activities),
         USECASES_DOC: render_use_cases_doc(
             use_cases, structure, _sequence_refs(behavior), activities
+        ),
+        COMPONENTS_DOC: render_components_doc(
+            parse_components(COMPONENTS.read_text(encoding="utf-8"), structure), structure
+        ),
+        DEPLOYMENT_DOC: render_deployment_doc(
+            parse_deployment(DEPLOYMENT.read_text(encoding="utf-8"), structure)
         ),
     }
 

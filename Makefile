@@ -42,7 +42,7 @@ test: ## Unit and smoke tests (no Docker needed)
 openapi: ## Write api/<app>.openapi.json from the code (a test fails when they are stale)
 	$(UV) run --frozen python tools/openapi/export_openapi.py
 
-diagrams: ## Write the state machine, structure, activity and use case docs from the model (a test fails when they are stale)
+diagrams: ## Write the docs drawn from the model (states, structure, activities, use cases, components, deployment) (a test fails when they are stale)
 	$(UV) run --frozen python tools/diagrams/model_diagrams.py
 
 coverage-check: ## Every requirement has a test case; list test cases without a test

@@ -8,8 +8,10 @@ import re
 import sys
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -230,3 +232,67 @@ def test_use_cases_are_grouped_by_subject_with_their_actors() -> None:
     assert (
         "| UC-98 | Hold the line | passplan-executive | Ops lead, ground | OS-98 | Seq |  |" in doc
     )
+
+
+def compose_services() -> dict[str, Any]:
+    compose = yaml.safe_load(
+        (REPO / "deploy" / "compose" / "docker-compose.yml").read_text(encoding="utf-8")
+    )
+    services: dict[str, Any] = compose["services"]
+    return services
+
+
+def test_the_deployment_model_matches_the_compose_file() -> None:
+    structure = gen.parse_structure(gen.STRUCTURE.read_text(encoding="utf-8"))
+    deployment = gen.parse_deployment(gen.DEPLOYMENT.read_text(encoding="utf-8"), structure)
+    services = compose_services()
+    containers = {
+        gen.service_name(p.name): p
+        for p in deployment.parts.values()
+        if p.kind in gen.CONTAINER_KINDS
+    }
+    assert sorted(containers) == sorted(services)
+    paths = {
+        p.name: p.attributes["path"] for p in deployment.parts.values() if "path" in p.attributes
+    }
+    for name, service in services.items():
+        part = containers[name]
+        assert service["image"].split(":")[0] == part.attributes["image"], name
+        host_ports = [p.split(":")[1] for p in service.get("ports", [])]
+        assert host_ports == (
+            [part.attributes["hostPort"]] if "hostPort" in part.attributes else []
+        ), name
+        # Mounts of repository directories and named volumes; config files are left out.
+        mounts = set()
+        for volume in service.get("volumes", []):
+            source, _, mode = [*volume.split(":"), "rw"][:3]
+            if source.startswith("./"):
+                continue
+            mounts.add((source.removeprefix("../../"), "ro" if mode == "ro" else "rw"))
+        modelled = {
+            (paths[b], "ro" if k == "ReadOnlyMount" else "rw")
+            for k, a, b in deployment.links
+            if a == part.name and k.endswith("Mount")
+        }
+        assert mounts == modelled, name
+        # The services it waits for: kafka-init stands for kafka (the topics exist).
+        waits = {
+            "kafka" if dep == "kafka-init" and name != "kafka-init" else dep
+            for dep in service.get("depends_on", {})
+        }
+        uses = {
+            gen.service_name(b) for k, a, b in deployment.links if a == part.name and k == "Uses"
+        }
+        assert uses == waits & set(containers) - {"passplan-administrator"}, name
+
+
+def test_components_cover_every_port_of_passplan_executive() -> None:
+    structure = gen.parse_structure(gen.STRUCTURE.read_text(encoding="utf-8"))
+    text = gen.COMPONENTS.read_text(encoding="utf-8")
+    components = gen.parse_components(text, structure)
+    assert {p for _, p in components.serves} == {
+        p.name for p in structure.ports["PassPlanExecutive"]
+    }
+    without_a_port = text.replace("connection : Serves connect opsEndpoints to ops;", "")
+    with pytest.raises(ValueError, match=r"no adapter for port\(s\) \['ops'\]"):
+        gen.parse_components(without_a_port, structure)

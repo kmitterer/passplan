@@ -196,6 +196,8 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
 
 ### 4.1 Structure (ports and adapters)
 
+[components.md](components.md) draws these components from `model/components.sysml`.
+
 ```
   adapters in:  Kafka consumers (schedule, procedures, templates, dynamic lists,
                 command-control tasks, spacecraft state, ground signals, clock)
@@ -1043,6 +1045,9 @@ it is deferred to v2.
 ## 10. Deployment
 
 ### 10.1 Compose (`deploy/compose/docker-compose.yml`)
+
+[deployment.md](deployment.md) draws the containers, storage and mounts from
+`model/deployment.sysml`; a unit test keeps that model and the Compose file in step.
 
 | Container | Image | Host port (127.0.0.1 only) |
 |---|---|---|
