@@ -12,6 +12,10 @@ contacts: X of a type that has no template (never written), AOS 150 s ahead, and
 - the clock runs past X's LOS + 2 min: nothing is started for X, no `contact.start`,
   `contact.stop`, `contact.complete` or `task.execute`;
 - Y, in the same snapshot, is `scheduled`: the missing template rejects only its contact.
+
+A `contact.reject` for X is allowed but not required: event-catalog.md §2.3 describes
+`contact.reject` for overlaps only (BD-09), while passplan-executive also publishes one, with
+`reason` `template-missing`, here. TC-04 says only "contact rejected", which both satisfy.
 """
 
 from __future__ import annotations
@@ -67,7 +71,12 @@ def test_tc04_a_contact_without_template_is_rejected_and_nothing_starts(
 
         ex.run_until(ex.stop_at(x) + timedelta(seconds=10))
         for t, recs in ex.contact_events(seen, x.contact_id).items():
-            if recs:
+            # TC-04 forbids starting anything; a `contact.reject` telling Mission Planning
+            # the contact was rejected is allowed (at most one), see the module docstring.
+            if t == names.CONTACT_REJECT:
+                if len(recs) > 1:
+                    problems.append(f"{x.contact_id}: {len(recs)} {t}, expected at most one")
+            elif recs:
                 problems.append(f"{x.contact_id}: {len(recs)} {t}")
         if seen.executes():
             problems.append(f"task.execute: {[r.data for r in seen.executes()]}")
