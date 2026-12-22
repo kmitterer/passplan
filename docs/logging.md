@@ -89,6 +89,12 @@ A new field is added here first. IDs are strings in every application, including
 | `step-verified`, `step-failed` | debug | A step's result |
 | `command-accepted`, `command-rejected` | info | The spacecraft received a telecommand |
 | `fault-injected` | info | `POST /v1/faults` changed an emulator |
+
+`event.reason` codes of passplan-executive: `bound-reached`, `contact-stopped`, `no-longer-fits`,
+`constraint-false`, `approval-missing`, `schedule-replaced`, `not-started`, the alert codes,
+`unknown-execution`, `not-current`, `no-answer`, and for a failed task the code of
+command-control's message (`not-verified`, `condition-not-met`, `script-error`,
+`script-unavailable`, `step-failed`), else that message's first words joined by `-`.
 | `schedule-applied` | info | ground applied a new contact schedule |
 | `signal-acquired`, `signal-lost` | info | ground published `signal.acquire` or `signal.lose` |
 | `uplink-dropped`, `downlink-dropped` | info | ground dropped a telecommand or frame outside a link |
@@ -98,13 +104,13 @@ A new field is added here first. IDs are strings in every application, including
 | `event.action` | Level | When |
 |---|---|---|
 | `contacts-built` | info | A schedule snapshot was applied; `details` count contacts and new contact executions |
-| `contact-cancelled` | info | A scheduled contact was left out of a new schedule (`schedule-replaced`) |
+| `contact-cancelled` | info | A scheduled contact was left out of a new schedule; `event.reason` `schedule-replaced` |
 | `contact-started` | info | `contact.start` published at AOS − 2 min |
 | `contact-completed` | info for pass, warn for fail | `contact.complete` published with the grade |
-| `alert-raised` | warn | `alert.raise` published; `event.reason` is the alert code (`contact-rejected`, `template-missing`, `activity-invalid`) |
+| `alert-raised` | warn | `alert.raise` published; `event.reason` is the alert code (`contact-rejected`, `template-missing`, `activity-invalid`), the IDs are in `labels` and `details.alert_id`, the alert's text is on the event only |
 | `task-started` | info | `task.execute` published for a new task |
-| `task-cancelled` | info | `task.cancel` published; `event.reason` is `bound reached`, `contact stopped`, … |
-| `task-completed` | info for pass, warn otherwise | `task.complete` published |
+| `task-cancelled` | info | `task.cancel` published; `event.reason` is a code (`bound-reached`, `contact-stopped`, …), `details.reason` the task's reason as in the events and the API |
+| `task-completed` | info for pass, warn otherwise | `task.complete` published; for a fail or cancel `event.reason` is a code and `details.reason` the text |
 | `activity-completed` | info | A dynamic activity passed; `activity.complete` published |
 | `activity-refused` | info | A template activity was not started (it completes cancelled), or a dynamic one stays listed; `event.reason` says why |
 | `prompt-received` | info | command-control prompted; until increment 5 the task waits for its bound |
