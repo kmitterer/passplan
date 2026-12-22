@@ -1,6 +1,6 @@
 # Acceptance test cases
 
-- Status: updated 2026-12-21 with the owner's changes: a maximum of 60x, no full-day run, and
+- Status: updated 2026-12-21 with the owner's changes: a maximum of 30x (BD-99, 2026-12-22; it was 60x), no full-day run, and
   no Elasticsearch or Kibana yet (BD-93, BD-94)
 - These decide whether passplan v1 is done. How they are run and who writes them is in
   [ways-of-working.md](ways-of-working.md).
@@ -19,11 +19,11 @@
 - **Repeatable:** fixed scenario and fixed start time. Random values are used only in TC-62,
   from a recorded seed, so a failing run can be repeated exactly. A case that passes only
   sometimes counts as failed.
-- **Clock speed:** 10x unless a case says otherwise, and never above 60x. Times below are simulated, with a
+- **Clock speed:** 10x unless a case says otherwise, and never above 30x. Times below are simulated, with a
   tolerance of 2 s, unless marked "real".
 
-**Clock speed risk.** At 60x the 30 s watchdog lasts 0.5 s of real time, and the 10 s
-telemetry staleness limit 0.17 s. Normal message delays could then cause false stalls and
+**Clock speed risk.** At 30x the 30 s watchdog lasts 1 s of real time, and the 10 s
+telemetry staleness limit 0.33 s. Normal message delays could then cause false stalls and
 failed checks. TC-62 looks for this.
 
 **Deferred** cases aren't run in the initial development and don't count towards done.
@@ -116,7 +116,7 @@ The **Nominal contact** has the template in CONOPS §4.3: `gep-check` at AOS −
 | ID | Given and when | Then | Requirements |
 |---|---|---|---|
 | TC-49 | One `docker compose up` on a clean laptop | All containers healthy, contacts running. Total use stays within 4 cores and 8 GB. Memory and image size of each container are reported against the targets in `design.md` §10.1 | REQ-701 |
-| TC-50 | The clock is set to 1x, 10x and 60x, then paused | Every application agrees on the simulated time to within 50 ms (real). Nothing starts while the clock is paused | REQ-702 |
+| TC-50 | The clock is set to 1x, 10x and 30x, then paused | Every application agrees on the simulated time to within 50 ms (real). Nothing starts while the clock is paused | REQ-702 |
 | TC-51 | The same scenario is run twice | Same contacts, tasks, results and grades | REQ-703 |
 | TC-52 | Each fault is injected from a scenario and on demand | Each has the effect described in TC-22 to TC-32 | REQ-704 |
 | TC-53 | Kafka, then PostgreSQL, is stopped and started | `/healthz` stays 200. `/readyz` turns 503, then 200 again | REQ-901, REQ-902 |
@@ -125,6 +125,6 @@ The **Nominal contact** has the template in CONOPS §4.3: `gep-check` at AOS −
 | TC-56 | All log lines from TC-62 are checked | Every line is one JSON object with only the fields in `logging.md`, and the right types. No secret, argument value or event body | REQ-905 |
 | TC-57 | **Deferred.** Search Elasticsearch for one contact ID, then for one of its trace IDs | The contact's story in order; and one task followed through passplan-executive and command-control | REQ-706 |
 | TC-58 | **Deferred.** Elasticsearch is stopped for 5 min (real) during contacts | Contact results unchanged. The missing log lines arrive afterwards | REQ-706 |
-| TC-60 | **Deferred.** The default scenario runs a full day at 60x (24 min real), without faults | Every contact is graded pass. No stall, no `error` log line, no restart, and memory doesn't keep growing | REQ-701, REQ-702, REQ-703 |
+| TC-60 | **Deferred.** The default scenario runs a full day at 30x (48 min real), without faults | Every contact is graded pass. No stall, no `error` log line, no restart, and memory doesn't keep growing | REQ-701, REQ-702, REQ-703 |
 | TC-61 | passplan-executive is deployed to a local kind cluster | Runs as non-root with a read-only file system; probes pass; one API call works | REQ-901, REQ-902, REQ-904 |
-| TC-62 | Three contacts without faults, while the clock speed changes at arbitrary moments between 1x and 60x: during tasks, near AOS and LOS, and while a cancel is pending. Run with at least five seeds | Same results and grades as at a steady 10x. No false stall, no task started or cancelled at the wrong simulated time, no `error` log line, no restart | REQ-702, REQ-703, REQ-031 |
+| TC-62 | Three contacts without faults, while the clock speed changes at arbitrary moments between 1x and 30x: during tasks, near AOS and LOS, and while a cancel is pending. Run with at least five seeds | Same results and grades as at a steady 10x. No false stall, no task started or cancelled at the wrong simulated time, no `error` log line, no restart | REQ-702, REQ-703, REQ-031 |

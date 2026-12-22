@@ -514,7 +514,7 @@ package PassPlanRequirements {
 
     requirement <'REQ-702'> simulatedTime : DemoRequirement {
         doc /* Every component shall take time from the shared simulated clock, which
-             * supports speeds from 1x to 60x and pause (BD-94). */
+             * supports speeds from 1x to 30x and pause (BD-94, BD-99). */
         @ConopsTrace { refs = "CAP-13"; }
     }
 

@@ -1,11 +1,9 @@
-"""Switch a heater on or off.
+"""Switch a heater on or off; argument `state` is `on` or `off` (design.md §6.2)."""
 
-A placeholder that follows command-control's procedure API (design.md §6);
-increment 3 makes it run.
-"""
+STEPS = 2
 
 
 async def run(ctx, args):
     state = args["state"]
     await ctx.send("SET_HEATER", state=state)
-    await ctx.wait_for(f"heater_state == '{state}'", timeout_s=12)
+    await ctx.wait_for(f"heater_state == '{state}'", timeout_s=10)

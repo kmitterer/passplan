@@ -5,7 +5,7 @@
 - Inputs: [CONOPS](conops.md) (rev. 7), the SysML model in `model/`, the
   [behavior decisions](behavior-decisions.md) (BD-01 to BD-98) and the
   [event catalog](event-catalog.md)
-- Decisions: ADRs 0001 to 0011 in [docs/adr/](adr/)
+- Decisions: ADRs 0001 to 0012 in [docs/adr/](adr/)
 
 This note says how the demo is built: the applications, how they talk, simulated time, the
 inside of passplan-executive and passplan-administrator, the emulators, the UI, failure
@@ -95,7 +95,7 @@ and `GET /v1/clock`.
 | **passplan-executive** (operator API) | `GET /v1/contacts?view=active\|upcoming\|history&scid=&from=&to=`; `GET /v1/contacts/{contact_id}` (activities, tasks, prompts, approvals); `GET /v1/spacecraft` (modes, pause, active `schedule_version`); `GET /v1/spacecraft/{scid}/forecast`; `POST /v1/contacts/{contact_id}/hold` and `/resume`; `POST /v1/contacts/{contact_id}/activities/{activity_id}/start` and `/cancel`; `POST /v1/prompts/{prompt_id}/respond` (`retry` or `cancel`); `POST /v1/approvals/{approval_id}/grant` and `/deny`; `POST /v1/selections/pause` and `/resume`; `PUT /v1/selections/dynamic-list-mode` |
 | **passplan-administrator** | `GET /v1/procedures`, `GET /v1/procedures/{procedure_id}`, `GET /v1/procedures/{procedure_id}/script`; `GET /v1/templates`, `GET /v1/templates/{contact_type}`; `GET /v1/spacecraft/{scid}/dynamic-list`; `POST /v1/spacecraft/{scid}/dynamic-list/activities` (add, with optional position); `DELETE /v1/spacecraft/{scid}/dynamic-list/activities/{activity_id}`; `POST /v1/spacecraft/{scid}/dynamic-list/activities/{activity_id}/move` |
 | **passplan-ui** | The HTML pages and their HTMX fragments (§7); `GET /events` (server-sent events to the browser) |
-| **sim-clock** | `PUT /v1/clock` (`speed` 0 < s ≤ 60, `paused`); `POST /v1/scenario/start` |
+| **sim-clock** | `PUT /v1/clock` (`speed` 0 < s ≤ 30, `paused`); `POST /v1/scenario/start` |
 | **command-control** | `GET /v1/executions/{execution_id}` (used when passplan-executive restarts, REQ-062); `POST /v1/faults` |
 | **mission-planning**, **ground**, **spacecraft** | `POST /v1/faults` (on-demand fault injection, REQ-704) |
 
@@ -141,10 +141,19 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
 - The `simclock` library gives `now()` and **timers in simulated time**. A timer becomes a
   wall-clock delay, and every timer is re-armed when a new anchor arrives. Nothing in the
   applications calls `datetime.now()` for simulated time; a lint rule enforces it.
-- **Speed:** `PUT /v1/clock` accepts 0 < s ≤ 60 and refuses anything else with 422. Tests
-  use 1x to 60x (BD-94).
+- **Speed:** `PUT /v1/clock` accepts 0 < s ≤ 30 and refuses anything else with 422. Tests
+  use 1x to 30x (BD-94, BD-99).
 - **Pause:** the pause anchor carries the frozen time as `sim_epoch` and the moment of
   pausing as `wall_anchor`, so while paused every application shows exactly `sim_epoch`.
+- **A change takes effect 250 ms (real, ± 50 ms) after it is made** (#17). For every anchor after the
+  first, sim-clock sets `wall_anchor` to now + 250 ms and `sim_epoch` to the simulated time
+  at that moment by the current anchor. Each application keeps the current anchor until
+  `wall_anchor` and then switches, so all switch at the same instant although the event
+  reaches them up to tens of milliseconds apart. Without this, an anchor arriving 80 ms late
+  at 30x moves a timer by more than 2 s simulated. `PUT /v1/clock` returns the new anchor;
+  `GET /v1/clock` shows the old speed until it takes effect. A `PUT` that asks for the speed and pause
+  state already in the latest anchor changes nothing: it returns that anchor and publishes
+  nothing.
 - sim-clock keeps the anchor in Redis and publishes it again when it restarts, so time
   continues rather than jumping.
 - `GET /v1/clock` on every application returns its own view: `sim_time`, `speed`,
@@ -397,9 +406,9 @@ They trade fidelity for simplicity: they only need to exercise passplan.
 | Emulator | Design |
 |---|---|
 | **mission-planning** | §6.1 |
-| **command-control** | On `task.execute`, fetches the script from passplan-administrator and runs it as an asyncio task bound to the SCID, publishing `task.begin`, `task.advance` per step, `task.prompt` and `task.finish`. On `task.cancel` it cancels the run and confirms with `task.finish` (cancelled, or pass if it passed first). The procedure API is `ctx.send(command, **params)`, `ctx.wait_for(condition, timeout_s)`, `ctx.prompt(text)` and `ctx.log(...)`; commands and their verification are mocked against the spacecraft emulator (BD-97). Decodes downlink telemetry into `spacecraft-state.report`. *Details before increment 3* |
-| **spacecraft** | One small state machine per vehicle: transmitter, battery, storage, the on-board load and its `schedule_version`, a command counter. Executes `NOOP`, `TX_ON`, `TX_OFF`, `LOAD_SPC`, `DUMP` and a few more, and sends state and command verification every few simulated seconds while transmitting. *Details before increment 3* |
-| **ground** | Follows the latest schedule: publishes `signal.acquire` and `signal.lose` at AOS and LOS (or not, or early, if a fault says so) and gates the RF topics. *Details before increment 3* |
+| **command-control** | Runs the Python procedures (BD-97, ADR 0012) and decodes telemetry: §6.3 |
+| **spacecraft** | One small state machine per vehicle; executes commands and sends telemetry while transmitting: §6.4 |
+| **ground** | Follows the latest schedule: AOS and LOS, and gates the RF topics: §6.5 |
 | **sim-clock** | Publishes the anchor; `PUT /v1/clock`; runs the scenario |
 
 **Faults** (REQ-704), from the scenario or `POST /v1/faults`: a procedure fails at step *k*,
@@ -462,23 +471,236 @@ faults: []                     # increment 7
 
 ### 6.2 Demo content
 
-| Procedure | Scope | Expected (s) | Hazardous | Constraints | Used by |
-|---|---|---|---|---|---|
-| `gep-check` | ground | 10 | no | | templates |
-| `tx-on` | spacecraft | 20 | no | `battery_soc >= 20` | nominal, blind-acquisition |
-| `no-operation` | spacecraft | 10 | no | | templates |
-| `health-check` | spacecraft | 20 | no | | templates |
-| `tx-off` | spacecraft | 15 | no | | nominal, blind-acquisition |
-| `archive-telemetry` | ground | 20 | no | | templates |
-| `spc-load` | spacecraft | 60 | no | `battery_soc >= 30` | daily load (dynamic) |
-| `dump-storage` | spacecraft | 120 | no | `storage_used_pct > 0` | dynamic |
-| `set-heater` | spacecraft | 15 | no | | dynamic, argument `state` |
-| `thruster-burn` | spacecraft | 90 | **yes** | `battery_soc >= 50` | dynamic (approvals) |
+| Procedure | Scope | Expected (s) | Hazardous | Constraints | Used by | Steps (`STEPS`) | Typical run (s) |
+|---|---|---|---|---|---|---|---|
+| `gep-check` | ground | 10 | no | | templates | `GEP_CHECK`; `gep_ready == true` (8 s) | 5 |
+| `tx-on` | spacecraft | 20 | no | `battery_soc >= 20` | nominal, blind-acquisition | `TX_ON`; `tx_state == 'on'` (10 s) | 7 |
+| `no-operation` | spacecraft | 10 | no | | templates | `NOOP` | 0 to 2 |
+| `health-check` | spacecraft | 20 | no | | templates | `battery_soc >= 10`; `safe_mode == false`; `temperature_c < 50`; `storage_used_pct < 95` (8 s each) | 2 to 8 |
+| `tx-off` | spacecraft | 15 | no | | nominal, blind-acquisition | `TX_OFF`; `tx_state == 'off'` (10 s) | 3 |
+| `archive-telemetry` | ground | 20 | no | | templates | `ARCHIVE_TELEMETRY`; `archive_done == true` (15 s) | 10 |
+| `spc-load` | spacecraft | 60 | no | `battery_soc >= 30` | daily load (dynamic) | `LOAD_SPC`; `schedule_version == <argument>` (45 s) | 30 |
+| `dump-storage` | spacecraft | 120 | no | `storage_used_pct > 0` | dynamic | `DUMP`; `storage_used_pct == 0` (110 s) | 1 per % stored |
+| `set-heater` | spacecraft | 15 | no | | dynamic, argument `state` | `SET_HEATER`; `heater_state == '<state>'` (10 s) | 2 to 4 |
+| `thruster-burn` | spacecraft | 90 | **yes** | `battery_soc >= 50` | dynamic (approvals) | `THRUSTER_BURN`; `burn_complete == true` (75 s); prompts if step 2 fails | 60 |
+
+In the Steps column, a command is a `ctx.send` step and an expression a `ctx.wait_for` step
+with its timeout (§6.3). Each script declares `STEPS` to match. `thruster-burn` prompts
+only when its burn isn't confirmed (`ctx.prompt` in an `except ctx.StepFailed`), so it passes
+without an operator when nothing goes wrong.
 
 Templates: **`nominal`** as in CONOPS §4.3 and test-cases.md §1, and **`blind-acquisition`**
 (`gep-check` at AOS − 30 s, `tx-on` at AOS + 0 s, `no-operation` and `health-check` at AOS + 30 s, dynamic window
-AOS + 60 s to LOS − 60 s, `tx-off` at LOS − 30 s, `archive-telemetry` at LOS). The scripts
-written now are placeholders that follow §6 command-control's API; increment 3 makes them run.
+AOS + 60 s to LOS − 60 s, `tx-off` at LOS − 30 s, `archive-telemetry` at LOS).
+
+### 6.3 command-control (increment 3)
+
+**Task events** (`libs/contracts`; key SCID; `traceparent` copied from the `task.execute`):
+
+| Event | Payload |
+|---|---|
+| `passplan.task.execute.v1` | scid, task_id, execution_id, procedure_id, arguments{}, activity_id, kind (`template` or `dynamic`), contact_execution_id |
+| `passplan.task.cancel.v1` | scid, task_id, execution_id, reason |
+| `command-control.task.begin.v1` | scid, task_id, execution_id, step_count |
+| `command-control.task.advance.v1` | scid, task_id, execution_id, step, step_count |
+| `command-control.task.prompt.v1` | scid, task_id, execution_id, prompt_id (UUID), failed_step (only if the latest step failed), text (at most 500 characters) |
+| `command-control.task.finish.v1` | scid, task_id, execution_id, result (`pass`, `fail`, `cancelled`), step (the last verified step, 0 if none), failed_step (only for a failed step, BD-78), message |
+
+All IDs follow §2.4. An event that doesn't validate is logged at `warn` with
+`event-rejected` and skipped.
+
+**Running an execution** (model: `TaskExecutionStates`):
+1. A `task.execute` whose `execution_id` command-control already knows, in any state, is
+   ignored and logged at `info` with `execution-duplicate` (REQ-030).
+2. Otherwise the execution is `requested`, and command-control fetches
+   `GET /v1/procedures/{procedure_id}/script` from passplan-administrator: 2 s connect, 5 s
+   total (real), at most 3 attempts with backoff and jitter. 404 finishes it as `fail`,
+   message `procedure unknown`; any other failure as `fail`, `script unavailable`. Scripts
+   aren't cached in v1.
+3. The script must define an integer `STEPS` ≥ 1 and `async def run(ctx, args)`; otherwise
+   it finishes as `fail`, `script invalid`. These three failures carry no `failed_step`.
+4. command-control publishes `task.begin` with `step_count` = `STEPS`, then runs
+   `run(ctx, arguments)` as an asyncio task. `task.begin` follows `task.execute` within
+   2 s (real) while passplan-administrator is up.
+5. Any number of executions run at once, also for one spacecraft: deciding what may run is
+   passplan-executive's job.
+
+**Steps.** Each `await ctx.send(...)` and each `await ctx.wait_for(...)` is one step,
+numbered from 1 in the order they start. A verified step publishes `task.advance`. A failed
+step raises `ctx.StepFailed` (attributes `step`, `message`) in the script, which may catch it
+and carry on (the model's `recover`) or prompt.
+
+**How an execution ends:**
+
+| What happens | `task.finish` |
+|---|---|
+| `run` returns and step `STEPS` was verified | `pass`, message `completed <N> steps` |
+| `run` returns otherwise | `fail`, `ended after step <k> of <N>`, no `failed_step` |
+| A step past `STEPS` starts | `fail`, `more steps than STEPS`, no `failed_step` |
+| `StepFailed` isn't caught | `fail`, `failed_step` and the step's message |
+| Any other exception | `fail`, `script error: <exception class name>`, no `failed_step` |
+| `task.cancel` while requested, running or prompting | `cancelled`, `cancelled: <reason>`, once the run has ended (command-control waits at most 2 s real for the script to unwind) |
+| `task.cancel` after `task.finish` | Nothing; logged at `info` with `cancel-after-finish`. A pass published first stands (TC-17) |
+| `task.cancel` for an unknown `execution_id` | `cancelled`, `cancelled before execute`; the ID is recorded, so a later `task.execute` with it is ignored |
+
+**The procedure API** (`ctx`). All times are simulated (simclock); a paused clock pauses
+every timeout.
+
+- `await ctx.send(command, **params)`: one step. `command` matches `[A-Z][A-Z0-9_]{0,31}`;
+  params are JSON values.
+  - **Ground commands** don't use the RF path. command-control's ground-equipment mock
+    accepts them at once, which verifies the step: `GEP_CHECK` sets the ground value
+    `gep_ready` to true 5 s later, `ARCHIVE_TELEMETRY` sets `archive_done` true 10 s later.
+    Ground values belong to the execution and start false.
+  - **Every other command** is published on `command-control.uplink.v1` as
+    {scid, command_id (UUID), command, params{}, execution_id}. The step is verified when a
+    telemetry frame acknowledges `command_id` as accepted within **30 s**. It fails with
+    `command rejected: <reason>` or `command not verified within 30 s` (for example, no link
+    or the transmitter off).
+  - **`LOAD_SPC`** {loadfile, schedule_version}: command-control first reads the load file,
+    which must be inside `LOADS_DIR`, parse as a load file (§6.1) and have the same scid and
+    schedule_version. If not, the step fails with `load file invalid` and nothing is uplinked.
+    It uplinks {load_date, schedule_version, contact_count}.
+- `await ctx.wait_for(condition, timeout_s)`: one step. The condition uses the constraint
+  grammar of §4.4 (`contracts.constraints`). It is checked against the execution's ground
+  values and the telemetry of frames **sampled at or after the step began**, so an old value
+  never verifies a step. A name with no such value doesn't hold. The step is verified as soon
+  as the condition holds, and fails with `condition not met within <t> s` at the timeout, or
+  `invalid condition` if it doesn't parse.
+- `await ctx.prompt(text)`: not a step. Publishes `task.prompt` and moves the execution to
+  `prompting`. It never returns: in v1 every prompt response cancels the execution (BD-20,
+  BD-56).
+- `await ctx.sleep(seconds)`: not a step.
+- `ctx.log(text)`: not a step. Appends to the execution's log (at most 50 entries of 200
+  characters), shown by `GET /v1/executions/{id}`. It never goes to stdout, so argument
+  values stay out of the logs (TC-56).
+- `ctx.scid`, `ctx.task_id`, `ctx.execution_id`, `ctx.StepFailed`.
+
+**Telemetry.** For each frame on `ground.downlink.v1`, command-control publishes
+`command-control.spacecraft-state.report.v1` (key SCID): scid, `sampled_at` (the frame's
+simulated time), tx_state, battery_soc, storage_used_pct, schedule_version, and `values{}`
+with every telemetry value by name, those four included (constraints look names up there).
+
+**API.** `GET /v1/executions/{execution_id}`: execution_id, task_id, scid, procedure_id,
+arguments, state (`requested`, `running`, `prompting`, `complete`), step, step_count (from
+`task.begin`), result, failed_step, message, prompt {prompt_id, text} while prompting, log[],
+requested_at, finished_at; fields without a value are left out. 404 if unknown. Records are
+kept in Redis for 24 h (real) once finished.
+
+**Restart.** Executions that weren't complete are finished as `fail`, `interrupted by
+restart`, when command-control starts, since their scripts can't continue. Topics continue
+from the offsets saved in Redis (ADR 0008).
+
+### 6.4 spacecraft (increment 3)
+
+- **Vehicles:** one per spacecraft of the scenario (`SCENARIO`). Each starts with
+  `tx_state` `off`, `battery_soc` 80, `storage_used_pct` 40, `schedule_version` 0,
+  `heater_state` `off`, `safe_mode` false, `temperature_c` 20, `command_count` 0,
+  `burn_complete` false. `load_date` appears once a load is stored. Its state is saved in
+  Redis on every change; changes over time are worked out from simulated time.
+- **Commands** arrive on `ground.space-uplink.v1`; a command for an unknown SCID is ignored.
+  An accepted command adds 1 to `command_count`. Each command's acknowledgement
+  {command_id, result `accepted` or `rejected`, reason} goes in the next frame.
+
+| Command | Params | Effect |
+|---|---|---|
+| `NOOP` | | None |
+| `TX_ON` | | `tx_state` `on` after 5 s; frames start |
+| `TX_OFF` | | After 3 s, one last frame with `tx_state` `off`; frames stop |
+| `SET_HEATER` | state `on` or `off` | `heater_state` after 2 s |
+| `LOAD_SPC` | load_date, schedule_version, contact_count | After 30 s, `schedule_version` and `load_date` are those of the load |
+| `DUMP` | | `storage_used_pct` falls 1 per second to 0 while the transmitter is on |
+| `THRUSTER_BURN` | | `burn_complete` false at once; after 60 s true, and `battery_soc` 10 lower |
+
+  Anything else, or missing or wrong params, is rejected with a reason. A repeated command
+  restarts its effect. Storage grows 0.0005 per second (about 43 a day) up to 100, except while dumping.
+  The vehicle doesn't act on the stored load's contacts in v1.
+- **Frames** on `spacecraft.space-downlink.v1` (key SCID; envelope `time` = sampled time):
+  scid, frame_seq, values{every telemetry value}, acks[]. Sent while `tx_state` is `on`,
+  every 2 s, and at once after any command is received.
+- **API:** `GET /v1/spacecraft` and `GET /v1/spacecraft/{scid}`: the vehicle's actual values
+  (404 if unknown). `POST /v1/faults` with `{kind: "set-telemetry", scid, values{}}` sets
+  `battery_soc`, `storage_used_pct`, `temperature_c` or `safe_mode` and returns the new
+  values; TC-15 uses it. Other kinds come in increment 7 and get 422 until then.
+
+### 6.5 ground (increment 3)
+
+- Follows the latest `mission-planning.contact-schedule.update.v1` per spacecraft (a
+  snapshot replaces the previous one, BD-08).
+- **Link:** a spacecraft's link is up while the simulated time is in [AOS, LOS) of one of
+  its contacts in the latest snapshot. The link follows time, not the signal events, so an
+  uplink at AOS + 0 s gets through.
+- **Signals** (`ground.contact-status.v1`, key SCID): `signal.acquire` at AOS and
+  `signal.lose` at LOS, with scid, contact_id, antenna, time. A contact learned after its
+  AOS and before its LOS is acquired at once; one dropped from a newer snapshot while
+  acquired is lost at once. A signal isn't published twice, also across restarts.
+- **Gating:** `command-control.uplink.v1` goes on to `ground.space-uplink.v1` unchanged, and
+  `spacecraft.space-downlink.v1` to `ground.downlink.v1` with contact_id and antenna added,
+  only while the link is up. Anything else is dropped, logged at `info` with
+  `uplink-dropped` or `downlink-dropped`, and counted.
+- **API:** `GET /v1/links`: the links up now, each with scid, contact_id, antenna, aos and
+  los.
+- Faults (no link, early LOS, late AOS) come in increment 7.
+
+### 6.6 Details settled during increment 3
+
+- **Log codes** (`execution-duplicate`, `cancel-after-finish`, `event-rejected`,
+  `uplink-dropped`, `downlink-dropped`, `content-rejected`) go in `event.action`.
+- **RF event types** follow §2.2's naming, one per topic: `command-control.uplink.send.v1`,
+  `ground.space-uplink.send.v1`, `spacecraft.space-downlink.send.v1`,
+  `ground.downlink.send.v1`.
+- **Response shapes:** `GET /v1/spacecraft` is `{"spacecraft": [{scid, values{}}]}`;
+  `GET /v1/spacecraft/{scid}` and the `set-telemetry` response are `{scid, values{}}`;
+  `GET /v1/links` is `{"links": [...]}`; each `log[]` entry of an execution is
+  `{time, text}`.
+- **Fault requests:** no `kind`, an unknown kind or a value `set-telemetry` can't set: 422.
+  An unknown vehicle: 404.
+- **Command names:** a name that doesn't match the pattern fails the step with
+  `invalid command`, and nothing is uplinked. A well-formed name the spacecraft doesn't know
+  is uplinked and rejected with `unknown command`, so the step fails with
+  `command rejected: unknown command`.
+- **Numbers in messages** use Python's `{:g}` format: `condition not met within 3 s`,
+  `within 2.5 s`.
+- **`ended after step <k> of <N>`:** k is the last step started, whether verified or failed.
+- **Limits:** a prompt text over 500 characters and a log text over 200 are cut to the
+  limit. The first 50 log entries are kept; later ones are dropped.
+- **A cancel for an unknown execution** creates a record: `GET` gives 200, state `complete`,
+  result `cancelled`, with the scid and task_id of the cancel; procedure_id and arguments are
+  left out.
+- **Repeated commands:** the newer command's params apply and its timer starts again. A
+  repeated `THRUSTER_BURN` lowers the battery once, when the last burn completes.
+- **A late acquire** carries the time ground learned of the contact; a normal one carries the
+  AOS. `signal.lose` likewise carries the LOS, or the time the contact was dropped.
+- **Clock skew at 30x:** every container takes wall time from the same Docker VM clock, and
+  TC-50 measured spreads under 1 ms, so the 2 s tolerance holds at 30x. A failure there is a
+  finding.
+- **Script exceptions** include `BaseException` subclasses other than command-control's
+  own cancel: `SystemExit`, `KeyboardInterrupt` and the like finish the execution as
+  `fail`, `script error: <class name>`, and never stop the service (#14).
+- **When a dump ends:** a dump drains storage while the transmitter is on, and ends when
+  storage reaches 0 or the transmitter goes off; a `DUMP` received while the transmitter is
+  off ends at once. Storage grows whenever no dump is active (#11).
+- **Rejection reasons** in an ack, and so in `command rejected: <reason>`, are short codes:
+  `unknown-command`, `bad-params` (#15). §6.6's `unknown command` above is read as
+  `unknown-command`.
+- **A message that isn't a CloudEvent** is logged at `warn` with `event-ignored` and
+  skipped, in every application; `event-rejected` is for a CloudEvent whose payload doesn't
+  validate (#13).
+- **Latency** (#16, #17, found at 60x before BD-99): at 60x, 30 s simulated is 0.5 s real, and an anchor that
+  arrives 35 ms late moves a timer by 2 s simulated. Consumers therefore wait at most 20 ms
+  real for new events (`fetch_max_wait_ms`), producers send at once, and the RF round trip
+  must stay under 300 ms real. This is a latency fix, not a looser tolerance.
+- **spacecraft** sends a tick's frames without waiting for each in turn and saves
+  every changed vehicle in one Redis pipeline. A tick doesn't wait for the acks or the save:
+  a commit per tick, in order, waits for the acks and then saves, so a vehicle is saved only
+  after its frames are acknowledged; at most 8 commits are outstanding, then ticks wait.
+  This keeps frames on time with all twelve
+  vehicles transmitting: each frame is sent less than one frame period late (67 ms real at
+  30x) (#18). No acceptance test can set that load up until passplan-executive runs
+  contacts; the builder's measurement and unit tests cover it in increment 3.
+- **The stand-in for passplan-executive** in the acceptance tests is replaced in increment 4,
+  when passplan-executive runs contacts itself. Tests that move the clock far must stay within
+  the scenario's three days of visibilities.
 
 ---
 
@@ -552,6 +774,12 @@ spacecraft's dynamic list** (edit, modes), and **history**.
 - Every container has CPU and memory limits, `depends_on` with health conditions, runs as
   non-root with a read-only root filesystem (plus a tmpfs for `/tmp`), and drops all
   capabilities.
+- **Healthchecks** request `/readyz` with bash's `/dev/tcp` and pass only on 200. A Python
+  process every 10 s cost about 0.3 s of CPU inside the container's quota and delayed
+  spacecraft frames by up to 100 ms (#18).
+- **CPU limits** add up to at most 4 cores (REQ-701). spacecraft has 0.5 (its frame bursts are throttled at
+  0.25) and postgres 0.25 (it uses under 5% of a core until passplan-executive stores
+  state; measure it again from increment 4).
 - **Mounts:** `content/` read-only into passplan-administrator, mission-planning and
   sim-clock (scenarios); `data/loads/` read-write into mission-planning and read-only into
   command-control, at the same path (ADR 0010).
@@ -639,7 +867,7 @@ cases and all earlier ones passing ([ways-of-working.md](ways-of-working.md)).
 |---|---|---|
 | 1 | **Walking skeleton.** Workspace, `contracts`, `simclock`, `service-kit`; all eight applications with health, metrics, ECS logs, graceful shutdown and the shared clock; sim-clock's `PUT /v1/clock`; Compose with Kafka, topics, PostgreSQL, Redis with ACLs; one Dockerfile; Make targets; coverage check | TC-50, TC-53, TC-54, TC-55; TC-49 and TC-56 for what exists |
 | 2 | **Reference data and planning input.** passplan-administrator: content, catalog events, dynamic lists. mission-planning: scenario, visibilities, schedules, `activity.add`, load files. Demo content. OpenAPI documents exported to `api/` | TC-08 and TC-09 for passplan-administrator's part; TC-06 for the catalog side |
-| 3 | **Emulated execution.** command-control's procedure runner, spacecraft, ground and the RF path; the demo procedures and Nominal template | Driven by `task.execute` directly: begin, advance, prompt, finish, cancel |
+| 3 | **Emulated execution.** command-control's procedure runner, spacecraft, ground and the RF path (§6.3 to §6.5); the demo procedures and Nominal template | No TC of its own: spec tests of §6.3 to §6.5 driven by `task.execute` directly (begin, advance, prompt, finish, cancel), and one Nominal contact run by a stand-in for passplan-executive |
 | 4 | **passplan-executive core.** Contact building, overlap rejection, contact window, template and dynamic tasks, bounds, grading, outbox, inbox, Redis cache | TC-01 to TC-05, TC-10, TC-11 to TC-17, TC-21, TC-45, TC-48 |
 | 5 | **UI.** The four screens with live updates and the operator's requests | TC-41, TC-42, TC-43 |
 | 6 | **The rest of the behavior.** Prompts and retry, watchdog, hold, manual mode, pause, approvals and roles, `spc-load` and contact requests, alerts, forecasts, operator-action records | TC-06, TC-07, TC-18 to TC-20, TC-22 to TC-40 |
@@ -651,7 +879,7 @@ TC-57, TC-58 and TC-60 are deferred (BD-93, BD-94).
 
 ## 14. Open items
 
-- passplan-executive's tables (§4.6), the RF emulators (§6) and the UI (§7) are detailed
-  before the increment that needs them.
+- passplan-executive's tables (§4.6) and the UI (§7) are detailed before the increment that
+  needs them. Emulator faults (§6) are detailed before increment 7.
 - Verification cases in `model/verification.sysml` are added for each requirement as its
   test lands.

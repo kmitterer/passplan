@@ -1,4 +1,4 @@
-"""TC-50 (REQ-702): the clock is set to 1x, 10x and 60x, then paused. Every application agrees
+"""TC-50 (REQ-702): the clock is set to 1x, 10x and 30x, then paused. Every application agrees
 on the simulated time to within 50 ms (real). Nothing starts while the clock is paused.
 
 How agreement is measured. Each application's `GET /v1/clock` (design.md §3) is read with
@@ -28,12 +28,12 @@ import time
 import httpx
 import pytest
 
-from support import clock, config
+from support import clock, config, simtime
 from support import http as web
 
 pytestmark = [pytest.mark.tc("TC-50"), pytest.mark.req("REQ-702")]
 
-SPEEDS = [1, 10, 60]
+SPEEDS = [1, 10, 30]
 TOLERANCE_REAL_S = 0.050  # TC-50
 ROUNDING_SIM_S = 0.001  # times carry milliseconds (design.md §2.4)
 PROPAGATION_S = 10.0  # bound on waiting for every application to take a new anchor
@@ -51,8 +51,11 @@ def clients(stack_ready: None):
 
 
 def _set_clock(speed: float, paused: bool) -> None:
-    resp = clock.put_clock(speed, paused)
-    assert resp.is_success, f"PUT /v1/clock speed={speed} paused={paused}: HTTP {resp.status_code}"
+    """PUT /v1/clock and wait until sim-clock shows the change, which takes effect 250 ms
+    (real) after it is made (design.md §3). Waiting for the clock_version the PUT returned,
+    not only the speed, matters when the speed doesn't change: GET /v1/clock shows the old
+    anchor until then."""
+    simtime.set_speed(speed, paused)
 
 
 def _wait_for_everyone(
@@ -87,30 +90,11 @@ def _sample_all(clients: dict[str, httpx.Client]) -> dict[str, clock.ClockSample
 
 
 def _offset_real(s: clock.ClockSample, speed: float) -> float:
-    """Where this application's clock is, in real seconds, relative to an ideal clock at
-    `speed` started at host time 0. Only differences between applications mean anything."""
-    return s.sim_time / speed - s.wall_mid
-
-
-def _allowance(a: clock.ClockSample, b: clock.ClockSample, speed: float) -> float:
-    return TOLERANCE_REAL_S + (a.rtt + b.rtt) / 2 + 2 * ROUNDING_SIM_S / speed
+    return clock.offset_real(s, speed)
 
 
 def _check_agreement(samples: dict[str, clock.ClockSample], speed: float) -> list[str]:
-    problems = []
-    apps = list(samples)
-    for i, a in enumerate(apps):
-        for b in apps[i + 1 :]:
-            sa, sb = samples[a], samples[b]
-            diff = abs(_offset_real(sa, speed) - _offset_real(sb, speed))
-            allowed = _allowance(sa, sb, speed)
-            if diff > allowed:
-                problems.append(
-                    f"{a} vs {b}: {diff * 1000:.1f} ms real apart (allowed {allowed * 1000:.1f}: "
-                    f"{a}={sa.sim_time_text} rtt {sa.rtt * 1000:.1f} ms, "
-                    f"{b}={sb.sim_time_text} rtt {sb.rtt * 1000:.1f} ms)"
-                )
-    return problems
+    return clock.agreement_problems(samples, speed)
 
 
 def _check_formats(samples: dict[str, clock.ClockSample]) -> list[str]:
@@ -200,7 +184,7 @@ def test_tc50_every_application_follows_the_published_anchor(
     clients: dict[str, httpx.Client], restore_clock, report: list[str]
 ) -> None:
     """Each application's sim_time matches the latest `sim-clock.clock.set.v1` anchor on
-    `sim-clock.clock.v1` (design.md §3 formula), at 1x, 10x, 60x and paused."""
+    `sim-clock.clock.v1` (design.md §3 formula), at 1x, 10x, 30x and paused."""
     problems: list[str] = []
     for speed, paused in [(s, False) for s in SPEEDS] + [(config.MAX_SPEED, True)]:
         _set_clock(speed, paused)
@@ -273,11 +257,23 @@ def test_tc50_every_application_follows_the_published_anchor(
     assert not problems, "\n".join(problems)
 
 
-@pytest.mark.parametrize("bad_speed", [61, 60.5, 600, 0, -1])
+def test_tc50_put_clock_accepts_exactly_the_maximum_speed(
+    clients: dict[str, httpx.Client], restore_clock
+) -> None:
+    """design.md §3 (BD-99): PUT /v1/clock accepts 0 < s <= 30, so exactly 30 is accepted
+    and every application runs at 30x."""
+    resp = clock.put_clock(config.MAX_SPEED, paused=False)
+    assert resp.is_success, f"PUT /v1/clock speed={config.MAX_SPEED}: HTTP {resp.status_code}"
+    _set_clock(config.MAX_SPEED, paused=False)
+    _wait_for_everyone(clients, config.MAX_SPEED, paused=False)
+
+
+@pytest.mark.parametrize("bad_speed", [30.5, 31, 60, 600, 0, -1])
 def test_tc50_put_clock_refuses_speed_out_of_range(
     bad_speed: float, clients: dict[str, httpx.Client], restore_clock
 ) -> None:
-    """design.md §3: PUT /v1/clock accepts 0 < s <= 60 and refuses anything else with 422.
+    """design.md §3 (BD-99): PUT /v1/clock accepts 0 < s <= 30 and refuses anything else
+    with 422.
     Errors are RFC 9457 problem+json (§2.3). A refused request changes nothing."""
     before = {app: clock.get_clock(c, app) for app, c in clients.items()}
     resp = clock.put_clock(bad_speed, paused=False)

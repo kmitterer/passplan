@@ -11,11 +11,12 @@ Compose.
 The system is developed model-first: the SysML v2 model in `model/` is the source of truth,
 `docs/design.md` is the architecture, and `docs/test-cases.md` lists the acceptance tests.
 
-**Status:** increment 2, reference data and planning input. All eight applications run with
-health, readiness, metrics, JSON logs, graceful shutdown and the shared simulated clock.
+**Status:** increment 3, emulated execution. All eight applications run with health,
+readiness, metrics, JSON logs, graceful shutdown and the shared simulated clock.
 passplan-administrator publishes the procedure and template catalog from `content/` and
 keeps the dynamic lists; mission-planning schedules the scenario's contacts and runs the
-daily planning cycle. passplan-executive does not run contacts yet.
+daily planning cycle; command-control runs procedure scripts for `task.execute` events, and
+ground and spacecraft emulate the RF path. passplan-executive does not run contacts yet.
 
 ## Prerequisites
 
@@ -83,7 +84,7 @@ listens on 8080.
 | `GET /readyz` | Readiness: 200 when its dependencies are reachable and the clock is known, else 503 problem+json with the checks; 503 at once after SIGTERM |
 | `GET /metrics` | Prometheus metrics, including `http_requests_total` and `http_request_duration_seconds` by route template |
 | `GET /v1/clock` | The shared simulated time: `sim_time`, `speed`, `paused`, `clock_version` |
-| `PUT /v1/clock` | sim-clock only: change `speed` (0 < speed ≤ 60) and/or `paused`. Accepts an `Idempotency-Key` header |
+| `PUT /v1/clock` | sim-clock only: change `speed` (0 < speed ≤ 30) and/or `paused`. Returns the new anchor, which takes effect in every application at its `wall_anchor`, 250 ms (real) later. Accepts an `Idempotency-Key` header |
 
 Each application's full HTTP contract is in `api/<app>.openapi.json`. passplan-administrator
 adds (design.md §2.3):
@@ -96,6 +97,15 @@ adds (design.md §2.3):
 | `POST /v1/spacecraft/{scid}/dynamic-list/activities` | Add `{procedure_id, arguments, position, reason}`; 201 with the new `activity_id`. Accepts an `Idempotency-Key` header |
 | `POST .../activities/{activity_id}/move` | Move to `{position, reason}` |
 | `DELETE .../activities/{activity_id}` | Remove (publishes `activity.remove`) |
+
+The emulators add (design.md §6.3 to §6.6):
+
+| Application | Endpoint | Meaning |
+|---|---|---|
+| command-control | `GET /v1/executions/{execution_id}` | One task execution: state, step k of N, result, message, prompt while prompting, `log[]` of `{time, text}`; kept 24 h once finished |
+| spacecraft | `GET /v1/spacecraft`, `GET /v1/spacecraft/{scid}` | Every vehicle's (one vehicle's) telemetry values now: `{"spacecraft": [{scid, values}]}`, `{scid, values}` |
+| spacecraft | `POST /v1/faults` | `{kind: "set-telemetry", scid, values}` sets `battery_soc`, `storage_used_pct`, `temperature_c` or `safe_mode`; other kinds 422 until increment 7 |
+| ground | `GET /v1/links` | The links up now: `{"links": [{scid, contact_id, antenna, aos, los}]}` |
 
 Edits need the headers `X-Demo-User` (any non-empty name) and `X-Demo-Role` (`operator` or
 `ops-lead`), else 403. Unknown or retired names give 404.
@@ -124,9 +134,10 @@ the host against the Compose stack's host ports.
 | `READINESS_INTERVAL_S` | `2` | all | How often dependencies are checked |
 | `SHUTDOWN_DRAIN_S` | `3` | all | After SIGTERM, keep serving this long with `/readyz` 503 |
 | `SHUTDOWN_TIMEOUT_S` | `12` | all | Then wait this long for requests in flight |
-| `CONTENT_DIR` | `content` | sim-clock, administrator, mission-planning | Content directory (mounted read-only at `/content`) |
-| `SCENARIO` | `default` | sim-clock, mission-planning | Scenario file `content/scenarios/<name>.yaml` |
-| `LOADS_DIR` | `data/loads` | mission-planning (writes), command-control (reads) | Load files `<scid>/<date>.json`; `/data/loads` in Compose |
+| `CONTENT_DIR` | `content` | sim-clock, administrator, mission-planning, spacecraft | Content directory (mounted read-only at `/content`) |
+| `SCENARIO` | `default` | sim-clock, mission-planning, spacecraft | Scenario file `content/scenarios/<name>.yaml` |
+| `LOADS_DIR` | `data/loads` | mission-planning (writes), command-control (reads) | Load files `<scid>/<date>.json`; `/data/loads` in Compose. `LOAD_SPC` only reads files inside it |
+| `ADMINISTRATOR_URL` | `http://127.0.0.1:8102` | command-control | passplan-administrator, for procedure scripts; `http://passplan-administrator:8080` in Compose |
 
 Compose reads its secrets from `deploy/compose/.env`, which git ignores. `make up` creates
 it from `deploy/compose/.env.example` (placeholders only) when it is missing; change the
@@ -149,6 +160,29 @@ Content files are mounted from the repository and read while the demo runs:
 - `content/scenarios/default/visibilities.csv` is generated:
   `python tools/scenario/make_visibilities.py > content/scenarios/default/visibilities.csv`
   (fixed seed, so the same file every time; a test checks it).
+
+## The emulators
+
+- **command-control** runs a procedure's script for each `task.execute`
+  (`passplan.task.v1`): it fetches the script from passplan-administrator, runs
+  `run(ctx, args)` and reports `task.begin`, one `task.advance` per verified step, `task.prompt`
+  and `task.finish` on `command-control.task.v1`. Spacecraft commands go out on
+  `command-control.uplink.v1` and are verified by the acknowledgement in the telemetry;
+  `GEP_CHECK` and `ARCHIVE_TELEMETRY` go to its ground-equipment mock. Every telemetry frame
+  becomes a `spacecraft-state.report`. A restart finishes the executions that were running
+  as `fail`, `interrupted by restart`.
+- **ground** follows the latest contact schedule of each spacecraft: the link is up from
+  AOS to LOS, `signal.acquire` and `signal.lose` go on `ground.contact-status.v1`, and
+  uplink and downlink pass only while the link is up (otherwise dropped and counted).
+- **spacecraft** keeps one vehicle per spacecraft of the scenario (transmitter, battery,
+  storage, schedule version, heater, burn), applies the commands of design.md §6.4 on
+  simulated time and sends a telemetry frame every 2 s while its transmitter is on.
+
+A procedure script (`content/procedures/<id>/<id>.py`) declares `STEPS` and
+`async def run(ctx, args)`. Each `await ctx.send(command, **params)` and
+`await ctx.wait_for(condition, timeout_s)` is one step; `ctx.prompt(text)`, `ctx.sleep(s)`
+and `ctx.log(text)` are not (design.md §6.3). The scripts run inside command-control
+(ADR 0012).
 
 To reach the daily cycle quickly, speed the clock up:
 `curl -X PUT -H "Content-Type: application/json" -d '{"speed":60}' http://127.0.0.1:8103/v1/clock`.

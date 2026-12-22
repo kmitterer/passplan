@@ -89,7 +89,7 @@ def clock_at(sim: datetime) -> tuple[SimClock, ManualWallClock]:
     wall = ManualWallClock(WALL)
     clock = SimClock(wall)
     clock.set_anchor(
-        Anchor(sim_epoch=sim, wall_anchor=WALL, speed=60, paused=False, clock_version=1)
+        Anchor(sim_epoch=sim, wall_anchor=WALL, speed=30, paused=False, clock_version=1)
     )
     return clock, wall
 
@@ -203,7 +203,7 @@ async def test_the_next_step_waits_for_its_simulated_time(tmp_path: Path) -> Non
         await until(lambda: not (planner.steps_done < 1), 5)
         await asyncio.sleep(0.05)
         assert recorder.types().count(events.ACTIVITY_ADD) == 0
-        wall.advance(1.5)  # 90 s simulated at 60x
+        wall.advance(3)  # 90 s simulated at 30x
         await until(lambda: not (planner.steps_done < 2), 5)
         assert recorder.types().count(events.ACTIVITY_ADD) == 12
     finally:

@@ -28,5 +28,14 @@ whose inputs they must control (Mission Planning's `activity.add`, passplan-exec
 `activity.complete`); each says so in its docstring (`support/standins.py`).
 Measured values (clock spread, memory, image sizes, shutdown times) are printed at the end.
 
+Since increment 3 the tests drive command-control directly with `task.execute` and
+`task.cancel`, standing in for passplan-executive (`support/cc.py`), with procedures of their
+own (`support/procs.py`, written once per session as `zz-test-cc-*`). Contacts at chosen
+times come from stand-in schedule snapshots for SCIDs of the tests' own (`zz-test-*`, never a
+scenario spacecraft; each ends with an empty snapshot) or from Mission Planning's real
+schedules, which the tests reach by running the clock at 60x (`support/rf.py`). Load files
+are written to `data/loads/zz-test-loads-*/`. Values set on a vehicle with
+`POST /v1/faults` are put back, and a transmitter turned on is turned off again.
+
 Overrides: `PASSPLAN_COMPOSE_FILE`, `PASSPLAN_COMPOSE_ENV_FILE`, `PASSPLAN_COMPOSE_PROJECT`,
 `PASSPLAN_HOST`, `PASSPLAN_KAFKA_BOOTSTRAP`, `PASSPLAN_CONTENT_DIR`, `PASSPLAN_LOADS_DIR`.

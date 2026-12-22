@@ -43,7 +43,7 @@
 | `passplan.dynamic-list.update.v1` | passplan-administrator | passplan-executive, passplan-ui | The list changed: an activity added by Mission Planning, an operator edit, or a completed activity dropped (BD-51) | scid, list_version, activities[activity_id, procedure_id, arguments{}, added_at (BD-54), source] in list order, which is the priority (BD-53), change{kind, activity_id}, changed_by, reason (design §5.2) | `DynamicListUpdate` | `passplan.dynamic-list.v1` |
 | `passplan.procedure.update.v1` / `passplan.procedure.retire.v1` | passplan-administrator | passplan-executive, mission-planning, command-control | Procedure added, changed or retired (retire is followed by a tombstone) | update: procedure_id, version, revision, description, scope, arguments[], constraints[], expected_duration_s, hazardous; retire: procedure_id, version, revision (design §5.2) | `ProcedureUpdate`; retire: `ProcedureCatalogChange` | `passplan.procedure.v1` |
 | `passplan.template.update.v1` / `passplan.template.retire.v1` | passplan-administrator | passplan-executive, mission-planning | Template added, changed or retired | update: contact_type, version, revision, description, activities[activity_id, procedure_id, arguments{}, earliest_start], dynamic_window; retire: contact_type, version, revision (design §5.2) | `TemplateUpdate`; retire: `TemplateCatalogChange` | `passplan.template.v1` |
-| `command-control.spacecraft-state.report.v1` | command-control | passplan-executive, mission-planning, passplan-ui | New decoded telemetry | scid, tx_state, battery, storage, schedule_version, values{} | `SpacecraftState` | `command-control.spacecraft-state.v1` |
+| `command-control.spacecraft-state.report.v1` | command-control | passplan-executive, mission-planning, passplan-ui | New decoded telemetry, one per frame | scid, sampled_at, tx_state, battery_soc, storage_used_pct, schedule_version, values{} (design §6.3) | `SpacecraftState` | `command-control.spacecraft-state.v1` |
 | `ground.signal.acquire.v1` / `ground.signal.lose.v1` | ground | passplan-executive (informational, BD-30), passplan-ui | Actual AOS or LOS on an antenna | scid, contact_id, antenna, time | `ContactStatus` | `ground.contact-status.v1` |
 | `sim-clock.clock.set.v1` | sim-clock | all | Start, speed change, pause | sim_epoch, wall_anchor, speed, paused, clock_version | `ClockState` | `sim-clock.clock.v1` |
 
@@ -190,7 +190,9 @@ Every name gains its producer's role (BD-46). The last column lists other change
 | ~~`pass.v1`~~ | | | | | **retired**: split into `passplan.contact.v1` and `passplan.task.v1` |
 
 The emulated RF topics (`command-control.uplink.v1`, `ground.space-uplink.v1`, `spacecraft.space-downlink.v1`,
-`ground.downlink.v1`) change only by gaining the prefix.
+`ground.downlink.v1`) change only by gaining the prefix. Each carries one event type:
+`command-control.uplink.send.v1`, `ground.space-uplink.send.v1`,
+`spacecraft.space-downlink.send.v1` and `ground.downlink.send.v1` (design.md §6.6).
 
 ## 4. Why this allocation
 
