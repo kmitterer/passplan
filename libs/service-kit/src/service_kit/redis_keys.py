@@ -105,6 +105,7 @@ class Ui:
     CONTACTS_ACTIVE: Final = _key(PASSPLAN_UI, "contacts", "active")
     PROMPTS_OPEN: Final = _key(PASSPLAN_UI, "prompts", "open")
     ALERTS_RECENT: Final = _key(PASSPLAN_UI, "alerts", "recent")
+    SCIDS: Final = _key(PASSPLAN_UI, "scids")
 
     @staticmethod
     def contact(contact_id: str) -> str:

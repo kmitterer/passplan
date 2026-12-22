@@ -164,7 +164,19 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
   and Docker VM clocks, so a skew common to all applications is reported, not failed.
 - **Timeouts that protect the software are real time;** timeouts that are part of the
   operations concept (the 30 s watchdog, the 10 s telemetry staleness limit, the 2 min
-  contact offsets) are simulated, as the CONOPS defines them.
+  contact offsets) are simulated, as the CONOPS defines them. Processing-latency limits
+  (REQ-007, REQ-008, REQ-053, REQ-055) are real time.
+- **Real-time headroom at 30x.** A simulated timeout of *t* s leaves *t* / 30 s of real time
+  at the maximum speed, and every real delay on the path it guards (Kafka hops, CPU
+  throttling, Redis and PostgreSQL writes) eats into it. The tightest is the telemetry
+  staleness limit:
+  - 10 s simulated is 333 ms real at 30x;
+  - a frame comes every 2 s simulated, which is 67 ms real (§6.4);
+  - so the path spacecraft → ground → command-control → passplan-executive has a budget of
+    (10 s − 2 s) / 30 ≈ **265 ms real**, end to end, including any CFS throttling (§10.1).
+  The 30 s watchdog and the 30 s command verification each leave 1 s real; command
+  acknowledgements stay under 300 ms real (§6.4). A change to CPU limits, consumer polling
+  or the outbox relay is checked against these budgets, for example with TC-62.
 - The **scenario** (`content/scenarios/<name>.yaml`, chosen by `SCENARIO`) fixes the start
   time, the spacecraft, antennas, visibilities, the initial speed and the faults with their
   simulated times. sim-clock's scenario runner calls the emulators' fault APIs at those times.
@@ -195,7 +207,9 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
 The **state machines in `behavior.sysml`** (contact execution, template activity, dynamic
 activity, task, task execution, PassplanMode, DynamicListMode, SpacecraftCommanding) become
 table-driven code: one table per machine, one unit test per transition, refused transitions
-included. Names of states and events are those of the model.
+included. Names of states and events are those of the model. The task execution machine
+belongs to command-control, which runs it (§6.3); passplan-executive keeps a copy of each
+execution's state, driven by command-control's events.
 
 ### 4.2 Building contact executions (REQ-001 to REQ-009)
 
@@ -211,7 +225,8 @@ contact executions of that spacecraft (BD-08):
 - a contact type with no template is rejected with an alert (REQ-004).
 
 A catalog change (template or procedure) rebuilds the upcoming, not active, contact
-executions that use it (REQ-007). 1,000 contacts must build within 5 s (REQ-008).
+executions that use it within 5 s (real, REQ-007). 1,000 contacts must build within 5 s
+(real, REQ-008).
 
 ### 4.3 Executing contacts (REQ-020 to REQ-047)
 
@@ -317,8 +332,8 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
 - **Settled with the verifier (phase 1):**
   - `GET /v1/contacts?view=&scid=&from=&to=` returns `{"contacts": [...]}`; each item has
     `scid`, `contact_id`, `contact_execution_id`, `contact_type`, `antenna`, `aos`, `los`,
-    `start_at`, `stop_at`, `state` (the model's state names, plus `rejected` and
-    `cancelled`), `result`, `reason`. `GET /v1/contacts/{contact_id}` adds `dynamic_window`
+    `start_at`, `stop_at`, `state` (the model's state names, `rejected` and
+    `cancelled` included), `result`, `reason`. `GET /v1/contacts/{contact_id}` adds `dynamic_window`
     `{start, end}`, `activities` (`activity_id`, `kind`, `procedure_id`, `arguments`,
     `earliest_start`, `expected_duration_s`, `state`, `result`, `reason`) and `tasks`.
     `upcoming` is every `scheduled` contact, `from`/`to` filter on AOS.
@@ -833,6 +848,46 @@ Faults that name a procedure apply to that procedure's next execution for that s
 (after the fault is accepted). The scenario's `faults:` list (increment 7) holds the same
 bodies with an `at` time and the emulator's name; sim-clock's scenario runner posts them.
 
+### 6.8 Scenario faults and hardening (increment 7)
+
+- **Scenario faults.** Each entry of the scenario's `faults:` list is
+  `{at: <RFC 3339 simulated time>, target: command-control | ground | spacecraft, fault: {<a §6.7 body>}}`.
+  sim-clock's scenario runner posts `fault` to the target's `POST /v1/faults` once simulated
+  time reaches `at` (checked on every clock tick and anchor change, so it follows the speed).
+  Each entry is posted once: its index is added to the Redis set `sim-clock:faults:posted`
+  after a 202, so a restart doesn't post it again. A failed post is retried with backoff
+  until it succeeds; a 422 is logged as an `error` and not retried. The runner logs
+  `fault-posted` with the target and kind.
+- **Adding scripted faults at run time.** `POST /v1/scenario/faults` on sim-clock takes one
+  entry (same shape) and appends it to the runner's list (in Redis, so it survives a
+  restart); `GET /v1/scenario/faults` lists every entry with `state` (`pending` or
+  `posted`) and `posted_at`. TC-52 uses this to check the scenario path without editing the
+  mounted scenario file. `content/scenarios/default.yaml` keeps `faults: []` so the demo runs
+  clean.
+- **Restarts (TC-44, TC-46, TC-47).** Every consumer logs `consumer-resumed` at start with
+  each partition's starting offset (`details.offsets`), so a test can check that an
+  application reads only after its saved position. Losing Redis loses nothing that matters:
+  passplan-executive rebuilds from PostgreSQL, passplan-ui from passplan-executive's API and
+  the compacted topics, the emulators from their compacted topics.
+- **Determinism (TC-51).** Two runs of one scenario from `clean` give the same contacts,
+  tasks, results and grades, compared on `(contact_id, activity_id, procedure_id, result,
+  grade)`; IDs and wall times may differ. Emulators take any randomness from the scenario's
+  seed.
+- **Settled with the verifier (increment 7, phase 1):** assumptions are those in
+  `tests/acceptance/support/hardening.py` (`ASSUMED`). Redis has a read-only `inspector`
+  ACL user (password from `.env`, placeholder in `.env.example`) allowed only `SCAN`, `TYPE`,
+  `PTTL`, `TTL`, `EXISTS` and `DBSIZE` on all keys, so TC-59 can list keys without reading
+  values. `GET /v1/scenario/faults` returns `{"faults": [{at, target, fault, state,
+  posted_at}]}`; `POST` answers 201 with the entry; a bad entry is 422; entries can't be
+  removed. `fault-posted` and `consumer-resumed` put their data in `details`;
+  `details.offsets` maps `"<topic>:<partition>"` to the next offset to read. Consumers
+  that re-read a compacted topic from the start by design (clock followers, the executive's
+  catalog) log `consumer-replayed` with the same `details` instead. sim-clock
+  consumes no topic. The emulators' `{service}:offset:…` row in `redis-keys.md` means the
+  emulators only.
+- **Footprint (TC-49).** The test reports each container's peak memory and image size
+  against §10.1's targets; it fails only above the 4-core and 8 GB totals.
+
 ---
 
 ## 7. passplan-ui (ADR 0011)
@@ -960,9 +1015,13 @@ by version with their SHA-256 in a comment, from the projects' official releases
 - **Healthchecks** request `/readyz` with bash's `/dev/tcp` and pass only on 200. A Python
   process every 10 s cost about 0.3 s of CPU inside the container's quota and delayed
   spacecraft frames by up to 100 ms (#18).
-- **CPU limits** add up to at most 4 cores (REQ-701). spacecraft has 0.5 (its frame bursts are throttled at
-  0.25) and postgres 0.25 (it uses under 5% of a core until passplan-executive stores
-  state; measure it again from increment 4).
+- **CPU limits** are caps against a runaway container, not a budget: 1.0 core for each
+  application and emulator, 1.5 for kafka, 1.0 for postgres and 0.5 for redis. REQ-701's
+  4 cores apply to total use, which TC-49 measures (about 1.5 cores at 30x). Until increment 5
+  the limits added up to 4 cores, with 0.1 to 0.75 per container. Small CFS quotas throttled
+  bursty, multi-threaded services for about 100 ms at a time even at under 1% average use:
+  ground made telemetry stale and failed TC-11 at 30x (#26), and sim-clock answered
+  `GET /v1/clock` after 2 s (#27). See the build log, D-24 and D-25.
 - **Mounts:** `content/` read-only into passplan-administrator, mission-planning and
   sim-clock (scenarios); `data/loads/` read-write into mission-planning and read-only into
   command-control, at the same path (ADR 0010).

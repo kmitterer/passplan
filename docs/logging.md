@@ -44,7 +44,7 @@ application → stdout (ECS JSON) → Filebeat → Elasticsearch → Kibana
 | `event.action` | keyword | Business events: `<item>-<past verb>`, from the list in the code |
 | `event.outcome` | keyword | `success`, `failure` or `unknown` |
 | `event.reason` | keyword | Why, as a short code such as `time-fit`, `bound-reached` or `approval-missing` |
-| `event.duration` | long | Nanoseconds, for requests and task executions |
+| `event.duration` | long | Nanoseconds, for requests, task executions and event-loop lag |
 | `http.request.method`, `http.response.status_code`, `url.path` | keyword, long, keyword | HTTP requests |
 | `error.type`, `error.message`, `error.stack_trace` | keyword, text, text | Exceptions. The whole stack trace is one field, so one exception is one entry |
 | `user.name`, `user.roles` | keyword | Operator actions. `user.name` is the demo user, never a real name or email |
@@ -79,6 +79,7 @@ A new field is added here first. IDs are strings in every application, including
 |---|---|---|
 | `event-ignored` | warn | A message isn't a CloudEvent (or has a type the topic doesn't carry); it is skipped. Every application |
 | `event-rejected` | warn | A CloudEvent's payload doesn't validate; it is skipped. Every application |
+| `event-loop-lag` | warn | The event loop woke more than 250 ms late (real) from a 100 ms sleep: something blocked it. `event.duration` is the lag. Every application (#27) |
 | `execution-requested` | info | command-control accepted a `task.execute` |
 | `execution-duplicate` | info | A `task.execute` with an `execution_id` already known is ignored (REQ-030) |
 | `execution-begun` | info | The script loaded; `task.begin` published |
@@ -113,7 +114,12 @@ command-control's message (`not-verified`, `condition-not-met`, `script-error`,
 | `task-completed` | info for pass, warn otherwise | `task.complete` published; for a fail or cancel `event.reason` is a code and `details.reason` the text |
 | `activity-completed` | info | A dynamic activity passed; `activity.complete` published |
 | `activity-refused` | info | A template activity was not started (it completes cancelled), or a dynamic one stays listed; `event.reason` says why |
-| `prompt-received` | info | command-control prompted; until increment 5 the task waits for its bound |
+| `prompt-received` | info | command-control prompted; `task.prompt` is published and the task waits for a response (increment 6) or its bound |
+| `task-stalled` | warn | The watchdog found no `task.begin`, progress or cancel confirmation for 30 s simulated; `task.stall` published; `event.reason` says what it waits for |
+| `task-recovered` | info | A stalled task progressed; `task.recover` published |
+| `contact-deleted` | info | A contact execution finished 7 simulated days ago was deleted (REQ-052) |
+| `forecast-published` | debug | A spacecraft's forecast was published on `passplan.forecast.v1`; `details.contacts` counts its contacts |
+| `forecast-not-published` | warn | Kafka refused a forecast; it is computed and tried again 1 s later |
 | `transition-refused` | debug | An event the task's state machine refuses in its state (e.g. a late `task.begin`) |
 | `event-duplicate` | info | An event already in the inbox is skipped (TC-48) |
 | `event-ignored` | warn | A task event for an unknown execution, or one that isn't current (BD-56) |
@@ -122,6 +128,17 @@ command-control's message (`not-verified`, `condition-not-met`, `script-error`,
 | `execution-reconciled` | info (warn if command-control can't tell) | Startup asked command-control about an unfinished execution |
 | `cache-not-written` | warn | A Redis write failed; PostgreSQL still has the change |
 | `fault-injected` | warn | `POST /v1/faults` held or released the outbox relay (`details.effect`: `outbox-held`, `outbox-released`) |
+
+### 3.3 Actions of passplan-ui (increment 5)
+
+| `event.action` | Level | When |
+|---|---|---|
+| `state-loaded` | info | The UI's Redis cache was filled from passplan-executive's API at start-up |
+| `view-not-loaded` | warn | A screen couldn't be rendered (passplan-executive or Redis unreachable; the page says so), the start-up load failed (retried every 1 to 2 s), or an event couldn't be applied because passplan-executive didn't answer |
+
+Requests are logged as `request-handled` by the shared middleware; `/events` streams are
+logged once, when they end. Events the UI can't read are logged by the shared consumer as
+`event-ignored` (`invalid-envelope` or `handler-failed`).
 
 **Never logged:** passwords, tokens, connection strings, request or event bodies, and the
 values of procedure arguments (their names are fine). The shared logger accepts only the

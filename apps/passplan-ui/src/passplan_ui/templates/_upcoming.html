@@ -1,0 +1,21 @@
+{% if not contacts %}<p class="empty">No upcoming contact in this range.</p>{% else %}
+<table id="upcoming-contacts" class="contacts">
+  <thead><tr><th>SCID</th><th>Contact</th><th>Antenna</th><th>AOS</th><th>LOS</th><th>Type</th><th>State</th><th>Reason</th></tr></thead>
+  <tbody>
+  {% for c in contacts %}
+  <tr id="upcoming-{{ c.contact_id }}" class="{{ c.state }}" data-scid="{{ c.scid }}" data-contact-id="{{ c.contact_id }}"
+    data-antenna="{{ c.antenna }}" data-aos="{{ c.aos|t }}" data-los="{{ c.los|t }}" data-contact-type="{{ c.contact_type }}"
+    data-state="{{ c.state }}" data-reason="{{ c.reason or '' }}">
+    <td>{{ c.scid }}</td>
+    <td><a href="/upcoming/{{ c.contact_id }}">{{ c.contact_id }}</a></td>
+    <td>{{ c.antenna }}</td>
+    <td>{{ c.aos|hm }}</td>
+    <td>{{ c.los|hm }}</td>
+    <td>{{ c.contact_type }}</td>
+    <td>{{ c.state }}</td>
+    <td>{{ c.reason or "" }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}

@@ -23,6 +23,19 @@ FIT_MARGIN_S = 5.0
 """Time fit margin (REQ-022)."""
 STALE_AFTER_S = 10.0
 """A telemetry value older than this (simulated) makes its constraint false (REQ-021)."""
+WATCHDOG_S = 30.0
+"""The watchdog interval, simulated (REQ-031, BD-43)."""
+KEEP_COMPLETE = timedelta(days=7)
+"""Completed (also rejected and cancelled) contact executions are deleted this long
+(simulated) after their ``contact.stop`` (REQ-052)."""
+WATCHED: dict[str, str] = {
+    "starting.waiting": "begin",
+    "running.executing": "advance",
+    "retrying.waiting": "finish",
+    "cancelling.waiting": "finish",
+}
+"""Task states the watchdog watches, and what each waits for (BD-89). A prompting task waits
+for an Operator, not command-control: it is never stalled (TC-29)."""
 
 # Reasons (task.complete, contact.complete and the API).
 NO_LONGER_FITS = "no longer fits"
@@ -198,12 +211,42 @@ class Task:
     cancel_reason: str | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    watch_since: datetime | None = None
+    """When the wait the watchdog times began: task.execute, the latest task.begin or
+    progress, or task.cancel (simulated)."""
+    prompt_id: str | None = None
+    prompt_text: str | None = None
+    prompt_failed_step: int | None = None
+    """The latest prompt; it is open while the task is ``running.prompting``."""
     trace_id: str | None = None
     """The W3C trace ID of the task (32 hex digits): every event about the task carries it."""
 
     @property
     def complete(self) -> bool:
         return m.top(self.state) == "complete"
+
+    @property
+    def stalled(self) -> bool:
+        return m.leaf(self.state) == "stalled"
+
+    @property
+    def waiting_for(self) -> str | None:
+        """What a stalled task waits for (BD-89), else ``None``."""
+        if not self.stalled:
+            return None
+        return WATCHED.get(self.state.replace(".stalled", ".waiting")) or WATCHED.get(
+            self.state.replace(".stalled", ".executing")
+        )
+
+    @property
+    def prompt_open(self) -> bool:
+        return self.state == "running.prompting" and self.prompt_id is not None
+
+    def watchdog_due(self) -> datetime | None:
+        """When the watchdog fires if nothing arrives, or ``None`` if it isn't watching."""
+        if self.state not in WATCHED or self.watch_since is None:
+            return None
+        return self.watch_since + timedelta(seconds=WATCHDOG_S)
 
 
 @dataclass
@@ -271,6 +314,16 @@ class ContactExecution:
     @property
     def phase(self) -> str:
         return m.top(self.state)
+
+    @property
+    def finished(self) -> bool:
+        """Complete, rejected or cancelled: nothing more happens to it."""
+        return self.phase in ("complete", "rejected", "cancelled")
+
+    @property
+    def delete_at(self) -> datetime:
+        """When a finished contact execution is deleted (REQ-052)."""
+        return self.stop_at + KEEP_COMPLETE
 
     def activity(self, activity_id: str) -> Activity | None:
         return next((a for a in self.activities if a.activity_id == activity_id), None)

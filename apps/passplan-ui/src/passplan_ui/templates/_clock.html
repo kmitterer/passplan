@@ -1,0 +1,4 @@
+<span id="sim-time" data-sim-time="{{ sim_time|t }}" data-speed="{{ speed|n }}" data-paused="{{ paused|b }}">
+  <span id="sim-time-text">{% if sim_time %}{{ sim_time|hm }} UTC{% else %}clock not set{% endif %}</span>
+  <span class="speed">{% if speed %}{{ speed|n }}x{% endif %}{% if paused %} · paused{% endif %}</span>
+</span>

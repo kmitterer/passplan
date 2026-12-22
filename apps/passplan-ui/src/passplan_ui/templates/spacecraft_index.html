@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Spacecraft{% endblock %}
+{% block main %}
+<h1>Spacecraft</h1>
+<table id="spacecraft-list" class="contacts">
+  <thead><tr><th>SCID</th><th>PassplanMode</th><th>DynamicListMode</th><th>Schedule version</th></tr></thead>
+  <tbody>
+  {% for s in spacecraft %}
+  <tr id="spacecraft-row-{{ s.scid }}" data-scid="{{ s.scid }}">
+    <td><a href="/spacecraft/{{ s.scid }}">{{ s.scid }}</a></td>
+    <td>{{ s.passplan_mode or "" }}</td><td>{{ s.dynamic_list_mode or "" }}</td><td>{{ s.schedule_version|n }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

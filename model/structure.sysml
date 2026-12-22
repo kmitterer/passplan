@@ -3,8 +3,8 @@ package PassPlanStructure {
          * exchange and their interfaces. Kafka (events) and HTTP are the transport
          * and are not modeled as parts; each port def notes which one it uses.
          * Port defs are written from the provider's point of view; consumers use
-         * the conjugate (~). Terms follow the CONOPS glossary (rev. 7). Which events
-         * share a Kafka topic is being re-derived from the behavior model. */
+         * the conjugate (~). Terms follow the CONOPS glossary (rev. 7). Topics are
+         * allocated in docs/event-catalog.md section 3. */
 
     private import ScalarValues::*;
 
@@ -130,6 +130,15 @@ package PassPlanStructure {
     item def Telemetry {
         doc /* Telemetry frame from a spacecraft: SOH and command verification. */
     }
+    item def Alert {
+        doc /* Something an operator should know of that passplan handled or can't
+             * handle, with a code from a fixed list, a severity and the IDs concerned
+             * (design.md section 4.5). */
+    }
+    item def ClockControl {
+        doc /* A change of the simulated clock's speed or pause, or the start of a
+             * scenario, asked for by the Demo Operator (design.md section 3). */
+    }
     item def FaultInjection {
         doc /* A scripted fault for the demo: procedure failure, prompt or stall, command
              * rejection, missed contact, early LOS. */
@@ -228,6 +237,14 @@ package PassPlanStructure {
         in item tc : Telecommand;
         out item tm : Telemetry;
     }
+    port def AlertFeed {
+        doc /* Events. passplan-executive raises alerts on passplan.alert.v1. */
+        out item alert : Alert;
+    }
+    port def ClockControlApi {
+        doc /* HTTP. sim-clock's PUT /v1/clock and POST /v1/scenario/start. */
+        in item control : ClockControl;
+    }
     port def FaultControl {
         doc /* HTTP. Demo-only fault injection on an emulator. */
         in item fault : FaultInjection;
@@ -246,7 +263,7 @@ package PassPlanStructure {
              * orchestrator (system under demonstration). Builds contact
              * executions from contacts, contact templates and dynamic lists, maintains
              * the passplan, and orchestrates task executions through command-control.
-             * Includes the contact executor (where it runs is open item O-3). */
+             * Includes the contact executor, one per spacecraft (BD-98). */
         port contactSchedule : ~ContactScheduleFeed;
         port dynamicLists : ~DynamicListFeed;
         port contactRequests : ~ContactRequestIntake;
@@ -257,6 +274,7 @@ package PassPlanStructure {
         port operatorApi : OperatorApi;
         port executionEvents : ContactExecutionFeed;
         port forecasts : ForecastFeed;
+        port alerts : AlertFeed;
         port clock : ~ClockFeed;
         port ops : OpsPort;
     }
@@ -278,6 +296,7 @@ package PassPlanStructure {
         port taskProgress : ~TaskProgressFeed;
         port spacecraftState : ~SpacecraftStateFeed;
         port contactStatus : ~ContactStatusFeed;
+        port alerts : ~AlertFeed;
         port clock : ~ClockFeed;
     }
 
@@ -314,6 +333,7 @@ package PassPlanStructure {
         port catalog : ~CatalogService;
         port spacecraftState : ~SpacecraftStateFeed;
         port executionEvents : ~ContactExecutionFeed;
+        port faults : FaultControl;
         port clock : ~ClockFeed;
     }
 
@@ -352,8 +372,12 @@ package PassPlanStructure {
     }
 
     part def SimClock {
-        doc /* Shared simulated time with adjustable speed and pause. */
+        doc /* Shared simulated time with adjustable speed and pause, and the scenario
+             * runner, which injects the scenario's faults through the emulators' fault
+             * APIs at their simulated times (design.md section 3). */
         port clock : ClockFeed;
+        port control : ClockControlApi;
+        port scenarioFaults : ~FaultControl;
     }
 
     // ------------------------------------------------------------------
@@ -370,7 +394,8 @@ package PassPlanStructure {
              * prompts. */
     }
     part def DemoOperator {
-        doc /* Runs the demo: scenario, clock speed, fault injection. */
+        doc /* Runs the demo: scenario, clock speed, fault injection, through
+             * sim-clock's ClockControlApi and the emulators' FaultControl ports. */
     }
 
     // ------------------------------------------------------------------
@@ -426,6 +451,7 @@ package PassPlanStructure {
         connect commandControl.taskProgress to ui.taskProgress;
         connect commandControl.spacecraftState to ui.spacecraftState;
         connect ground.contactStatus to ui.contactStatus;
+        connect passplanExecutive.alerts to ui.alerts;
 
         // Simulated time
         connect simClock.clock to passplanExecutive.clock;
@@ -435,6 +461,12 @@ package PassPlanStructure {
         connect simClock.clock to commandControl.clock;
         connect simClock.clock to spacecraft.clock;
         connect simClock.clock to ground.clock;
+
+        // Scripted faults (scenario runner)
+        connect simClock.scenarioFaults to missionPlanning.faults;
+        connect simClock.scenarioFaults to commandControl.faults;
+        connect simClock.scenarioFaults to spacecraft.faults;
+        connect simClock.scenarioFaults to ground.faults;
     }
 
     // ------------------------------------------------------------------

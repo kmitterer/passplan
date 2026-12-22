@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}{{ contact.contact_id }}{% endblock %}
+{% block main %}
+<h1>Contact {{ contact.contact_id }}</h1>
+<section id="upcoming-contact" class="summary" data-scid="{{ contact.scid }}" data-contact-id="{{ contact.contact_id }}"
+  data-antenna="{{ contact.antenna }}" data-aos="{{ contact.aos|t }}" data-los="{{ contact.los|t }}"
+  data-contact-type="{{ contact.contact_type }}" data-state="{{ contact.state }}">
+  <dl class="times">
+    <dt>SCID</dt><dd>{{ contact.scid }}</dd>
+    <dt>Antenna</dt><dd>{{ contact.antenna }}</dd>
+    <dt>AOS</dt><dd>{{ contact.aos|hm }}</dd>
+    <dt>LOS</dt><dd>{{ contact.los|hm }}</dd>
+    <dt>Type</dt><dd>{{ contact.contact_type }}</dd>
+    <dt>State</dt><dd>{{ contact.state }}{% if contact.reason %} ({{ contact.reason }}){% endif %}</dd>
+  </dl>
+</section>
+<div hx-get="/fragments/forecast/{{ contact.contact_id }}" hx-trigger="sse:forecast-{{ contact.scid }}" hx-swap="innerHTML">
+{% include "_forecast.html" %}
+</div>
+{% endblock %}

@@ -7,9 +7,12 @@ Increment 2 has the catalog side (design.md §13): passplan-administrator publis
 change and the retirement within 5 s (real) of the file change, and its API reflects them in
 the same time. Increment 4 has passplan-executive's checks (design.md §4.2, §4.8): upcoming
 contacts rebuilt, activities naming the retired procedure marked invalid with an
-`activity-invalid` alert, the active contact left as it is. The re-forecast needs
-increment 6 (forecasts, design.md §4.8), so that test is marked `xfail(strict=True)`: it
-must fail until then, and passing early is reported as a failure.
+`activity-invalid` alert, the active contact left as it is. Increment 5 adds the re-forecast
+(forecasts, design.md §4.8) to the same test: a `passplan.forecast.update` within 5 s with the
+moved activity and without the invalid ones. (Until increment 5 a separate test changed the
+tracked `nominal.yaml` for this; putting the original bytes back lowered the template's
+version, which passplan-executive rightly ignores, so it kept the changed template. Tests
+never change tracked content now.)
 
 How the 5 s is measured: from the moment the change is complete on disk (one atomic rename
 into the mounted `content/` folder, support/content.py) to the moment the event reaches a
@@ -29,11 +32,9 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-import yaml
 
-from support import admin, checks, content, kafka, lists, names, rf, simtime
+from support import admin, checks, content, kafka, names, rf, simtime
 from support import executive as ex
-from support import http as web
 
 pytestmark = [pytest.mark.tc("TC-06")]
 
@@ -224,6 +225,24 @@ def _earliest(detail: dict[str, Any] | None, activity_id: str) -> Any:
     return None
 
 
+def _reforecast(r: kafka.Record, contact_id: str, want: str, invalid: tuple[str, ...]) -> bool:
+    """The forecast projects the contact's archive-telemetry at `want` (±2 s) and none of the
+    `invalid` activities (event-catalog.md §2.4)."""
+    contact = next(
+        (c for c in r.data.get("contacts") or [] if c.get("contact_id") == contact_id), None
+    )
+    if contact is None:
+        return False
+    acts = {a.get("activity_id"): a for a in contact.get("activities") or []}
+    arch = acts.get("archive-telemetry") or {}
+    if "projected_start" not in arch:
+        return False
+    off = simtime.parse(str(arch["projected_start"])) - simtime.parse(want)
+    if abs(off.total_seconds()) > ex.TOL_S:
+        return False
+    return all("projected_start" not in (acts.get(x) or {}) for x in invalid)
+
+
 @pytest.mark.req("REQ-007")
 def test_tc06_executive_rebuilds_upcoming_marks_invalid_and_keeps_active_contact(
     stack_ready: None,
@@ -243,7 +262,9 @@ def test_tc06_executive_rebuilds_upcoming_marks_invalid_and_keeps_active_contact
     both at once. Within 5 s (real) of that:
     - B shows `archive-telemetry` at its LOS - 20 s (rebuilt, REQ-007);
     - `activity-invalid` alerts name B's `r1` and the listed `dr` (design.md §4.5);
-    - A still shows `archive-telemetry` at its LOS (an active contact isn't rebuilt).
+    - A still shows `archive-telemetry` at its LOS (an active contact isn't rebuilt);
+    - a `passplan.forecast.update` for the spacecraft (increment 5, REQ-055) projects B's
+      `archive-telemetry` at its LOS - 20 s and projects neither B's `r1` nor `dr`.
     Then A runs to its end: `dr` never starts, and A's `archive-telemetry` starts at LOS."""
     pid = content.new_id("ex-retire")
     content.write_procedure(
@@ -272,7 +293,7 @@ def test_tc06_executive_rebuilds_upcoming_marks_invalid_and_keeps_active_contact
         b_aos = simtime.now() + timedelta(hours=1)
         b = s.contact(b_aos, b_aos + timedelta(minutes=8), contact_type=t.contact_type)
         problems: list[str] = []
-        with kafka.Tap(*ex.TOPICS) as tap:
+        with kafka.Tap(*ex.TOPICS, names.FORECAST_TOPIC) as tap:
             seen = ex.Seen(tap, s.scid)
             s.publish([a, b])
             assert seen.wait(names.CONTACT_START, simtime.real_s(60), contact_id=a.contact_id), (
@@ -327,6 +348,23 @@ def test_tc06_executive_rebuilds_upcoming_marks_invalid_and_keeps_active_contact
                 )
                 if found is None:
                     problems.append(f"no activity-invalid alert for {what} within 5 s")
+            left = max(changed + REBUILT_WITHIN_S - time.monotonic(), 0.0)
+            refc = tap.first(
+                lambda r: (
+                    r.key == s.scid
+                    and r.type == names.FORECAST_UPDATE
+                    and r.received_mono >= changed
+                    and _reforecast(r, b.contact_id, want_b, ("r1", dr))
+                ),
+                left,
+            )
+            if refc is None:
+                problems.append(
+                    f"no forecast within 5 s with B's archive-telemetry at {want_b} and "
+                    "neither r1 nor dr projected"
+                )
+            else:
+                report.append(f"TC-06 B re-forecast after {refc.received_mono - changed:.2f} s")
             body_a = ex.contact(a.contact_id)
             got_a = _earliest(body_a, "archive-telemetry")
             if got_a is None or simtime.parse(str(got_a)) != a.los:
@@ -342,127 +380,3 @@ def test_tc06_executive_rebuilds_upcoming_marks_invalid_and_keeps_active_contact
     finally:
         content.remove_procedure(pid)
     assert not problems, "\n".join(problems)
-
-
-# ---------------------------------------------------------------------------------------------
-# passplan-executive's part, increment 6: the re-forecast.
-#
-# This test follows event-catalog.md §2.4
-# (`passplan.forecast.update.v1`: contacts[contact_id, activities[activity_id, kind,
-# projected_start, projected_end, or why it won't fit]]) and design.md §2.3's routes, and must
-# be reviewed against those details when they are written. Until increment 6 it fails at the
-# forecast route, before it changes anything.
-# It changes the tracked `content/templates/nominal.yaml` (tx-off from LOS - 30 s to LOS - 40 s)
-# and always puts the original bytes back (support/content.py backups).
-# ---------------------------------------------------------------------------------------------
-
-EXECUTIVE = names.EXECUTIVE
-NEW_TX_OFF_OFFSET_S = -40
-
-
-def _executive_items(path: str, name: str, **params: str) -> list[dict[str, Any]]:
-    with web.client(EXECUTIVE) as c:
-        resp = c.get(path, params=params)
-    assert resp.status_code == 200, (
-        f"passplan-executive GET {path} {params}: HTTP {resp.status_code}"
-    )
-    return admin.collection(resp.json(), name)
-
-
-def _contact_detail(contact_id: str) -> dict[str, Any]:
-    with web.client(EXECUTIVE) as c:
-        resp = c.get(f"/v1/contacts/{contact_id}")
-    assert resp.status_code == 200, f"GET /v1/contacts/{contact_id}: HTTP {resp.status_code}"
-    return resp.json()
-
-
-def _template_part(detail: dict[str, Any]) -> list[dict[str, Any]]:
-    """What a template fixes about each activity of a contact (not its progress)."""
-    keep = ("activity_id", "procedure_id", "arguments", "earliest_start")
-    return [
-        {k: a[k] for k in keep if k in a}
-        for a in detail.get("activities", [])
-        if a.get("kind", "template") == "template"
-    ]
-
-
-@pytest.mark.req("REQ-007")
-@pytest.mark.xfail(
-    strict=True,
-    reason="increment 6: passplan-executive's forecasts (design.md §4.8)",
-)
-def test_tc06_executive_revalidates_upcoming_and_keeps_active_contact(
-    content_guard: None,
-) -> None:
-    upcoming = _executive_items("/v1/contacts", "contacts", view="upcoming")
-    active = _executive_items("/v1/contacts", "contacts", view="active")
-    assert active, "TC-06 needs an active contact"
-    nominal = [c for c in upcoming if c.get("contact_type") == "nominal"]
-    assert nominal, "TC-06 needs an upcoming contact of type nominal"
-    target = nominal[0]
-    scid, target_id = str(target["scid"]), target["contact_id"]
-    active_id = active[0]["contact_id"]
-    active_before = _template_part(_contact_detail(active_id))
-    # Before anything is changed: without forecasts (increment 6) the test would change the
-    # demo's nominal template for nothing, and passplan-executive would rebuild every
-    # upcoming contact twice.
-    with web.client(EXECUTIVE) as c:
-        forecast = c.get(f"/v1/spacecraft/{scid}/forecast")
-    assert forecast.status_code == 200, (
-        f"GET /v1/spacecraft/{scid}/forecast: HTTP {forecast.status_code}"
-    )
-
-    pid = content.new_id("proc")
-    added: str | None = None
-    nominal_path = content.templates_dir() / "nominal.yaml"
-    original = nominal_path.read_text(encoding="utf-8")
-    body = yaml.safe_load(original)
-    for act in body["activities"]:
-        if act["procedure_id"] == "tx-off":
-            act["earliest_start"]["offset_s"] = NEW_TX_OFF_OFFSET_S
-    body["version"] = int(body["version"]) + 1
-    try:
-        with kafka.Tap(names.PROCEDURE_TOPIC, names.DYNAMIC_LIST_TOPIC) as tap:
-            content.write_procedure(pid)
-            assert tap.first(_of(names.PROCEDURE_UPDATE, pid), WITHIN_S), "procedure not published"
-            resp = admin.add(scid, pid, {}, reason="TC-06: uses a procedure about to be retired")
-            assert resp.status_code == 201, f"add: HTTP {resp.status_code}"
-            added = resp.json()["activity_id"]
-            assert tap.first(lists.is_change(scid, "add", added), WITHIN_S), "list not published"
-
-        with kafka.Tap(names.FORECAST_TOPIC) as ftap:
-            content.backup_and_replace(
-                "templates/nominal.yaml", yaml.safe_dump(body, sort_keys=False)
-            )
-            content.remove_procedure(pid)
-
-            def reforecast(r: kafka.Record) -> bool:
-                if r.key != scid or r.type != names.FORECAST_UPDATE:
-                    return False
-                contacts = {c.get("contact_id"): c for c in r.data.get("contacts", [])}
-                contact = contacts.get(target_id)
-                if contact is None:
-                    return False
-                acts = {a.get("activity_id"): a for a in contact.get("activities", [])}
-                tx_off = next((a for a in acts.values() if a.get("activity_id") == "tx-off"), None)
-                los = target.get("los")
-                if tx_off is None or los is None or "projected_start" not in tx_off:
-                    return False
-                expected = simtime.parse(los).timestamp() + NEW_TX_OFF_OFFSET_S
-                moved = abs(simtime.parse(tx_off["projected_start"]).timestamp() - expected) <= 2
-                invalid = added not in acts or "projected_start" not in acts[added]
-                return moved and invalid
-
-            fc = ftap.first(reforecast, WITHIN_S)
-            assert fc is not None, (
-                f"no forecast for {scid} within 5 s showing tx-off at LOS {NEW_TX_OFF_OFFSET_S} s "
-                f"and the activity using retired {pid} not projected"
-            )
-        assert _template_part(_contact_detail(active_id)) == active_before, (
-            f"active contact {active_id} changed with the template"
-        )
-    finally:
-        content.restore_backups()
-        content.remove_procedure(pid)
-        if added:
-            admin.remove(scid, added, reason="acceptance-test cleanup")
