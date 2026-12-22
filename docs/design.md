@@ -279,7 +279,8 @@ executions that use it within 5 s (real, REQ-007). 1,000 contacts must build wit
   (simulated, the approval lead time) before that contact's `contact.start`, or at once if
   the contact execution is built later. Without a grant by the deadline the alert
   `approval-missing` is raised. A grant or deny after the deadline, or a second decision, is
-  refused (409 `approval-closed`).
+  refused (409 `approval-closed`). An operator start of a hazardous activity without a valid grant for
+  the current contact, whether none came or it was denied, is refused with 409 `approval-missing`.
   - **Template activity:** the deadline is the activity's earliest start. Without a grant by
     then, the activity is cancelled with reason `approval-missing`; a deny cancels it at once
     with `approval-denied`. The deadline is absolute (lead decision D-27): both cancel the
@@ -702,7 +703,9 @@ REQ-064 states them as an interface requirement (TC-63). The `ignore-cancel` fau
 breaks the guarantee on purpose, to test how passplan-executive copes (TC-22); it is a demo
 fault, not a contradiction. At more than 15x, 2 s real is longer than the 30 s (simulated)
 watchdog, so a script that doesn't unwind may show a `task.stall` (`waiting_for` finish)
-before its `task.finish`; that is not a failure (REQ-031).
+before its `task.finish`; that is not a failure (REQ-031). Once that `task.finish` is published, anything the
+still-running script does (`ctx.send`, `ctx.prompt`) is dropped: nothing more is published for
+that execution, and the script is abandoned when it next yields.
 
 **The procedure API** (`ctx`). All times are simulated (simclock); a paused clock pauses
 every timeout.
