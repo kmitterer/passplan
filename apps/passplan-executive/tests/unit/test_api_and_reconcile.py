@@ -20,7 +20,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from passplan_executive import engine, reconcile
 from passplan_executive.api import faults_router, router
-from passplan_executive.domain import Catalog, Procedure, Spacecraft, Telemetry, Template
+from passplan_executive.domain import (
+    Catalog,
+    DynamicApproval,
+    Procedure,
+    Spacecraft,
+    Telemetry,
+    Template,
+)
 from passplan_executive.forecaster import Forecaster
 from service_kit.fakes import FakeRedis
 from service_kit.problem import install_problem_handlers
@@ -233,6 +240,32 @@ def test_contact_detail_and_unknown(built: tuple[Spacecraft, Catalog, engine.Ctx
     missing = client.get("/v1/contacts/C-101-0099")
     assert missing.status_code == 404
     assert missing.headers["content-type"].startswith("application/problem+json")
+
+
+@pytest.mark.req("REQ-023")
+def test_the_detail_shows_a_contacts_dynamic_approvals(
+    built: tuple[Spacecraft, Catalog, engine.Ctx],
+) -> None:
+    """A hazardous dynamic activity with an approval for this contact gets a row, so the
+    approval can be decided before the contact starts (BD-101)."""
+    sc, catalog, _ = built
+    first = sc.by_contact_id("C-101-0001")
+    assert first is not None
+    first.dynamic_approvals = [DynamicApproval("AP-1", "HZ", "tx-on", "denied")]
+    first.refusals["HZ"] = "approval-denied"
+    detail = _client(sc, catalog).get("/v1/contacts/C-101-0001").json()
+    row = detail["activities"][-1]
+    assert {k: row[k] for k in ("activity_id", "kind", "state", "hazardous")} == {
+        "activity_id": "HZ",
+        "kind": "dynamic",
+        "state": "planned",
+        "hazardous": True,
+    }
+    assert (row["approval_id"], row["approval"], row["reason"]) == (
+        "AP-1",
+        "denied",
+        "approval-denied",
+    )
 
 
 @pytest.mark.req("REQ-051")

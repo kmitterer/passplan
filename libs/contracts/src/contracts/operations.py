@@ -53,7 +53,12 @@ class ContactResumeNotice(ContactExecutionRef):
 
 
 class ApprovalRequest(ContactExecutionRef):
-    """``passplan.approval.request.v1``: grant or deny ``approval_id`` by ``deadline``."""
+    """``passplan.approval.request.v1``: grant or deny ``approval_id`` by ``deadline``.
+
+    For a hazardous template activity the deadline is its earliest start; for a hazardous
+    dynamic activity it is the contact's ``contact.start``, and the approval is for that
+    contact only (BD-101).
+    """
 
     approval_id: Id
     activity_id: Id

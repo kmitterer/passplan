@@ -31,8 +31,10 @@ from contracts import (
 )
 from passplan_executive import engine, forecast, operator_requests, store
 from passplan_executive.domain import (
+    APPROVAL_LEAD,
     Catalog,
     ContactExecution,
+    DynamicApproval,
     Procedure,
     Spacecraft,
     Telemetry,
@@ -1722,6 +1724,279 @@ def test_an_operator_start_of_a_hazardous_activity_needs_its_grant(
     sim.request(lambda ctx: operator_requests.grant(ctx, approval_id(sc), LEAD))
     sim.request(start)
     assert tasks_started(sim)[-1] == ("burn", AOS + timedelta(seconds=5))
+
+
+@pytest.mark.req("REQ-023")
+def test_a_template_deny_while_held_cancels_at_once(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    """``approvalDenied`` has no hold or pause guard (D-27)."""
+    sim = burn_run(sc, catalog, new_id)
+    sim.run(AOS + timedelta(seconds=5))
+    sim.request(lambda ctx: operator_requests.hold(ctx, CID, OPERATOR))
+    sim.request(lambda ctx: operator_requests.deny(ctx, approval_id(sc), LEAD))
+    burn = only_contact(sc).activity("burn")
+    assert burn is not None
+    assert (burn.state, burn.reason) == ("complete.cancelled", "approval-denied")
+    assert sim.of(events.ALERT_RAISE) == []
+
+
+# ---------------------------------------------------------------- dynamic approvals (BD-101)
+
+AOS2 = AOS + timedelta(hours=1)
+C2 = "C-101-0002"
+HZ = "HZ"
+
+
+def dynamic_burn_run(sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]) -> Sim:
+    """Two contacts; a hazardous dynamic activity ``HZ`` (thruster-burn) listed from T0."""
+    sim = Sim(sc, catalog, new_id, T0)
+    sim.schedule(schedule(contact(1, AOS), contact(2, AOS2)))
+    sim.lists(dynamic_list("thruster-burn", ids=[HZ]))
+    return sim
+
+
+def hz_requests(sim: Sim) -> list[Any]:
+    return [r for r in sim.of(events.APPROVAL_REQUEST) if r.activity_id == HZ]
+
+
+def hz_approval(sc: Spacecraft, contact_id: str = CID) -> Any:
+    found = only_contact(sc, contact_id).dynamic_approval(HZ)
+    assert found is not None
+    return found
+
+
+def hz_started(sim: Sim) -> list[datetime]:
+    return [t for a, t in tasks_started(sim) if a == HZ]
+
+
+def start_hz(contact_id: str = CID) -> Callable[[engine.Ctx], Any]:
+    return lambda ctx: operator_requests.start_activity(ctx, contact_id, HZ, OPERATOR)
+
+
+def decide(how: str, approval: str) -> Callable[[engine.Ctx], Any]:
+    fn = operator_requests.grant if how == "grant" else operator_requests.deny
+    return lambda ctx: fn(ctx, approval, LEAD)
+
+
+@pytest.mark.req("REQ-023")
+@pytest.mark.tc("TC-64")
+def test_a_hazardous_dynamic_activity_gets_one_request_per_contact(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = dynamic_burn_run(sc, catalog, new_id)
+    c1, c2 = only_contact(sc), only_contact(sc, C2)
+    sim.run(c1.start_at - APPROVAL_LEAD - timedelta(seconds=1))
+    assert hz_requests(sim) == []
+    sim.run(c2.start_at - APPROVAL_LEAD)
+    requests = hz_requests(sim)
+    assert [
+        (r.contact_id, r.contact_execution_id, r.procedure_id, r.deadline) for r in requests
+    ] == [
+        (CID, c1.contact_execution_id, "thruster-burn", c1.start_at),
+        (C2, c2.contact_execution_id, "thruster-burn", c2.start_at),
+    ]
+    assert sim.times(events.APPROVAL_REQUEST) == [
+        c1.start_at - APPROVAL_LEAD,
+        c2.start_at - APPROVAL_LEAD,
+    ]
+    assert len({r.approval_id for r in requests}) == 2
+    assert [a.approval_id for a in c2.dynamic_approvals] == [requests[1].approval_id]
+
+
+@pytest.mark.req("REQ-023")
+def test_an_activity_listed_after_the_request_time_waits_for_the_next_contact(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = Sim(sc, catalog, new_id, T0)
+    sim.schedule(schedule(contact(1, AOS), contact(2, AOS2)))
+    c1, c2 = only_contact(sc), only_contact(sc, C2)
+    sim.run(c1.start_at - APPROVAL_LEAD + timedelta(minutes=1))
+    sim.lists(dynamic_list("thruster-burn", ids=[HZ]))
+    sim.run(AOS + timedelta(seconds=90))
+    assert c1.dynamic_approvals == []
+    assert refused(sim, start_hz()) == "approval-missing"
+    sim.run(c2.start_at - APPROVAL_LEAD)
+    assert [r.contact_id for r in hz_requests(sim)] == [C2]
+    assert hz_started(sim) == []
+    assert sim.of(events.ALERT_RAISE) == []  # nothing was requested for contact 1
+
+
+@pytest.mark.req("REQ-023")
+def test_a_contact_built_late_requests_at_once_and_one_built_after_its_start_none(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = Sim(sc, catalog, new_id, AOS - timedelta(minutes=5))
+    sim.lists(dynamic_list("thruster-burn", ids=[HZ]))
+    sim.schedule(schedule(contact(1, AOS)))
+    sim.run(AOS - timedelta(minutes=5))
+    assert [
+        (r.deadline, t)
+        for r, t in zip(hz_requests(sim), sim.times(events.APPROVAL_REQUEST), strict=True)
+    ] == [(only_contact(sc).start_at, AOS - timedelta(minutes=5))]
+    late = Spacecraft("101")
+    sim = Sim(late, catalog, new_id, AOS - timedelta(minutes=1))
+    sim.lists(dynamic_list("thruster-burn", ids=[HZ]))
+    sim.schedule(schedule(contact(1, AOS)))
+    sim.run(AOS + timedelta(minutes=5))
+    assert hz_requests(sim) == []
+    assert only_contact(late).dynamic_approvals_requested
+    assert sim.of(events.ALERT_RAISE) == []  # nobody could have answered
+
+
+@pytest.mark.req("REQ-023")
+@pytest.mark.req("REQ-035")
+def test_a_granted_dynamic_activity_is_selected_in_that_contact(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = dynamic_burn_run(sc, catalog, new_id)
+    c1 = only_contact(sc)
+    sim.run(c1.start_at - timedelta(minutes=10))
+    granted = hz_approval(sc).approval_id
+    sim.request(decide("grant", granted))
+    assert hz_approval(sc).approval == "granted"
+    assert refused(sim, decide("deny", granted)) == "approval-closed"  # a second decision
+    sim.run(c1.stop_at + timedelta(seconds=1))
+    assert hz_started(sim) == [AOS + timedelta(seconds=80)]  # select: approved
+    assert [a.activity_id for a in sim.of(events.ACTIVITY_COMPLETE)] == [HZ]
+    assert hz_approval(sc).approval == "granted"  # it ran: nothing lapses
+    assert sim.of(events.ALERT_RAISE) == []
+    sim.run(AOS2)
+    assert [r.contact_id for r in hz_requests(sim)] == [CID]  # passed, so off the list
+    assert records(sim) == [("approval.grant", "lead-1")]
+
+
+@pytest.mark.req("REQ-023")
+@pytest.mark.req("REQ-035")
+def test_a_missing_dynamic_approval_alerts_and_the_activity_stays_listed(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = dynamic_burn_run(sc, catalog, new_id)
+    c1 = only_contact(sc)
+    sim.run(c1.start_at)
+    missed = hz_approval(sc)
+    assert missed.approval == "missing"  # ApprovalDeadline
+    alerts = sim.of(events.ALERT_RAISE)
+    assert [(a.code, a.severity, a.refs) for a in alerts] == [
+        (
+            "approval-missing",
+            "warning",
+            {"contact_id": CID, "activity_id": HZ, "approval_id": missed.approval_id},
+        )
+    ]
+    assert sim.times(events.ALERT_RAISE) == [c1.start_at]
+    assert refused(sim, decide("grant", missed.approval_id)) == "approval-closed"
+    sim.run(AOS + timedelta(seconds=90))
+    assert refused(sim, start_hz()) == "approval-missing"  # operatorStart: not approved
+    sim.run(c1.stop_at + timedelta(seconds=1))
+    assert hz_started(sim) == []
+    assert c1.refusals[HZ] == "approval-missing"
+    listed = sc.dynamic_activity(HZ)
+    assert listed is not None
+    assert listed.state == "listed"
+    assert len(sim.of(events.ALERT_RAISE)) == 1
+
+
+@pytest.mark.req("REQ-023")
+@pytest.mark.req("REQ-035")
+def test_a_denied_dynamic_activity_stays_listed_without_an_alert(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = dynamic_burn_run(sc, catalog, new_id)
+    c1 = only_contact(sc)
+    sim.run(c1.start_at - timedelta(minutes=10))
+    denied = hz_approval(sc).approval_id
+    sim.request(decide("deny", denied))
+    assert hz_approval(sc).approval == "denied"
+    listed = sc.dynamic_activity(HZ)
+    assert listed is not None
+    assert listed.state == "listed"
+    assert refused(sim, decide("grant", denied)) == "approval-closed"
+    sim.run(AOS + timedelta(seconds=90))
+    assert refused(sim, start_hz()) == "approval-missing"  # one code for a deny too (D-30)
+    sim.run(c1.stop_at + timedelta(seconds=1))
+    assert hz_started(sim) == []
+    assert c1.refusals[HZ] == "approval-denied"
+    assert sim.of(events.ALERT_RAISE) == []
+    assert records(sim) == [("approval.deny", "lead-1")]
+
+
+@pytest.mark.req("REQ-023")
+@pytest.mark.tc("TC-64")
+def test_a_grant_lapses_at_contact_stop_if_the_activity_did_not_run(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = dynamic_burn_run(sc, catalog, new_id)
+    assert sim.telemetry is not None
+    sim.telemetry["battery_soc"] = 40  # thruster-burn needs 50
+    c1, c2 = only_contact(sc), only_contact(sc, C2)
+    sim.run(c1.start_at - timedelta(minutes=10))
+    first = hz_approval(sc).approval_id
+    sim.request(decide("grant", first))
+    sim.run(c1.stop_at + timedelta(seconds=1))
+    assert hz_started(sim) == []
+    assert reason_code(c1.refusals[HZ]) == "constraint-false"
+    assert hz_approval(sc).approval == "lapsed"
+    sim.telemetry["battery_soc"] = 80
+    sim.run(c2.start_at - APPROVAL_LEAD)
+    second = hz_requests(sim)[-1]
+    assert (second.contact_id, second.approval_id != first) == (C2, True)
+    sim.run(AOS2 + timedelta(seconds=90))
+    assert refused(sim, start_hz(C2)) == "approval-missing"  # the grant didn't carry over
+    assert hz_started(sim) == []
+
+
+@pytest.mark.req("REQ-023")
+@pytest.mark.req("REQ-042")
+def test_a_retry_of_a_dynamic_task_keeps_its_grant(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = dynamic_burn_run(sc, catalog, new_id)
+    sim.run(only_contact(sc).start_at - timedelta(minutes=10))
+    sim.request(decide("grant", hz_approval(sc).approval_id))
+    task = prompting(sim, HZ, AOS + timedelta(seconds=100))
+    sim.request(lambda ctx: operator_requests.respond(ctx, "P-1", "retry", OPERATOR))
+    sim.hang.discard(HZ)
+    sim.run(AOS + timedelta(seconds=300))
+    assert len(task.executions) == 2
+    assert [e.task_id for e in sim.of(events.TASK_EXECUTE) if e.activity_id == HZ] == [
+        task.task_id,
+        task.task_id,
+    ]
+    assert task.result == "pass"
+    assert [r.contact_id for r in hz_requests(sim)] == [CID]  # no new request
+
+
+@pytest.mark.req("REQ-023")
+@pytest.mark.req("REQ-055")
+def test_the_forecast_projects_a_hazardous_dynamic_activity_only_where_granted(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = dynamic_burn_run(sc, catalog, new_id)
+    sim.run(only_contact(sc).start_at - timedelta(minutes=10))
+
+    def projected() -> list[list[tuple[str, str | None]]]:
+        fc = forecast.compute(sc, sim.catalog, sim.now)
+        return [
+            [(a.activity_id, a.approval) for a in c.activities if a.kind == "dynamic"]
+            for c in fc.contacts
+        ]
+
+    assert projected() == [[], []]
+    sim.request(decide("grant", hz_approval(sc).approval_id))
+    assert projected() == [[(HZ, "granted")], []]
+
+
+def test_dynamic_approvals_survive_a_reload(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = dynamic_burn_run(sc, catalog, new_id)
+    sim.run(only_contact(sc).start_at - timedelta(minutes=10))
+    row = store._contact_row(only_contact(sc))
+    assert row["dynamic_approvals_requested"] is True
+    reloaded = [DynamicApproval.from_json(a) for a in row["dynamic_approvals"]]
+    assert reloaded == only_contact(sc).dynamic_approvals
+    assert [a.approval for a in reloaded] == ["requested"]
 
 
 # ---------------------------------------------------------------- pause (BD-42, BD-44)

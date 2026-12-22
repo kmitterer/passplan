@@ -92,6 +92,7 @@ FAULTS_CLEARED = "faults-cleared"
 CANCEL_IGNORED = "cancel-ignored"
 # passplan-executive, operator requests and increment 6 rules (design.md §4.5, §4.9)
 APPROVAL_REQUESTED = "approval-requested"
+APPROVAL_LAPSED = "approval-lapsed"
 OPERATOR_ACTION = "operator-action"
 OPERATOR_REFUSED = "operator-refused"
 CONTACT_REQUESTED = "contact-requested"

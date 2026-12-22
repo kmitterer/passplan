@@ -186,6 +186,16 @@ TEMPLATE_ACTIVITY = Table(
             "checksPass",
         ),
         T("operatorCancel", "planned", "CancelCommand", "complete.cancelled"),
+        # The approval deadline is absolute: no hold or pause guard (D-27, REQ-023).
+        T("approvalMissing", "planned", "ApprovalDeadline", "complete.cancelled"),
+        T(
+            "approvalDenied",
+            "planned",
+            "ApprovalDecision",
+            "complete.cancelled",
+            flag("granted", False),
+            "not granted",
+        ),
         T("unresolved", "planned", "ContactStop", "complete.cancelled"),
         T("taskPassed", "executing", "TaskComplete", "complete.pass", result_is("pass")),
         T("taskFailed", "executing", "TaskComplete", "complete.fail", result_is("fail")),

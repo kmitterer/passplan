@@ -20,7 +20,8 @@ precedence, the first that applies wins (§4.9 settled with the verifier):
    ``task-running`` (one task at a time, REQ-032);
 6. ``activity-invalid``: its procedure doesn't exist;
 7. ``outside-window``: a dynamic activity outside the dynamic window;
-8. the pre-start checks (§4.4): ``approval-missing`` / ``approval-denied``,
+8. the pre-start checks (§4.4): ``approval-missing`` (no grant for this contact, or a
+   deny: one code, D-30),
    ``does-not-fit``, ``outside-scope``, ``constraint-false``.
 """
 
@@ -30,7 +31,13 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from contracts import ContactHoldNotice, ContactResumeNotice, OperatorActionRecord, events
+from contracts import (
+    ContactHoldNotice,
+    ContactResumeNotice,
+    OperatorActionRecord,
+    events,
+    format_time,
+)
 from service_kit import actions
 
 from passplan_executive import codes, engine
@@ -41,6 +48,7 @@ from passplan_executive.domain import (
     Activity,
     ContactExecution,
     DynamicActivity,
+    DynamicApproval,
     Spacecraft,
     Task,
 )
@@ -129,13 +137,20 @@ def _task_of_prompt(sc: Spacecraft, prompt_id: str) -> tuple[ContactExecution, T
     return None
 
 
+Approval = Activity | DynamicApproval
+"""A template activity (its approval is on it) or a dynamic approval of one contact."""
+
+
 def _activity_of_approval(
     sc: Spacecraft, approval_id: str
-) -> tuple[ContactExecution, Activity] | None:
+) -> tuple[ContactExecution, Approval] | None:
     for contact in sc.contacts.values():
         for activity in contact.activities:
             if activity.approval_id == approval_id:
                 return contact, activity
+        for approval in contact.dynamic_approvals:
+            if approval.approval_id == approval_id:
+                return contact, approval
     return None
 
 
@@ -403,52 +418,73 @@ def respond(ctx: Ctx, prompt_id: str, response: str, actor: Actor) -> ContactExe
 
 
 def grant(ctx: Ctx, approval_id: str, actor: Actor) -> ContactExecution:
-    """The Ops Lead grants a hazardous activity's approval (REQ-023)."""
-    contact, activity = _open_approval(ctx, approval_id)
-    activity.approval = "granted"
-    ctx.touch(contact)
-    ctx.fx.forecast = True
-    _record(
-        ctx,
-        actor,
-        "approval.grant",
-        approval_id=approval_id,
-        activity_id=activity.activity_id,
-        **_contact_refs(contact),
+    """The Ops Lead grants a hazardous activity's approval (REQ-023); a dynamic activity's
+    grant covers this contact only (BD-101)."""
+    contact, target = _open_approval(ctx, approval_id)
+    target.approval = "granted"
+    return _decided(
+        ctx, actor, "approval.grant", approval_id=approval_id, contact=contact, target=target
     )
-    return contact
 
 
 def deny(ctx: Ctx, approval_id: str, actor: Actor) -> ContactExecution:
-    """The Ops Lead denies it: the activity is cancelled, ``approval-denied`` (§4.5)."""
-    contact, activity = _open_approval(ctx, approval_id)
-    activity.approval = "denied"
-    activity.state = m.TEMPLATE_ACTIVITY.fire(activity.state, "CancelCommand")[1]
-    activity.result, activity.reason = "cancelled", APPROVAL_DENIED
+    """The Ops Lead denies it (§4.5): a template activity is cancelled at once,
+    ``approval-denied`` (``approvalDenied``, also while held or paused, D-27); a dynamic one
+    stays listed but isn't started in this contact, and no alert is raised (BD-101)."""
+    contact, target = _open_approval(ctx, approval_id)
+    target.approval = "denied"
+    if isinstance(target, Activity):
+        fired = m.TEMPLATE_ACTIVITY.fire(target.state, "ApprovalDecision", granted=False)
+        target.state = fired[1]
+        target.result, target.reason = "cancelled", APPROVAL_DENIED
+    return _decided(
+        ctx, actor, "approval.deny", approval_id=approval_id, contact=contact, target=target
+    )
+
+
+def _decided(
+    ctx: Ctx,
+    actor: Actor,
+    action: str,
+    *,
+    approval_id: str,
+    contact: ContactExecution,
+    target: Approval,
+) -> ContactExecution:
     ctx.touch(contact)
     ctx.fx.forecast = True
     _record(
         ctx,
         actor,
-        "approval.deny",
+        action,
         approval_id=approval_id,
-        activity_id=activity.activity_id,
+        activity_id=target.activity_id,
         **_contact_refs(contact),
     )
     return contact
 
 
-def _open_approval(ctx: Ctx, approval_id: str) -> tuple[ContactExecution, Activity]:
+def _open_approval(ctx: Ctx, approval_id: str) -> tuple[ContactExecution, Approval]:
+    """The approval, if it can still be decided: requested and before its deadline (a
+    template activity's earliest start, a dynamic one's ``contact.start``); else 409
+    ``approval-closed`` (§4.5, BD-101)."""
     found = _activity_of_approval(ctx.sc, approval_id)
     if found is None:
         raise NotFound("approval", approval_id)
-    contact, activity = found
-    if activity.approval != "requested" or activity.state != "planned":
+    contact, target = found
+    if isinstance(target, Activity):
+        deadline, what = target.earliest_start, f"activity is {m.top(target.state)}"
+        is_open = target.approval == "requested" and target.state == "planned"
+    else:
+        deadline, what = contact.start_at, f"contact is {contact.phase}"
+        is_open = target.approval == "requested" and contact.phase == "scheduled"
+    if not is_open or ctx.now >= deadline:
         raise Refused(
             codes.APPROVAL_CLOSED,
-            f"approval {approval_id} is {activity.approval}; activity is {m.top(activity.state)}",
+            f"approval {approval_id} is {target.approval}; {what}; deadline "
+            f"{format_time(deadline)}",
         )
-    return contact, activity
+    return contact, target
 
 
 # ---------------------------------------------------------------- selections

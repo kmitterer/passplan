@@ -61,7 +61,8 @@ class ContactList(BaseModel):
 
 
 class ActivityView(BaseModel):
-    """A template activity, or a dynamic activity that ran in this contact."""
+    """A template activity, or a dynamic activity that ran in this contact or has an
+    approval for it (BD-101)."""
 
     activity_id: str
     kind: Literal["template", "dynamic"]
@@ -74,8 +75,11 @@ class ActivityView(BaseModel):
     reason: str | None = None
     hazardous: bool = False
     approval_id: str | None = None
-    """A hazardous activity's approval, once requested (REQ-023)."""
-    approval: Literal["requested", "granted", "denied"] | None = None
+    """A hazardous activity's approval, once requested (REQ-023); a dynamic activity's is
+    for this contact only (BD-101)."""
+    approval: Literal["requested", "granted", "denied", "missing", "lapsed"] | None = None
+    """``missing``: the deadline passed without a decision; ``lapsed``: a dynamic grant
+    whose activity didn't run in this contact."""
 
 
 class PromptView(BaseModel):
@@ -218,11 +222,14 @@ def _detail(
         )
         for a in c.activities
     ]
+    ran: set[str] = set()
     for task in c.tasks:
         if task.kind != "dynamic":
             continue
+        ran.add(task.activity_id)
         listed = sc.dynamic_activity(task.activity_id)
         procedure = executive.catalog.procedures.get(task.procedure_id)
+        approval = c.dynamic_approval(task.activity_id)
         activities.append(
             ActivityView(
                 activity_id=task.activity_id,
@@ -233,6 +240,28 @@ def _detail(
                 state="complete" if task.complete else "executing",
                 result=task.result,
                 reason=task.reason,
+                hazardous=approval is not None,
+                approval_id=approval.approval_id if approval else None,
+                approval=approval.approval if approval else None,
+            )
+        )
+    for approval in c.dynamic_approvals:
+        if approval.activity_id in ran:
+            continue
+        listed = sc.dynamic_activity(approval.activity_id)
+        procedure = executive.catalog.procedures.get(approval.procedure_id)
+        activities.append(
+            ActivityView(
+                activity_id=approval.activity_id,
+                kind="dynamic",
+                procedure_id=approval.procedure_id,
+                arguments=listed.arguments if listed else {},
+                expected_duration_s=procedure.expected_duration_s if procedure else None,
+                state="planned",
+                reason=c.refusals.get(approval.activity_id),
+                hazardous=True,
+                approval_id=approval.approval_id,
+                approval=approval.approval,
             )
         )
     tasks = []
