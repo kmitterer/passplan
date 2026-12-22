@@ -7,7 +7,7 @@ of Mission Planning's schedule: in order, one at a time, each at its earliest st
 the one before finishes (TC-11), by publishing `task.execute` as passplan-executive will.
 Everything else is real: the demo procedures, command-control, ground and spacecraft.
 
-At 10x, 60x and while the speed changes (never above 60x), it checks:
+At 10x, 30x and while the speed changes (never above 30x, BD-99), it checks:
 
 - every activity begins no earlier than its time, with `step_count` from §6.2, advances
   through every step and finishes pass, `completed N steps`;
@@ -36,7 +36,7 @@ from support import cc, kafka, names, procs, rf, simtime
 pytestmark = [pytest.mark.spec("design §6.3")]
 
 TOL = cc.TOL_SIM_S
-CHANGING = [10, 60, 4, 30]
+CHANGING = [10, 30, 4, 20]
 STORAGE_LIMIT = 95  # §6.2: health-check's `storage_used_pct < 95`
 # Their step 1 is a command the spacecraft acknowledges at once (the transmitter is on).
 ROUND_TRIP_ACTIVITIES = ("no-operation", "tx-off")
@@ -65,7 +65,7 @@ def _at(a: Activity, c: rf.Contact) -> datetime:
 
 
 @pytest.mark.req("REQ-030", "REQ-031", "REQ-701", "REQ-702")
-@pytest.mark.parametrize("speed", ["10", "60", "changing"])
+@pytest.mark.parametrize("speed", ["10", "30", "changing"])
 def test_spec_nominal_contact_end_to_end(
     speed: str,
     cc_procs: procs.Procedures,

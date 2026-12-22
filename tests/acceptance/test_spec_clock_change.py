@@ -7,7 +7,7 @@ keeps the current anchor until `wall_anchor` and then switches, all at the same 
 `PUT /v1/clock` returns the new anchor; `GET /v1/clock` shows the old speed until it takes
 effect.
 
-For 1x -> 60x, 60x -> 1x, a pause at 60x and a resume at 60x:
+For 1x -> 30x, 30x -> 1x, a pause at 30x and a resume at 30x:
 
 - The PUT returns the new anchor (`sim_epoch`, `wall_anchor`, `speed`, `paused`,
   `clock_version`).
@@ -25,7 +25,11 @@ For 1x -> 60x, 60x -> 1x, a pause at 60x and a resume at 60x:
   application at once shows the new speed, pause state and clock_version, and any two
   agree as TC-50 requires (within 50 ms real; while paused, the same frozen time). Reading
   all of them at once, with no waiting, is what checks that they switched at the same
-  instant: at 60x an application 80 ms late is almost 5 s (simulated) off.
+  instant: at 30x an application 80 ms late is more than 2 s (simulated) off.
+
+A PUT that asks for the speed and pause state already in the latest anchor changes
+nothing: it returns that anchor and publishes nothing, so every application keeps its
+clock_version.
 """
 
 from __future__ import annotations
@@ -47,10 +51,10 @@ EARLY_APPS = ("sim-clock", "command-control")
 
 # (from speed, from paused) -> (to speed, to paused)
 CHANGES = [
-    pytest.param((1.0, False), (60.0, False), id="1x-to-60x"),
-    pytest.param((60.0, False), (1.0, False), id="60x-to-1x"),
-    pytest.param((60.0, False), (60.0, True), id="pause-at-60x"),
-    pytest.param((60.0, True), (60.0, False), id="resume-at-60x"),
+    pytest.param((1.0, False), (30.0, False), id="1x-to-30x"),
+    pytest.param((30.0, False), (1.0, False), id="30x-to-1x"),
+    pytest.param((30.0, False), (30.0, True), id="pause-at-30x"),
+    pytest.param((30.0, True), (30.0, False), id="resume-at-30x"),
 ]
 
 
@@ -208,4 +212,42 @@ def test_spec_a_clock_change_takes_effect_250_ms_later_everywhere_at_once(
                     f"{DELAY_REAL_S * 1000:.0f} ms after it is made it must be "
                     f"{low * 1000:.0f} to {high * 1000:.0f} ms (± {slack * 1000:.0f})"
                 )
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.parametrize("paused", [False, True], ids=["running", "paused"])
+def test_spec_a_put_that_changes_nothing_returns_the_latest_anchor(
+    paused: bool,
+    clients: dict[str, httpx.Client],
+    restore_clock: tuple[float, bool],
+) -> None:
+    """design.md §3: a PUT that asks for the speed and pause state already in the latest
+    anchor changes nothing: it returns that anchor and publishes nothing."""
+    simtime.set_speed(10, paused)
+    latest, _ = clock.latest_anchor()
+    assert latest is not None, f"no anchor on {config.CLOCK_TOPIC}"
+    resp = clock.put_clock(10, paused)
+    assert resp.is_success, f"PUT /v1/clock: HTTP {resp.status_code}"
+    returned, problems = _anchor_from(resp.json())
+    if returned is not None:
+        for field in ANCHOR_FIELDS:
+            if returned.raw_data[field] != latest.raw_data.get(field):
+                problems.append(
+                    f"PUT returned {field} {returned.raw_data[field]!r}, the latest anchor has "
+                    f"{latest.raw_data.get(field)!r}"
+                )
+    time.sleep(1.0)
+    after, _ = clock.latest_anchor()
+    if after is None or after.raw_data != latest.raw_data:
+        problems.append(
+            f"a new anchor was published: {None if after is None else after.raw_data} "
+            f"(the latest was {latest.raw_data})"
+        )
+    for app, c in clients.items():
+        v = clock.get_clock(c, app)
+        if v.clock_version != latest.clock_version:
+            problems.append(
+                f"{app} shows clock_version {v.clock_version}, the latest anchor has "
+                f"{latest.clock_version}"
+            )
     assert not problems, "\n".join(problems)

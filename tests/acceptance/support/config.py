@@ -54,8 +54,8 @@ CLOCK_EVENT_TYPE = "sim-clock.clock.set.v1"  # event-catalog.md §2.1
 KAFKA_DEPENDENTS: list[str] = APPS
 POSTGRES_DEPENDENTS: list[str] = ["passplan-executive", "passplan-administrator"]
 
-# design.md §3 / §2.3 / BD-94: PUT /v1/clock accepts 0 < speed <= 60.
-MAX_SPEED = 60
+# design.md §3 / §2.3 / BD-99: PUT /v1/clock accepts 0 < speed <= 30, the most tests use.
+MAX_SPEED = 30
 
 # Bounds on real-time waits, so that a failure is a failure and not a hang.
 HTTP_TIMEOUT_S = 2.0

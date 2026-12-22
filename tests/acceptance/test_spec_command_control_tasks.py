@@ -4,7 +4,7 @@
 behaviour in increment 3 (support/cc.py), and use their own procedures (support/procs.py).
 
 - begin, advance per verified step, finish pass; begin within 2 s (real) of execute; step
-  timing in simulated time at 1x, 10x, 30x and 60x; several executions of one spacecraft at
+  timing in simulated time at 1x, 10x and 30x; several executions of one spacecraft at
   once;
 - every row of "How an execution ends": run returns early, more steps than `STEPS`, an
   uncaught `StepFailed`, any other exception, cancel while requested, running and
@@ -86,7 +86,7 @@ def _timing(problems: list[str], what: str, got: float, expected: float) -> None
 
 
 @pytest.mark.req("REQ-030", "REQ-031", "REQ-702")
-@pytest.mark.parametrize("speed", [1, 10, 30, 60])
+@pytest.mark.parametrize("speed", [1, 10, 30])
 def test_spec_pass_with_begin_advance_finish_at_speed(
     speed: float, scid: str, cc_procs: procs.Procedures, restore_clock: tuple[float, bool]
 ) -> None:

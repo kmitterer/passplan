@@ -1,4 +1,4 @@
-"""TC-50 (REQ-702): the clock is set to 1x, 10x and 60x, then paused. Every application agrees
+"""TC-50 (REQ-702): the clock is set to 1x, 10x and 30x, then paused. Every application agrees
 on the simulated time to within 50 ms (real). Nothing starts while the clock is paused.
 
 How agreement is measured. Each application's `GET /v1/clock` (design.md §3) is read with
@@ -33,7 +33,7 @@ from support import http as web
 
 pytestmark = [pytest.mark.tc("TC-50"), pytest.mark.req("REQ-702")]
 
-SPEEDS = [1, 10, 60]
+SPEEDS = [1, 10, 30]
 TOLERANCE_REAL_S = 0.050  # TC-50
 ROUNDING_SIM_S = 0.001  # times carry milliseconds (design.md §2.4)
 PROPAGATION_S = 10.0  # bound on waiting for every application to take a new anchor
@@ -184,7 +184,7 @@ def test_tc50_every_application_follows_the_published_anchor(
     clients: dict[str, httpx.Client], restore_clock, report: list[str]
 ) -> None:
     """Each application's sim_time matches the latest `sim-clock.clock.set.v1` anchor on
-    `sim-clock.clock.v1` (design.md §3 formula), at 1x, 10x, 60x and paused."""
+    `sim-clock.clock.v1` (design.md §3 formula), at 1x, 10x, 30x and paused."""
     problems: list[str] = []
     for speed, paused in [(s, False) for s in SPEEDS] + [(config.MAX_SPEED, True)]:
         _set_clock(speed, paused)
@@ -257,11 +257,23 @@ def test_tc50_every_application_follows_the_published_anchor(
     assert not problems, "\n".join(problems)
 
 
-@pytest.mark.parametrize("bad_speed", [61, 60.5, 600, 0, -1])
+def test_tc50_put_clock_accepts_exactly_the_maximum_speed(
+    clients: dict[str, httpx.Client], restore_clock
+) -> None:
+    """design.md §3 (BD-99): PUT /v1/clock accepts 0 < s <= 30, so exactly 30 is accepted
+    and every application runs at 30x."""
+    resp = clock.put_clock(config.MAX_SPEED, paused=False)
+    assert resp.is_success, f"PUT /v1/clock speed={config.MAX_SPEED}: HTTP {resp.status_code}"
+    _set_clock(config.MAX_SPEED, paused=False)
+    _wait_for_everyone(clients, config.MAX_SPEED, paused=False)
+
+
+@pytest.mark.parametrize("bad_speed", [30.5, 31, 60, 600, 0, -1])
 def test_tc50_put_clock_refuses_speed_out_of_range(
     bad_speed: float, clients: dict[str, httpx.Client], restore_clock
 ) -> None:
-    """design.md §3: PUT /v1/clock accepts 0 < s <= 60 and refuses anything else with 422.
+    """design.md §3 (BD-99): PUT /v1/clock accepts 0 < s <= 30 and refuses anything else
+    with 422.
     Errors are RFC 9457 problem+json (§2.3). A refused request changes nothing."""
     before = {app: clock.get_clock(c, app) for app, c in clients.items()}
     resp = clock.put_clock(bad_speed, paused=False)

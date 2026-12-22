@@ -106,7 +106,7 @@ def run_until(target: datetime, max_real_s: float, fast: float = config.MAX_SPEE
 
 
 def advance_to(target: datetime, then_speed: float, max_real_s: float = 600.0) -> None:
-    """Run the clock at 60x (the most test-cases.md §1 allows) until `target`, then set
+    """Run the clock at 30x (the most test-cases.md §1 allows, BD-99) until `target`, then set
     `then_speed`. Does nothing but set the speed if `target` has passed. Fails if that would
     take longer than `max_real_s` (real). The caller restores the clock (`restore_clock`)."""
     current = now()
@@ -149,7 +149,7 @@ def real_s(sim_s: float, slowest: float | None = None) -> float:
 class SpeedCycle:
     """Changes the clock speed in a fixed cycle while it is active, at moments that have
     nothing to do with what the test is doing ("arbitrary", but repeatable: test-cases.md §1
-    allows random values only in TC-62). Never above 60x."""
+    allows random values only in TC-62). Never above 30x (BD-99)."""
 
     def __init__(self, speeds: list[float], period_real_s: float = 1.3) -> None:
         assert all(0 < s <= config.MAX_SPEED for s in speeds)

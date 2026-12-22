@@ -4,9 +4,9 @@ schedule from then to the end of the next day, writes the next day's load file a
 `spc-load` activity.
 
 Reaching 12:00. If simulated time is before the scenario's first 12:00, the clock runs at
-60x until 2 simulated minutes before it, then at 10x (test-cases.md §1's speed, so the 2 s
+30x until 2 simulated minutes before it, then at 10x (test-cases.md §1's speed, so the 2 s
 tolerance on event times means what it says) until 12:00 and the events are out; then the
-clock is put back as it was. From a fresh scenario (00:00) that is about 12 min real: these
+clock is put back as it was. From a fresh scenario (00:00) that is about 24 min real: these
 checks are marked `slow` (deselect with `-m "not slow"`). If 12:00 has already passed, the
 latest daily cycle is checked from what is on the topics and on disk, without waiting.
 
@@ -47,7 +47,7 @@ pytestmark = [
     pytest.mark.slow,
 ]
 
-MAX_REAL_S = 15 * 60.0
+MAX_REAL_S = 30 * 60.0
 EVENTS_WAIT_S = 60.0
 
 

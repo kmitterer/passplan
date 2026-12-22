@@ -30,7 +30,7 @@ from typing import Any
 
 import pytest
 
-from support import cc, kafka, names, planning, procs, rf, simtime
+from support import cc, config, kafka, names, planning, procs, rf, simtime
 
 pytestmark = [pytest.mark.spec("design §6.4")]
 
@@ -180,9 +180,9 @@ def test_spec_set_telemetry_rejects_what_it_cannot_set(stack_ready: None) -> Non
 
 @pytest.mark.req("REQ-701", "REQ-702")
 def test_spec_storage_grows_and_stops_at_100(restore_clock: tuple[float, bool]) -> None:
-    """Storage grows 0.0005 per simulated second (checked over about 300 s at 60x) and stops
+    """Storage grows 0.0005 per simulated second (checked over about 150 s at 30x) and stops
     at 100."""
-    simtime.set_speed(60)
+    simtime.set_speed(config.MAX_SPEED)
     scid = rf.quiet_scid(600)
     original = rf.vehicle(scid)["storage_used_pct"]
     t_orig = simtime.now()
@@ -203,7 +203,7 @@ def test_spec_storage_grows_and_stops_at_100(restore_clock: tuple[float, bool]) 
                 f"expected {lo:.3f} to {hi:.3f}"
             )
         rf.set_telemetry(scid, {"storage_used_pct": 99.98})
-        time.sleep(1.5)  # 90 s simulated: 0.045 more than fills it from 99.98
+        time.sleep(3.0)  # 90 s simulated: 0.045 more than fills it from 99.98
         full = rf.vehicle(scid)["storage_used_pct"]
         if full != 100:
             problems.append(f"storage {full!r} after 90 s from 99.98, expected 100")

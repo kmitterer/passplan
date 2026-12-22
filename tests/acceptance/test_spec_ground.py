@@ -5,7 +5,7 @@ the tests' own (`zz-test-…`, support/rf.py `StandIn`), so the scenario's space
 Mission Planning's schedules are untouched. They check:
 
 - `signal.acquire` at AOS and `signal.lose` at LOS (scid, contact_id, antenna, time), once
-  each, at 1x, 10x, 60x and while the speed changes; `GET /v1/links` while the link is up;
+  each, at 1x, 10x, 30x and while the speed changes; `GET /v1/links` while the link is up;
 - a contact learned after AOS is acquired at once, one dropped by a newer snapshot is lost
   at once; the same snapshot again, or a newer one with the same contact, signals nothing;
 - the link is [AOS, LOS) by simulated time: an uplink at AOS + 0 gets through, one at LOS
@@ -37,7 +37,7 @@ from support import http as web
 pytestmark = [pytest.mark.spec("design §6.5")]
 
 TOL = cc.TOL_SIM_S
-CHANGING = [10, 60, 3, 30]
+CHANGING = [10, 30, 3, 20]
 
 
 def _signals(t: kafka.Tap, scid: str) -> list[kafka.Record]:
@@ -94,7 +94,7 @@ def _link_problems(scid: str, c: rf.Contact | None) -> list[str]:
 
 
 @pytest.mark.req("REQ-701", "REQ-702")
-@pytest.mark.parametrize("speed", ["1", "10", "60", "changing"])
+@pytest.mark.parametrize("speed", ["1", "10", "30", "changing"])
 def test_spec_signals_at_aos_and_los(
     speed: str, standins: list[rf.StandIn], restore_clock: tuple[float, bool]
 ) -> None:
