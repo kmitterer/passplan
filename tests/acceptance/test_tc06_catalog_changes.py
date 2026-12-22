@@ -7,9 +7,8 @@ Increment 2 has the catalog side (design.md §13): passplan-administrator publis
 change and the retirement within 5 s (real) of the file change, and its API reflects them in
 the same time. Increment 4 has passplan-executive's checks (design.md §4.2, §4.8): upcoming
 contacts rebuilt, activities naming the retired procedure marked invalid with an
-`activity-invalid` alert, the active contact left as it is. The re-forecast needs
-increment 6 (forecasts, design.md §4.8), so that test is marked `xfail(strict=True)`: it
-must fail until then, and passing early is reported as a failure.
+`activity-invalid` alert, the active contact left as it is. Increment 5 has the re-forecast
+(forecasts, design.md §4.8); it was `xfail(strict=True)` until then.
 
 How the 5 s is measured: from the moment the change is complete on disk (one atomic rename
 into the mounted `content/` folder, support/content.py) to the moment the event reaches a
@@ -345,12 +344,12 @@ def test_tc06_executive_rebuilds_upcoming_marks_invalid_and_keeps_active_contact
 
 
 # ---------------------------------------------------------------------------------------------
-# passplan-executive's part, increment 6: the re-forecast.
+# passplan-executive's part, increment 5: the re-forecast.
 #
 # This test follows event-catalog.md §2.4
 # (`passplan.forecast.update.v1`: contacts[contact_id, activities[activity_id, kind,
 # projected_start, projected_end, or why it won't fit]]) and design.md §2.3's routes, and must
-# be reviewed against those details when they are written. Until increment 6 it fails at the
+# be reviewed against those details when they are written. Without forecasts it fails at the
 # forecast route, before it changes anything.
 # It changes the tracked `content/templates/nominal.yaml` (tx-off from LOS - 30 s to LOS - 40 s)
 # and always puts the original bytes back (support/content.py backups).
@@ -387,10 +386,6 @@ def _template_part(detail: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 @pytest.mark.req("REQ-007")
-@pytest.mark.xfail(
-    strict=True,
-    reason="increment 6: passplan-executive's forecasts (design.md §4.8)",
-)
 def test_tc06_executive_revalidates_upcoming_and_keeps_active_contact(
     content_guard: None,
 ) -> None:
@@ -403,7 +398,7 @@ def test_tc06_executive_revalidates_upcoming_and_keeps_active_contact(
     scid, target_id = str(target["scid"]), target["contact_id"]
     active_id = active[0]["contact_id"]
     active_before = _template_part(_contact_detail(active_id))
-    # Before anything is changed: without forecasts (increment 6) the test would change the
+    # Before anything is changed: without forecasts (increment 5) the test would change the
     # demo's nominal template for nothing, and passplan-executive would rebuild every
     # upcoming contact twice.
     with web.client(EXECUTIVE) as c:

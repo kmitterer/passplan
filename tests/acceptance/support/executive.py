@@ -166,6 +166,79 @@ STUBBORN = _HEADER + textwrap.dedent(
 ).lstrip("\n")
 
 
+# Increment 5 (design.md §4.8): the watchdog, prompts and the UI's step progress.
+PROMPT_TEXT = "Acceptance test prompt: carry on?"
+FAILED_PROMPT_TEXT = "Acceptance test prompt after a failed step: carry on?"
+NEVER = "zz_never == 1"  # a condition that never holds: no telemetry has that name (§6.3)
+
+# Step 1 at once, then quiet for `sleep_s` (simulated; default an hour), then step 2: no
+# progress meanwhile, so the watchdog flags it after 30 s (REQ-031).
+PAUSE = _HEADER + textwrap.dedent(
+    """
+    STEPS = 2
+
+
+    async def run(ctx, args):
+        await ctx.send("GEP_CHECK")
+        await ctx.sleep(float(args.get("sleep_s", 3600)))
+        await ctx.send("GEP_CHECK")
+    """
+).lstrip("\n")
+
+# Step 1, then a prompt (never answered in increment 5: the task waits for its bound).
+PROMPT = _HEADER + textwrap.dedent(
+    f"""
+    STEPS = 2
+
+
+    async def run(ctx, args):
+        await ctx.send("GEP_CHECK")
+        await ctx.prompt({PROMPT_TEXT!r})
+    """
+).lstrip("\n")
+
+# Step 1 fails (its condition never holds within 1 s), then a prompt: `failed_step` 1.
+FAILED_PROMPT = _HEADER + textwrap.dedent(
+    f"""
+    STEPS = 2
+
+
+    async def run(ctx, args):
+        try:
+            await ctx.wait_for({NEVER!r}, 1)
+        except ctx.StepFailed:
+            await ctx.prompt({FAILED_PROMPT_TEXT!r})
+    """
+).lstrip("\n")
+
+# Step 1 fails and isn't caught: `task.finish` fail, `failed_step` 1, message
+# "condition not met within 1 s" (§6.3).
+FAIL = _HEADER + textwrap.dedent(
+    f"""
+    STEPS = 1
+
+
+    async def run(ctx, args):
+        await ctx.wait_for({NEVER!r}, 1)
+    """
+).lstrip("\n")
+
+# Five steps, `sleep_s` (default 15 s simulated, under the watchdog's 30 s) apart.
+STEP_COUNT = 5
+STEPS5 = _HEADER + textwrap.dedent(
+    f"""
+    STEPS = {STEP_COUNT}
+
+
+    async def run(ctx, args):
+        for i in range(STEPS):
+            if i:
+                await ctx.sleep(float(args.get("sleep_s", 15)))
+            await ctx.send("GEP_CHECK")
+    """
+).lstrip("\n")
+
+
 @dataclass(frozen=True)
 class ProcSpec:
     scope: str
@@ -183,6 +256,12 @@ PROCS: dict[str, ProcSpec] = {
     "long": ProcSpec("spacecraft", 600),
     "con": ProcSpec("spacecraft", 10, (CONSTRAINT,)),
     "stubborn": ProcSpec("spacecraft", 10, script=STUBBORN),
+    # increment 5
+    "pause": ProcSpec("spacecraft", 60, script=PAUSE),
+    "prompt": ProcSpec("spacecraft", 20, script=PROMPT),
+    "fprompt": ProcSpec("spacecraft", 20, script=FAILED_PROMPT),
+    "fail": ProcSpec("spacecraft", 10, script=FAIL),
+    "steps": ProcSpec("spacecraft", 120, script=STEPS5),
 }
 
 
