@@ -60,8 +60,11 @@ services:
     environment:
       <<: *app-env
       REDIS_PASSWORD: ${REDIS_PASSWORD_PASSPLAN_UI:?set in deploy/compose/.env}
+      EXECUTIVE_URL: http://passplan-executive:8080
     depends_on:
       <<: *infra-ready
+      passplan-executive:
+        condition: service_healthy
     deploy:
       resources:
         limits: {cpus: "0.25", memory: 160M}

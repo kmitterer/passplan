@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Upcoming contacts{% endblock %}
+{% block main %}
+<h1>Upcoming contacts</h1>
+<form class="filter" method="get" action="/upcoming">
+  <label>SCID <select name="scid"><option value="">all</option>{% for s in scids %}<option value="{{ s }}"{% if s == scid %} selected{% endif %}>{{ s }}</option>{% endfor %}</select></label>
+  <span class="range">{% if start %}{{ start|hm }}{% endif %} to {% if end %}{{ end|hm }}{% endif %}</span>
+  <button type="submit">Show</button>
+</form>
+<section id="upcoming" hx-get="/fragments/upcoming{% if query %}?{{ query }}{% endif %}" hx-trigger="sse:upcoming" hx-swap="innerHTML">
+{% include "_upcoming.html" %}
+</section>
+{% endblock %}

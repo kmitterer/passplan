@@ -975,6 +975,7 @@ def m_top(state: str) -> str:
 
 
 @pytest.mark.req("REQ-052")
+@pytest.mark.tc("TC-43")
 def test_a_finished_contact_is_deleted_seven_simulated_days_after_it_stopped(
     sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
 ) -> None:

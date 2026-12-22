@@ -76,7 +76,6 @@ CONTACT_DELETED = "contact-deleted"
 FORECAST_PUBLISHED = "forecast-published"
 FORECAST_NOT_PUBLISHED = "forecast-not-published"
 # passplan-ui (design.md §7)
-VIEW_LOADED = "view-loaded"
 VIEW_NOT_LOADED = "view-not-loaded"
 TRANSITION_REFUSED = "transition-refused"
 STATE_LOADED = "state-loaded"

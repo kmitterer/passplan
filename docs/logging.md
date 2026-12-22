@@ -127,10 +127,11 @@ A new field is added here first. IDs are strings in every application, including
 | `event.action` | Level | When |
 |---|---|---|
 | `state-loaded` | info | The UI's Redis cache was filled from passplan-executive's API at start-up |
-| `view-loaded` | debug | A screen or fragment was rendered |
-| `view-not-loaded` | warn | A screen couldn't be rendered (passplan-executive or Redis unreachable); the page says so |
-| `event-ignored` | warn | An event the UI can't read |
-| `cache-not-written` | warn | A Redis write failed; the next event or reload repairs it |
+| `view-not-loaded` | warn | A screen couldn't be rendered (passplan-executive or Redis unreachable; the page says so), the start-up load failed (retried every 1 to 2 s), or an event couldn't be applied because passplan-executive didn't answer |
+
+Requests are logged as `request-handled` by the shared middleware; `/events` streams are
+logged once, when they end. Events the UI can't read are logged by the shared consumer as
+`event-ignored` (`invalid-envelope` or `handler-failed`).
 
 **Never logged:** passwords, tokens, connection strings, request or event bodies, and the
 values of procedure arguments (their names are fine). The shared logger accepts only the
