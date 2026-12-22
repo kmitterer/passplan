@@ -64,7 +64,7 @@ The **Nominal contact** has the template in CONOPS §4.3: `gep-check` at AOS −
 | TC-19 | An `spc-load` is still listed after its day has ended | Never starts in automated, manual or held; shown as expired; not in the forecast | REQ-027 |
 | TC-20 | An `spc-load` is listed and no contact is left before its day starts | One alert and one contact request, with SCID, reason and time window | REQ-012, REQ-045 |
 | TC-21 | Two contacts of one spacecraft on different antennas, 60 s apart | The first's teardown and the second's setup run at the same time, and neither is delayed | REQ-032 |
-| TC-22 | As TC-21, but the first contact's spacecraft task never confirms its cancel at LOS | The second contact's ground tasks run. Its spacecraft tasks don't start, an operator's start is refused, and an alert is raised. Once the confirmation arrives they start late if they still fit | REQ-028 |
+| TC-22 | As TC-21, but the first contact's spacecraft task confirms its cancel only after the first contact's `contact.stop` (corrected 2026-12-22) | The second contact's ground tasks run. Its spacecraft tasks don't start, an operator's start is refused, and an alert is raised. Once the confirmation arrives they start late if they still fit | REQ-028 |
 
 ## 4. Failures and prompts
 
@@ -72,14 +72,14 @@ The **Nominal contact** has the template in CONOPS §4.3: `gep-check` at AOS −
 |---|---|---|---|
 | TC-23 | `health-check` fails at step 3 | `task.complete` carries fail, step 3 and the message; the UI shows it. The next activity starts. Grade fail | REQ-031, REQ-033, REQ-047 |
 | TC-24 | A dynamic activity fails | Not started again automatically in this contact; the next one runs; it is tried in the next contact. An operator can start it by hand in this one | REQ-035, REQ-037 |
-| TC-25 | command-control goes quiet for 31 s: before `task.begin`, between steps, and after `task.cancel` | One `task.stall` each, with `waiting_for` begin, advance and finish. When it carries on, one `task.recover`. The task doesn't fail | REQ-031 |
+| TC-25 | command-control goes quiet for 31 s: before `task.begin`, between steps, and after `task.cancel` | One `task.stall` each, with `waiting_for` begin, advance and finish. When it carries on, one `task.recover`. No task fails because of the stall; the one being cancelled completes as cancelled (corrected 2026-12-22) | REQ-031 |
 | TC-26 | A procedure prompts and the operator answers retry | The old execution is cancelled. Only after its `task.finish` does a new one start, with a new execution ID. Nothing else starts meanwhile | REQ-042 |
 | TC-27 | As TC-26, answered cancel | Task completes as cancelled and the next activity starts | REQ-042 |
 | TC-28 | A retry that can't finish in time; then one that runs out of time while the old execution is being cancelled | First: refused with the reason, and the prompt stays open. Second: the task completes as cancelled | REQ-042 |
 | TC-29 | A prompt is never answered | No stall. The task is cancelled at its bound | REQ-031, REQ-039, REQ-042 |
 | TC-30 | A result arrives for an execution that has been replaced by a retry | Ignored; the current execution isn't affected | REQ-031 |
 | TC-31 | The ground link never comes up | Contact times don't move. Spacecraft tasks fail or are cancelled with reasons. Grade fail. Unfinished dynamic activities stay on the list | REQ-036, REQ-047, REQ-704 |
-| TC-32 | The link drops 2 minutes before LOS | As TC-31 for the tasks after the drop; earlier passes are kept | REQ-036, REQ-047, REQ-704 |
+| TC-32 | The link drops 2 minutes before LOS | As TC-31 for the spacecraft tasks after the drop (ground tasks may still pass); earlier passes are kept (corrected 2026-12-22) | REQ-036, REQ-047, REQ-704 |
 
 ## 5. Operator control
 
