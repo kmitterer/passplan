@@ -151,7 +151,9 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
   `wall_anchor` and then switches, so all switch at the same instant although the event
   reaches them up to tens of milliseconds apart. Without this, an anchor arriving 80 ms late
   at 60x moves a timer by almost 5 s simulated. `PUT /v1/clock` returns the new anchor;
-  `GET /v1/clock` shows the old speed until it takes effect.
+  `GET /v1/clock` shows the old speed until it takes effect. A `PUT` that asks for the speed and pause
+  state already in the latest anchor changes nothing: it returns that anchor and publishes
+  nothing.
 - sim-clock keeps the anchor in Redis and publishes it again when it restarts, so time
   continues rather than jumping.
 - `GET /v1/clock` on every application returns its own view: `sim_time`, `speed`,
@@ -688,6 +690,9 @@ from the offsets saved in Redis (ADR 0008).
   arrives 35 ms late moves a timer by 2 s simulated. Consumers therefore wait at most 20 ms
   real for new events (`fetch_max_wait_ms`), producers send at once, and the RF round trip
   must stay under 300 ms real. This is a latency fix, not a looser tolerance.
+- **spacecraft at 60x** sends a tick's frames without waiting for each in turn and saves
+  every changed vehicle in one Redis pipeline, so frames stay on time with all twelve
+  vehicles transmitting (a frame period is 33 ms real at 60x).
 - **The stand-in for passplan-executive** in the acceptance tests is replaced in increment 4,
   when passplan-executive runs contacts itself. Tests that move the clock far must stay within
   the scenario's three days of visibilities.
