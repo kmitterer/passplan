@@ -43,6 +43,7 @@ QUIET_REAL_S = 2.0  # real: how long to watch for events that must not come
 FINISH_SIM_S = 60.0  # simulated: a bound on waiting for a short script to finish
 TOL = cc.TOL_SIM_S
 CANCEL_WITHIN_REAL_S = cc.UNWIND_REAL_S + cc.MESSAGE_ALLOWANCE_REAL_S
+STILL_READY_REAL_S = 15.0  # real: command-control is expected to stay ready
 CAUGHT = "caught step 2: condition not met within 2 s"  # `recover`, numbers as {:g} (§6.6)
 
 
@@ -168,6 +169,13 @@ ENDINGS: dict[str, dict[str, Any]] = {
     ),
     "raises": dict(
         result="fail", message="script error: ZzTestBoom", step=1, step_count=2, advances=[1]
+    ),
+    "raises-base": dict(
+        result="fail",
+        message="script error: ZzTestBaseBoom",
+        step=1,
+        step_count=2,
+        advances=[1],
     ),
     "bad-condition": dict(
         result="fail",
@@ -545,16 +553,19 @@ def test_spec_duplicate_execute_is_ignored_in_any_state(
 def test_spec_invalid_task_events_are_skipped(
     scid: str, cc_procs: procs.Procedures, speed10: None
 ) -> None:
-    """A `task.execute` that doesn't validate (no `procedure_id`; an `execution_id` that is
-    not an ID; not JSON at all) is logged at warn with `event-rejected` and skipped: nothing
-    is published for it, and a valid `task.execute` with the same `execution_id` then runs."""
+    """A `task.execute` whose payload doesn't validate (no `procedure_id`; an `execution_id`
+    that is not an ID) is logged at warn with `event-rejected` (logging.md §3.1: "an event's
+    payload doesn't validate") and skipped; a message that isn't an event at all is skipped
+    too. Nothing is published for them, and a valid `task.execute` with the same
+    `execution_id` then runs."""
     exe = cc.Execution(scid, cc_procs["pass-ground"])
     bad_id = cc.Execution(scid, cc_procs["pass-ground"], execution_id="zz test/not an id!")
     no_proc = exe.execute_event()
     del no_proc["data"]["procedure_id"]
     with cc.tap() as t:
         kafka.publish(names.TASK_TOPIC, scid, no_proc)
-        kafka.publish(names.TASK_TOPIC, scid, bad_id.execute_event())
+        bad_event = bad_id.execute_event()
+        kafka.publish(names.TASK_TOPIC, scid, bad_event)
         kafka.publish_raw(names.TASK_TOPIC, scid, b"zz-test: not an event")
         time.sleep(QUIET_REAL_S)
         early = cc.events(t, exe) + cc.events(t, bad_id)
@@ -563,14 +574,14 @@ def test_spec_invalid_task_events_are_skipped(
     problems += cc.lifecycle_problems(
         recs, exe, result="pass", message="completed 2 steps", step=2, step_count=2, advances=[1, 2]
     )
+    ids = {no_proc["id"], bad_event["id"]}
     rejected = [
         x
-        for x in logs.entries(names.COMMAND_CONTROL)
-        if "event-rejected" in (x.get("event.action"), x.get("event.reason"))
-        and x.get("log.level") == "warn"
+        for x in logs.with_code(logs.entries(names.COMMAND_CONTROL), "event-rejected")
+        if x.get("log.level") == "warn" and x.get("labels.cloudevent_id") in ids
     ]
-    if len(rejected) < 3:
-        problems.append(f"{len(rejected)} warn log lines with event-rejected, expected at least 3")
+    if len(rejected) != 2:
+        problems.append(f"{len(rejected)} warn log lines with event-rejected, expected 2")
     assert not problems, "\n".join(problems)
 
 
@@ -747,4 +758,62 @@ def test_spec_restart_interrupts_executions_and_continues_the_topic(
         )
         if len(cc.events(t, done)) != n_done:
             problems.append("an execution finished before the restart published again")
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.req("REQ-031")
+@pytest.mark.destructive
+def test_spec_script_raising_system_exit_fails_only_its_execution(
+    scid: str, cc_procs: procs.Procedures, speed10: None
+) -> None:
+    """A script that raises `SystemExit` is "any other exception" (§6.3): its execution
+    finishes as fail, `script error: SystemExit`, step 1. command-control carries on: the
+    container isn't restarted and another execution, running at the time, is not
+    interrupted (it is cancelled at the end). Destructive because, if command-control lets
+    `SystemExit` through, the process stops."""
+    exiting = cc.Execution(scid, cc_procs["raises-exit"])
+    other = cc.Execution(scid, cc_procs["sleeper"], arguments={"sleep_s": 3600})
+    reason = "zz-test cancel after SystemExit"
+    started_at = compose.inspect(compose.container_id(names.COMMAND_CONTROL))["State"]["StartedAt"]
+    problems: list[str] = []
+    with cc.tap() as t:
+        try:
+            cc.execute(other)
+            assert cc.wait_type(t, other, names.TASK_BEGIN, 10), "no task.begin (other)"
+            cc.execute(exiting)
+            fin = cc.wait_finish(t, exiting, simtime.real_s(FINISH_SIM_S))
+            if fin is None:
+                problems.append(f"no task.finish within {FINISH_SIM_S:.0f} s (simulated)")
+            time.sleep(QUIET_REAL_S)
+            problems += cc.lifecycle_problems(
+                cc.events(t, exiting),
+                exiting,
+                result="fail",
+                message="script error: SystemExit",
+                step=1,
+                step_count=2,
+                advances=[1],
+            )
+            early = cc.wait_finish(t, other, 0.1)
+            if early is not None:
+                problems.append(f"the other execution finished: {early.data.get('message')!r}")
+            else:
+                cc.cancel(other, reason)
+                if cc.wait_finish(t, other, CANCEL_WITHIN_REAL_S + 5) is None:
+                    problems.append("the other execution didn't finish after its cancel")
+        finally:
+            statuses = web.wait_until_ready([names.COMMAND_CONTROL], timeout=STILL_READY_REAL_S)
+            now_started = compose.inspect(compose.container_id(names.COMMAND_CONTROL))["State"]
+            if not web.all_ready(statuses):
+                # restore the stack: a stopped service in a running container stays so
+                problems.append(f"command-control not ready afterwards: {statuses}")
+                compose.stop(names.COMMAND_CONTROL)
+                compose.start(names.COMMAND_CONTROL)
+                restored = web.wait_until_ready([names.COMMAND_CONTROL], timeout=config.RECOVERY_S)
+                assert web.all_ready(restored), f"command-control not ready again: {restored}"
+    if now_started["StartedAt"] != started_at:
+        problems.append(
+            f"command-control restarted (started {started_at}, now {now_started['StartedAt']},"
+            f" restart count {now_started.get('RestartCount')})"
+        )
     assert not problems, "\n".join(problems)

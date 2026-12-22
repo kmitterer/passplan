@@ -280,8 +280,9 @@ def test_spec_downlink_gating_in_a_real_contact(
 ) -> None:
     """A real contact of a spacecraft with its transmitter off: TX_ON 60 s before LOS.
     Frames sampled in [AOS, LOS) reach `ground.downlink.v1` with contact_id and antenna;
-    frames after LOS keep coming on `spacecraft.space-downlink.v1` but are dropped
-    (`downlink-dropped`). In the spacecraft's next contact, TX_OFF turns it off again."""
+    frames after LOS (and before the next contact, at least 60 s later) keep coming on
+    `spacecraft.space-downlink.v1` but are dropped (`downlink-dropped`). In the spacecraft's
+    next contact, TX_OFF turns it off again."""
     vehicles = rf.vehicles()
     contacts = rf.real_contacts()
     now = simtime.now() + timedelta(seconds=60)
@@ -297,6 +298,7 @@ def test_spec_downlink_gating_in_a_real_contact(
         and vehicles.get(c.scid, {}).get("tx_state") == "off"
         and c.length_s >= 120
         and c.aos < now + timedelta(hours=2)
+        and gap(c) >= 60  # room for frames after LOS, before the next contact's AOS
     ]
     assert candidates, "no real contact in the next 2 h (simulated) of a vehicle with tx off"
     c = min(candidates, key=gap)
@@ -325,7 +327,8 @@ def test_spec_downlink_gating_in_a_real_contact(
                 for r in t.records(lambda r: r.topic == names.DOWNLINK_TOPIC and r.key == c.scid)
             }
             inside = [f for f in frames if c.aos <= cc.sim_time(f) < c.los]
-            outside = [f for f in frames if cc.sim_time(f) >= c.los]
+            # after LOS and before the next contact, whose link is up again
+            outside = [f for f in frames if c.los <= cc.sim_time(f) < nxt.aos]
             if not inside or not outside:
                 problems.append(f"frames: {len(inside)} in the contact, {len(outside)} after LOS")
             missed = [f.data.get("frame_seq") for f in inside if f.data.get("frame_seq") not in fwd]

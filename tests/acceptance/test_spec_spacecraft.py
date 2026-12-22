@@ -469,12 +469,15 @@ def _sequence(p: Pass, c: rf.Contact, start: dict[str, Any], load_files: rf.Load
     count += 1
     cid = str(ups[0].data.get("command_id")) if ups else None
     load_acks = rf.acks_for(p.frames(), cid) if cid else []
-    if load_acks:
-        t0 = cc.sim_time(load_acks[0][0])
-        p.value_change("schedule_version", version, t0, 30, "LOAD_SPC")
-        p.value_change("load_date", load_date, t0, 30, "LOAD_SPC")
+    load_at = cc.sim_time(load_acks[0][0]) if load_acks else None
     if burn_at is not None:
         simtime.wait_until(burn_at + timedelta(seconds=66), simtime.real_s(70))
+    if load_at is not None:
+        # the burn wait covers the load's 30 s: it was sent after the second burn
+        simtime.wait_until(load_at + timedelta(seconds=36), simtime.real_s(40))
+        p.value_change("schedule_version", version, load_at, 30, "LOAD_SPC")
+        p.value_change("load_date", load_date, load_at, 30, "LOAD_SPC")
+    if burn_at is not None:
         p.value_change("burn_complete", True, burn_at, 60, "THRUSTER_BURN")
         p.value_change("battery_soc", 70, burn_at, 60, "THRUSTER_BURN battery")
         lowest = min(

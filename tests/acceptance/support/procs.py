@@ -207,6 +207,33 @@ SCRIPTS: dict[str, str] = {
             raise ZzTestBoom("zz-test")
         """
     ),
+    # fail, "script error: ZzTestBaseBoom", step 1: "any other exception" includes one
+    # that derives from BaseException only.
+    "raises-base": _s(
+        """
+        STEPS = 2
+
+
+        class ZzTestBaseBoom(BaseException):
+            pass
+
+
+        async def run(ctx, args):
+            await ctx.send("GEP_CHECK")
+            raise ZzTestBaseBoom("zz-test")
+        """
+    ),
+    # fail, "script error: SystemExit", step 1; command-control carries on.
+    "raises-exit": _s(
+        """
+        STEPS = 2
+
+
+        async def run(ctx, args):
+            await ctx.send("GEP_CHECK")
+            raise SystemExit(3)
+        """
+    ),
     # Invalid: fail, "script invalid", no task.begin.
     "steps-zero": _s(
         """
@@ -371,6 +398,8 @@ STEPS: dict[str, int] = {
     "sleeper": 2,
     "stubborn": 1,
     "raises": 2,
+    "raises-base": 2,
+    "raises-exit": 2,
     "bad-condition": 1,
     "send-one": 1,
     "send-wait": 2,

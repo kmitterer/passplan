@@ -59,44 +59,48 @@ class Execution:
     event: dict[str, Any] | None = None  # the task.execute as published
     published_mono: float = 0.0  # host time.monotonic() once Kafka acknowledged it
     published_sim: datetime | None = None  # sim-clock's time just before publishing
+    # One trace per task, as passplan-executive keeps it: the execute and the cancel carry
+    # the same trace ID (own span IDs). A cancel for an unknown execution has only its own.
+    trace_id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
-    @property
-    def trace_id(self) -> str | None:
-        if self.event is None:
-            return None
-        parts = str(self.event.get("traceparent", "")).split("-")
-        return parts[1] if len(parts) == 4 else None
+    def _traced(self, event: dict[str, Any]) -> dict[str, Any]:
+        event["traceparent"] = f"00-{self.trace_id}-{uuid.uuid4().hex[:16]}-01"
+        return event
 
     def execute_event(self) -> dict[str, Any]:
-        return kafka.cloudevent(
-            names.TASK_EXECUTE,
-            names.EXECUTIVE,
-            {
-                "scid": self.scid,
-                "task_id": self.task_id,
-                "execution_id": self.execution_id,
-                "procedure_id": self.procedure_id,
-                "arguments": self.arguments,
-                "activity_id": self.activity_id,
-                "kind": self.kind,
-                "contact_execution_id": self.contact_execution_id,
-            },
-            simtime.now_text(),
-            subject=self.scid,
+        return self._traced(
+            kafka.cloudevent(
+                names.TASK_EXECUTE,
+                names.EXECUTIVE,
+                {
+                    "scid": self.scid,
+                    "task_id": self.task_id,
+                    "execution_id": self.execution_id,
+                    "procedure_id": self.procedure_id,
+                    "arguments": self.arguments,
+                    "activity_id": self.activity_id,
+                    "kind": self.kind,
+                    "contact_execution_id": self.contact_execution_id,
+                },
+                simtime.now_text(),
+                subject=self.scid,
+            )
         )
 
     def cancel_event(self, reason: str) -> dict[str, Any]:
-        return kafka.cloudevent(
-            names.TASK_CANCEL,
-            names.EXECUTIVE,
-            {
-                "scid": self.scid,
-                "task_id": self.task_id,
-                "execution_id": self.execution_id,
-                "reason": reason,
-            },
-            simtime.now_text(),
-            subject=self.scid,
+        return self._traced(
+            kafka.cloudevent(
+                names.TASK_CANCEL,
+                names.EXECUTIVE,
+                {
+                    "scid": self.scid,
+                    "task_id": self.task_id,
+                    "execution_id": self.execution_id,
+                    "reason": reason,
+                },
+                simtime.now_text(),
+                subject=self.scid,
+            )
         )
 
 
@@ -202,7 +206,7 @@ def event_problems(rec: kafka.Record, exe: Execution) -> list[str]:
     )
     tp = str((rec.value or {}).get("traceparent", "")).split("-")
     if len(tp) != 4 or tp[1] != exe.trace_id:
-        problems.append(f"{where}: traceparent does not carry the task.execute's trace ID")
+        problems.append(f"{where}: traceparent does not carry the task's trace ID")
     d = rec.data
     for k in ("scid", "task_id", "execution_id"):
         if d.get(k) != getattr(exe, k):
