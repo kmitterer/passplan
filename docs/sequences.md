@@ -1,6 +1,6 @@
 # passplan sequence diagrams
 
-Drawn from the fifteen sequences (`occurrence def`) in `model/behavior.sysml`. The
+Drawn from the sixteen sequences (`occurrence def`) in `model/behavior.sysml`. The
 model is the source of truth: change it first, then update the diagram here.
 NominalContact is one sequence drawn in three views, so a change to it updates all three.
 
@@ -46,6 +46,7 @@ defined before PauseAndResume; the order there has no meaning.
 | 13 | [UpdateTemplate](#13-updatetemplate) | A contact template changes |
 | 14 | [AddActivity](#14-addactivity) | Mission Planning or the operator adds an activity to a dynamic list |
 | 15 | [StalledTask](#15-stalledtask) | A task goes quiet, the operator is warned, and the task recovers |
+| 16 | [ApproveHazardousActivity](#16-approvehazardousactivity) | The Ops Lead approves a hazardous activity for one contact; a missed deadline keeps another from starting |
 
 ## 1. NominalContact
 
@@ -665,4 +666,44 @@ sequenceDiagram
     PE->>UI: passplan.task.recover.v1
     CC->>PE: command-control.task.finish.v1 (pass)
     PE->>UI: passplan.task.complete.v1 (pass)
+```
+
+## 16. ApproveHazardousActivity
+
+OS-07, UC-07, REQ-023, BD-101. Approvals are per contact. Contact 1 has a hazardous
+template activity; contact 2, the spacecraft's next contact, has a hazardous dynamic
+activity on the list.
+
+| | Request goes at | Deadline | No grant by then, or a deny |
+|---|---|---|---|
+| Template activity | its contact's `contact.start` − 15 min | its earliest start | the activity completes cancelled (`approval-missing` or `approval-denied`), even while held or paused (D-27) |
+| Dynamic activity | each contact's `contact.start` − 15 min | that contact's `contact.start` | it stays on the list and doesn't start in that contact; the next contact gets a new request |
+
+A grant covers its contact only and lapses at that contact's `contact.stop`; a retry of the
+same task needs no new approval (BD-85). A decision after the deadline, or a second one, is
+refused (409 `approval-closed`). An operator start without a valid grant is refused (409
+`approval-missing`).
+
+```mermaid
+sequenceDiagram
+    actor OL as Ops Lead
+    participant UI as passplan-ui
+    participant PE as passplan-executive
+    participant CC as command-control
+    Note over PE: contact 1's contact.start − 15 min
+    PE->>UI: passplan.approval.request.v1 (contact 1, template activity)
+    UI-->>OL: shows approval to give
+    OL-->>UI: approval.grant
+    UI-->>PE: HTTP: approval.grant
+    PE->>UI: passplan.operator-action.record.v1 (granted)
+    PE->>PE: passplan.contact.start.v1 (contact 1)
+    Note over PE: activity due (its earliest start)
+    PE->>CC: passplan.task.execute.v1 (contact 1)
+    PE->>UI: passplan.task.execute.v1 (contact 1)
+    Note over PE: contact 2's contact.start − 15 min
+    PE->>UI: passplan.approval.request.v1 (contact 2, dynamic activity)
+    Note over PE: no decision by contact 2's contact.start
+    PE->>UI: passplan.alert.raise.v1 (approval-missing)
+    UI-->>OL: shows alert
+    Note over PE: the activity stays listed; contact 3 gets a new request
 ```

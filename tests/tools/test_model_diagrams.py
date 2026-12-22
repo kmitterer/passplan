@@ -296,3 +296,14 @@ def test_components_cover_every_port_of_passplan_executive() -> None:
     without_a_port = text.replace("connection : Serves connect opsEndpoints to ops;", "")
     with pytest.raises(ValueError, match=r"no adapter for port\(s\) \['ops'\]"):
         gen.parse_components(without_a_port, structure)
+
+
+def test_each_executive_machine_and_activity_is_allocated_to_one_component() -> None:
+    structure = gen.parse_structure(gen.STRUCTURE.read_text(encoding="utf-8"))
+    components = gen.parse_components(gen.COMPONENTS.read_text(encoding="utf-8"), structure)
+    realized = [r for c in components.components.values() for r in c.realizes]
+    behavior = gen.BEHAVIOR.read_text(encoding="utf-8")
+    activities = gen.ACTIVITIES.read_text(encoding="utf-8")
+    machines = set(re.findall(r"\bstate def (\w+)", behavior)) - {"TaskExecutionStates"}
+    actions = set(re.findall(r"\baction def (\w+)", activities))
+    assert sorted(realized) == sorted(machines | actions)

@@ -33,7 +33,7 @@ flowchart LR
     missionPlanning <==> passplanAdministrator
     passplanAdministrator <==> passplanExecutive
     passplanAdministrator ==> commandControl
-    commandControl <--> passplanExecutive
+    commandControl <==> passplanExecutive
     commandControl --> missionPlanning
     ground --> passplanExecutive
     ground <--> commandControl
@@ -84,6 +84,7 @@ flowchart LR
     commandControl["command-control"]
     ground["ground"]
     commandControl <-->|TaskExecutionService| passplanExecutive
+    commandControl -.->|ExecutionQueryApi| passplanExecutive
     commandControl -->|SpacecraftStateFeed| passplanExecutive
     commandControl -->|SpacecraftStateFeed| missionPlanning
     ground -->|ContactStatusFeed| passplanExecutive
@@ -175,6 +176,7 @@ sends, *in* is what it receives.
 | DynamicListApi | HTTP | DynamicList | OperatorAction | HTTP. passplan-administrator's API for the UI to edit dynamic lists (add, remove, reorder), in either DynamicListMode (BD-51, BD-52). |
 | CatalogService | events and HTTP | ProcedureDefinition, ContactTemplate, ProcedureCatalogChange, TemplateCatalogChange |  | HTTP (read) and events (changes). passplan-administrator serves procedures, scripts and contact templates, and publishes catalog changes. |
 | TaskExecutionService | events | TaskExecutionStatus | TaskExecuteRequest, TaskCancelRequest | Events. Provided by command-control: accepts task execute and cancel requests, reports task execution status. |
+| ExecutionQueryApi | HTTP | TaskExecutionRecord |  | HTTP (read). Provided by command-control: GET /v1/executions/{execution_id} returns one task execution. passplan-executive uses it after a restart to learn what became of the executions it had open (REQ-062). |
 | TaskProgressFeed | events | TaskExecutionStatus |  | Events. The task execution status command-control publishes, for applications that only follow it, such as the UI (BD-74). The same events as TaskExecutionService's status. |
 | SpacecraftStateFeed | events | SpacecraftState |  | Events. command-control publishes decoded spacecraft state. |
 | ContactStatusFeed | events | ContactStatus |  | Events. ground publishes AOS and LOS. |
@@ -202,6 +204,7 @@ passplan-executive: runtime execution of passplan, given the rules and activitie
 | contactRequests | ContactRequestIntake | uses (~) | mission-planning |
 | catalog | CatalogService | uses (~) | passplan-administrator |
 | taskExecution | TaskExecutionService | uses (~) | command-control |
+| executionQuery | ExecutionQueryApi | uses (~) | command-control |
 | spacecraftState | SpacecraftStateFeed | uses (~) | command-control |
 | contactStatus | ContactStatusFeed | uses (~) | ground |
 | operatorApi | OperatorApi | provides | passplan-ui |
@@ -267,6 +270,7 @@ Emulator: executes tasks by running their procedures (commands and telemetry che
 | Port | Interface | Role | Connected to |
 |---|---|---|---|
 | taskExecution | TaskExecutionService | provides | passplan-executive |
+| executionQuery | ExecutionQueryApi | provides | passplan-executive |
 | taskProgress | TaskProgressFeed | provides | passplan-ui |
 | catalog | CatalogService | uses (~) | passplan-administrator |
 | spacecraftState | SpacecraftStateFeed | provides | passplan-executive, mission-planning, passplan-ui |

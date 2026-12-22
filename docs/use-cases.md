@@ -97,7 +97,7 @@ flowchart LR
 | UC-04 | Execute contact automated | passplan-executive | command-control | OS-04 | NominalContact | StartTask, GradeContact |
 | UC-05 | Execute contact manual | passplan-executive | Spacecraft operator, command-control | OS-05 | ManualDynamicList | StartTask |
 | UC-06 | Handle task failure | passplan-executive | command-control | OS-06 | FailedTask, StalledTask | StartTask |
-| UC-07 | Approve hazardous procedure | passplan-executive | Ops lead | OS-07 |  |  |
+| UC-07 | Approve hazardous procedure | passplan-executive | Ops lead | OS-07 | ApproveHazardousActivity |  |
 | UC-09 | Pause and resume | passplan-executive | Ops lead | OS-09 | PauseAndResume | GradeContact |
 | UC-10 | Apply schedule change | passplan-executive | mission-planning | OS-10 |  | ApplyScheduledContact |
 | UC-11 | Handle missed or short contact | passplan-executive | ground | OS-11 |  | GradeContact |

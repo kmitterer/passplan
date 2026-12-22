@@ -5,9 +5,13 @@ package PassPlanComponents {
          * with one job each. Style, so that docs/components.md can be generated: every
          * component is a part of passplanExecutiveComponents typed by one of the four layer
          * defs; "connection : DependsOn connect a to b;" means a calls b; "connection :
-         * Serves connect a to p;" means the adapter a carries the application's port p. */
+         * Serves connect a to p;" means the adapter a carries the application's port p;
+         * "exhibit state" and "perform action" inside a component allocate a state machine
+         * of PassPlanBehavior or an activity of PassPlanActivities to it. */
 
     private import PassPlanStructure::*;
+    private import PassPlanBehavior::*;
+    private import PassPlanActivities::*;
 
     part def Component {
         doc /* A part of an application's code with one responsibility. */
@@ -56,12 +60,15 @@ package PassPlanComponents {
         // Application services
         part contactBuilder : ApplicationService {
             doc /* Builds and rebuilds contact executions from the schedule and templates
-                 * (section 4.2, activities ApplyScheduledContact and CheckOverlap). */
+                 * (section 4.2). */
+            perform action applyScheduledContact : ApplyScheduledContact;
+            perform action checkOverlap : CheckOverlap;
         }
         part contactExecutor : ApplicationService {
             doc /* Runs the contacts of one spacecraft; one per spacecraft (BD-98). Starts
                  * tasks after the pre-start checks, enforces bounds and grades contacts
-                 * (section 4.3, activities StartTask and GradeContact). */
+                 * (section 4.3). */
+            perform action startTask : StartTask;
         }
         part watchdog : ApplicationService {
             doc /* Publishes task.stall and task.recover (BD-43, REQ-031). */
@@ -80,7 +87,16 @@ package PassPlanComponents {
 
         // Domain
         part stateMachines : DomainModel {
-            doc /* The state machines of PassPlanBehavior as tables, one per machine. */
+            doc /* The state machines of PassPlanBehavior as tables, one per machine.
+                 * TaskExecutionStates is command-control's; passplan-executive keeps only
+                 * a copy of each execution's state (BD-98). */
+            exhibit state contactExecution : ContactExecutionStates;
+            exhibit state templateActivity : TemplateActivityStates;
+            exhibit state dynamicActivity : DynamicActivityStates;
+            exhibit state task : TaskStates;
+            exhibit state spacecraftCommanding : SpacecraftCommanding;
+            exhibit state passplanMode : PassplanMode;
+            exhibit state dynamicListMode : DynamicListMode;
         }
         part startRules : DomainModel {
             doc /* Absolute start times and bounds from a template's relative times, AOS
@@ -97,6 +113,7 @@ package PassPlanComponents {
         }
         part grading : DomainModel {
             doc /* Grades a contact execution (BD-12). */
+            perform action gradeContact : GradeContact;
         }
 
         // Outbound adapters
@@ -134,7 +151,7 @@ package PassPlanComponents {
         connection : Serves connect outboxRelay to activityOutcomes;
         connection : Serves connect outboxRelay to forecasts;
         connection : Serves connect outboxRelay to alerts;
-        connection : Serves connect commandControlLookup to taskExecution;
+        connection : Serves connect commandControlLookup to executionQuery;
 
         // Dependencies
         connection : DependsOn connect eventConsumers to contactBuilder;

@@ -71,6 +71,11 @@ package PassPlanStructure {
              * prompting (with the prompt text), or finished with pass, fail or
              * cancelled and a descriptive message. */
     }
+    item def TaskExecutionRecord {
+        doc /* One task execution as command-control holds it: execution, task and
+             * procedure IDs, SCID, its state, the step reached and, once finished, its
+             * result and message (design.md section 6.3). */
+    }
     item def SpacecraftState {
         doc /* Latest decoded telemetry for one spacecraft: transmitter state,
              * battery, storage, active schedule_version, and values used by
@@ -207,6 +212,12 @@ package PassPlanStructure {
         in item cancelRequest : TaskCancelRequest;
         out item status : TaskExecutionStatus;
     }
+    port def ExecutionQueryApi {
+        doc /* HTTP (read). Provided by command-control: GET /v1/executions/{execution_id}
+             * returns one task execution. passplan-executive uses it after a restart to
+             * learn what became of the executions it had open (REQ-062). */
+        out item execution : TaskExecutionRecord;
+    }
     port def TaskProgressFeed {
         doc /* Events. The task execution status command-control publishes, for
              * applications that only follow it, such as the UI (BD-74). The same
@@ -291,6 +302,7 @@ package PassPlanStructure {
         port contactRequests : ~ContactRequestIntake;
         port catalog : ~CatalogService;
         port taskExecution : ~TaskExecutionService;
+        port executionQuery : ~ExecutionQueryApi;
         port spacecraftState : ~SpacecraftStateFeed;
         port contactStatus : ~ContactStatusFeed;
         port operatorApi : OperatorApi;
@@ -367,6 +379,7 @@ package PassPlanStructure {
              * cancelled execution finishes (REQ-064, BD-102),
              * decodes telemetry, publishes spacecraft state. */
         port taskExecution : TaskExecutionService;
+        port executionQuery : ExecutionQueryApi;
         port taskProgress : TaskProgressFeed;
         port catalog : ~CatalogService;
         port spacecraftState : SpacecraftStateFeed;
@@ -455,6 +468,7 @@ package PassPlanStructure {
 
         // Execution and state
         connect commandControl.taskExecution to passplanExecutive.taskExecution;
+        connect commandControl.executionQuery to passplanExecutive.executionQuery;
         connect commandControl.spacecraftState to passplanExecutive.spacecraftState;
         connect commandControl.spacecraftState to missionPlanning.spacecraftState;
         connect ground.contactStatus to passplanExecutive.contactStatus;

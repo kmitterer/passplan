@@ -81,9 +81,9 @@ stateDiagram-v2
         state "fail" as complete_fail
         state "cancelled" as complete_cancelled
     }
-    planned --> executing : ActivityDue [spacecraftOperating and contactAutomated and checksPass] / TaskExecuteAction
-    planned --> complete_cancelled : ActivityDue [spacecraftOperating and contactAutomated and not checksPass]
-    planned --> executing : ActivityStartCommand [spacecraftOperating and checksPass] / TaskExecuteAction
+    planned --> executing : ActivityDue [spacecraftOperating and contactAutomated and approved and checksPass] / TaskExecuteAction
+    planned --> complete_cancelled : ActivityDue [spacecraftOperating and contactAutomated and not (approved and checksPass)]
+    planned --> executing : ActivityStartCommand [spacecraftOperating and approved and checksPass] / TaskExecuteAction
     planned --> complete_cancelled : CancelCommand
     planned --> complete_cancelled : ApprovalDeadline
     planned --> complete_cancelled : ApprovalDecision [not granted]
@@ -95,9 +95,9 @@ stateDiagram-v2
 
 | Transition | From | Event | Guard | Action | To |
 |---|---|---|---|---|---|
-| due | planned | ActivityDue | `spacecraftOperating and contactAutomated and checksPass` | `TaskExecuteAction` | executing |
-| dueFailsChecks | planned | ActivityDue | `spacecraftOperating and contactAutomated and not checksPass` |  | complete.cancelled |
-| operatorStart | planned | ActivityStartCommand | `spacecraftOperating and checksPass` | `TaskExecuteAction` | executing |
+| due | planned | ActivityDue | `spacecraftOperating and contactAutomated and approved and checksPass` | `TaskExecuteAction` | executing |
+| dueFailsChecks | planned | ActivityDue | `spacecraftOperating and contactAutomated and not (approved and checksPass)` |  | complete.cancelled |
+| operatorStart | planned | ActivityStartCommand | `spacecraftOperating and approved and checksPass` | `TaskExecuteAction` | executing |
 | operatorCancel | planned | CancelCommand |  |  | complete.cancelled |
 | approvalMissing | planned | ApprovalDeadline |  |  | complete.cancelled |
 | approvalDenied | planned | ApprovalDecision | `not granted` |  | complete.cancelled |

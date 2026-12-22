@@ -955,6 +955,7 @@ class Component:
     name: str
     layer: str  # a key of LAYERS
     doc: str
+    realizes: list[str]  # the state machines it exhibits and the activities it performs
 
 
 @dataclass
@@ -968,6 +969,7 @@ class Components:
 
 _PART_USAGE = re.compile(r"\bpart\s+(\w+)\s*:\s*(\w+)\s*(\{|;)")
 _TYPED_CONNECTION = re.compile(r"\bconnection\s*:\s*(\w+)\s+connect\s+(\w+)\s+to\s+(\w+)\s*;")
+_REALIZES = re.compile(r"\b(?:exhibit\s+state|perform\s+action)\s+\w+\s*:\s*(\w+)\s*;")
 
 
 def _usages(body: str) -> list[tuple[str, str, str]]:
@@ -1001,7 +1003,8 @@ def parse_components(text: str, structure: Structure) -> Components:
     for name, layer, block in _usages(body):
         if layer not in LAYERS:
             raise ValueError(f"component {name}: {layer} is not a layer")
-        components[name] = Component(name, layer, own_doc(block))
+        realizes = _REALIZES.findall(strip_comments(block))
+        components[name] = Component(name, layer, own_doc(block), realizes)
     ports = {p.name for p in structure.ports[application]}
     serves, depends = [], []
     for kind, a, b in _TYPED_CONNECTION.findall(strip_comments(body)):
@@ -1049,6 +1052,8 @@ def render_components_doc(c: Components, structure: Structure) -> str:
         "where they run in [deployment.md](deployment.md).",
         "",
         "- An arrow points from a component to one it calls.",
+        "- *Realizes* names the state machines ([state-machines.md](state-machines.md)) and",
+        "  activities ([activities.md](activities.md)) allocated to a component.",
         "- The port table maps each of the application's ports to the adapters that carry it.",
         "",
         "```mermaid",
@@ -1057,13 +1062,14 @@ def render_components_doc(c: Components, structure: Structure) -> str:
         "",
         "## Components",
         "",
-        "| Component | Layer | Responsibility | Calls |",
-        "|---|---|---|---|",
+        "| Component | Layer | Responsibility | Realizes | Calls |",
+        "|---|---|---|---|---|",
     ]
     for comp in c.components.values():
         calls = ", ".join(humanize(b) for a, b in c.depends if a == comp.name)
         out.append(
-            f"| {humanize(comp.name)} | {LAYERS[comp.layer]} | {_prose(comp.doc)} | {calls} |"
+            f"| {humanize(comp.name)} | {LAYERS[comp.layer]} | {_prose(comp.doc)} "
+            f"| {', '.join(comp.realizes)} | {calls} |"
         )
     out += [
         "",

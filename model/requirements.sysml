@@ -95,7 +95,8 @@ package PassPlanRequirements {
         doc /* passplan-executive shall keep a read-only copy of the procedure and template catalog from
              * passplan-administrator and, within 5 s (wall clock) of a catalog change (including
              * retirement), re-validate (and for templates re-forecast) the upcoming
-             * contact executions and dynamic lists that use the changed item. */
+             * contact executions and dynamic lists that use the changed item. The latest
+             * change of an item wins, whatever its version (BD-111). */
         @ConopsTrace { refs = "CAP-12"; }
     }
 

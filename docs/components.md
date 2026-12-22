@@ -9,6 +9,8 @@ one job each. How the applications connect is in [structure.md](structure.md), a
 where they run in [deployment.md](deployment.md).
 
 - An arrow points from a component to one it calls.
+- *Realizes* names the state machines ([state-machines.md](state-machines.md)) and
+  activities ([activities.md](activities.md)) allocated to a component.
 - The port table maps each of the application's ports to the adapters that carry it.
 
 ```mermaid
@@ -77,28 +79,28 @@ flowchart TB
 
 ## Components
 
-| Component | Layer | Responsibility | Calls |
-|---|---|---|---|
-| event consumers | Inbound adapters | Kafka consumers: schedule, catalog, dynamic lists, command-control's task events, spacecraft state, ground signals and the clock. Each event is recorded in the inbox in the same transaction as its effect (ADR 0006). | contact builder, contact executor, sim clock |
-| operator routes | Inbound adapters | The operator HTTP API that passplan-ui calls: requests, and the passplan as it stands now (BD-74). | operator commands, repositories |
-| ops endpoints | Inbound adapters | /healthz, /readyz and /metrics, from libs/service-kit. |  |
-| contact builder | Application | Builds and rebuilds contact executions from the schedule and templates (section 4.2, activities ApplyScheduledContact and CheckOverlap). | start rules, state machines, repositories |
-| contact executor | Application | Runs the contacts of one spacecraft; one per spacecraft (BD-98). Starts tasks after the pre-start checks, enforces bounds and grades contacts (section 4.3, activities StartTask and GradeContact). | state machines, pre start checks, dynamic list selection, grading, repositories, restart cache, command control lookup, sim clock |
-| watchdog | Application | Publishes task.stall and task.recover (BD-43, REQ-031). | state machines, repositories, sim clock |
-| approvals | Application | Requests approvals for hazardous activities and applies grants, denials and deadlines (section 4.5, BD-101). | state machines, repositories, sim clock |
-| forecaster | Application | Forecasts the tasks of upcoming contacts in the passplan (BD-76). | start rules, repositories |
-| operator commands | Application | Hold, release, task start and cancel, prompt answers, pause and resume, each recorded as an operator action (section 4.9). | contact executor, approvals |
-| state machines | Domain | The state machines of PassPlanBehavior as tables, one per machine. |  |
-| start rules | Domain | Absolute start times and bounds from a template's relative times, AOS and LOS. |  |
-| pre start checks | Domain | Scope, constraints, time fit, approval and expired load (section 4.4). | constraint parser |
-| constraint parser | Domain | The small grammar for constraint expressions; never eval. |  |
-| dynamic list selection | Domain | Picks the next dynamic activity to try in the dynamic window. |  |
-| grading | Domain | Grades a contact execution (BD-12). |  |
-| repositories | Outbound adapters | PostgreSQL tables of contact executions, tasks and approvals, the inbox, and the outbox that every published event is written to (ADR 0006). |  |
-| outbox relay | Outbound adapters | Publishes the outbox to Kafka in order and marks what was sent. | repositories |
-| restart cache | Outbound adapters | Redis: the state that speeds a restart (docs/redis-keys.md). |  |
-| command control lookup | Outbound adapters | After a restart, asks command-control over HTTP how the executions it was waiting for stand (GET /v1/executions/{id}). |  |
-| sim clock | Outbound adapters | The shared simulated clock (libs/simclock); never datetime.now(). |  |
+| Component | Layer | Responsibility | Realizes | Calls |
+|---|---|---|---|---|
+| event consumers | Inbound adapters | Kafka consumers: schedule, catalog, dynamic lists, command-control's task events, spacecraft state, ground signals and the clock. Each event is recorded in the inbox in the same transaction as its effect (ADR 0006). |  | contact builder, contact executor, sim clock |
+| operator routes | Inbound adapters | The operator HTTP API that passplan-ui calls: requests, and the passplan as it stands now (BD-74). |  | operator commands, repositories |
+| ops endpoints | Inbound adapters | /healthz, /readyz and /metrics, from libs/service-kit. |  |  |
+| contact builder | Application | Builds and rebuilds contact executions from the schedule and templates (section 4.2). | ApplyScheduledContact, CheckOverlap | start rules, state machines, repositories |
+| contact executor | Application | Runs the contacts of one spacecraft; one per spacecraft (BD-98). Starts tasks after the pre-start checks, enforces bounds and grades contacts (section 4.3). | StartTask | state machines, pre start checks, dynamic list selection, grading, repositories, restart cache, command control lookup, sim clock |
+| watchdog | Application | Publishes task.stall and task.recover (BD-43, REQ-031). |  | state machines, repositories, sim clock |
+| approvals | Application | Requests approvals for hazardous activities and applies grants, denials and deadlines (section 4.5, BD-101). |  | state machines, repositories, sim clock |
+| forecaster | Application | Forecasts the tasks of upcoming contacts in the passplan (BD-76). |  | start rules, repositories |
+| operator commands | Application | Hold, release, task start and cancel, prompt answers, pause and resume, each recorded as an operator action (section 4.9). |  | contact executor, approvals |
+| state machines | Domain | The state machines of PassPlanBehavior as tables, one per machine. TaskExecutionStates is command-control's; passplan-executive keeps only a copy of each execution's state (BD-98). | ContactExecutionStates, TemplateActivityStates, DynamicActivityStates, TaskStates, SpacecraftCommanding, PassplanMode, DynamicListMode |  |
+| start rules | Domain | Absolute start times and bounds from a template's relative times, AOS and LOS. |  |  |
+| pre start checks | Domain | Scope, constraints, time fit, approval and expired load (section 4.4). |  | constraint parser |
+| constraint parser | Domain | The small grammar for constraint expressions; never eval. |  |  |
+| dynamic list selection | Domain | Picks the next dynamic activity to try in the dynamic window. |  |  |
+| grading | Domain | Grades a contact execution (BD-12). | GradeContact |  |
+| repositories | Outbound adapters | PostgreSQL tables of contact executions, tasks and approvals, the inbox, and the outbox that every published event is written to (ADR 0006). |  |  |
+| outbox relay | Outbound adapters | Publishes the outbox to Kafka in order and marks what was sent. |  | repositories |
+| restart cache | Outbound adapters | Redis: the state that speeds a restart (docs/redis-keys.md). |  |  |
+| command control lookup | Outbound adapters | After a restart, asks command-control over HTTP how the executions it was waiting for stand (GET /v1/executions/{id}). |  |  |
+| sim clock | Outbound adapters | The shared simulated clock (libs/simclock); never datetime.now(). |  |  |
 
 ## Ports
 
@@ -108,7 +110,8 @@ flowchart TB
 | `dynamicLists` | DynamicListFeed | uses | event consumers |
 | `contactRequests` | ContactRequestIntake | uses | outbox relay |
 | `catalog` | CatalogService | uses | event consumers |
-| `taskExecution` | TaskExecutionService | uses | event consumers, outbox relay, command control lookup |
+| `taskExecution` | TaskExecutionService | uses | event consumers, outbox relay |
+| `executionQuery` | ExecutionQueryApi | uses | command control lookup |
 | `spacecraftState` | SpacecraftStateFeed | uses | event consumers |
 | `contactStatus` | ContactStatusFeed | uses | event consumers |
 | `operatorApi` | OperatorApi | provides | operator routes |
