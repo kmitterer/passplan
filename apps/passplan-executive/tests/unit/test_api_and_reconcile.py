@@ -265,6 +265,7 @@ def test_spacecraft_list(built: tuple[Spacecraft, Catalog, engine.Ctx]) -> None:
                 "paused": False,
                 "schedule_version": 1,
                 "commanding": "free",
+                "expired_loads": [],
             }
         ]
     }

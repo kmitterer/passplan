@@ -55,6 +55,7 @@ def compute(sc: Spacecraft, catalog: Catalog, now: datetime) -> ForecastUpdate:
         a
         for a in sc.dynamic
         if a.state == "listed"
+        and not a.expired(now)  # an expired load is never started (REQ-027)
         and (procedure := catalog.procedure(a.procedure_id)) is not None
         and not procedure.hazardous
     ]
@@ -161,8 +162,10 @@ def _template(
         return cursor
     base["scope"] = activity.scope
     if activity.hazardous:
-        out.append(ForecastActivity(**base, reason=APPROVAL_MISSING, approval="required"))
-        return cursor
+        if activity.approval != "granted":
+            out.append(ForecastActivity(**base, reason=APPROVAL_MISSING, approval="required"))
+            return cursor
+        base["approval"] = "granted"
     start = max(cursor, due_at(contact, activity))
     if not time_fit(start, activity.expected_duration_s, activity.bound):
         out.append(ForecastActivity(**base, reason=WONT_FIT))

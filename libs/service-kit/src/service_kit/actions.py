@@ -88,3 +88,8 @@ OUTBOX_RELEASED = "outbox-released"
 FAULT_APPLIED = "fault-applied"
 FAULTS_CLEARED = "faults-cleared"
 CANCEL_HELD = "cancel-held"
+# passplan-executive, operator requests and increment 6 rules (design.md §4.5, §4.9)
+APPROVAL_REQUESTED = "approval-requested"
+OPERATOR_ACTION = "operator-action"
+OPERATOR_REFUSED = "operator-refused"
+CONTACT_REQUESTED = "contact-requested"

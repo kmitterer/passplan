@@ -72,6 +72,10 @@ class ActivityView(BaseModel):
     state: Literal["planned", "executing", "complete"]
     result: Literal["pass", "fail", "cancelled"] | None = None
     reason: str | None = None
+    hazardous: bool = False
+    approval_id: str | None = None
+    """A hazardous activity's approval, once requested (REQ-023)."""
+    approval: Literal["requested", "granted", "denied"] | None = None
 
 
 class PromptView(BaseModel):
@@ -87,7 +91,7 @@ class TaskView(BaseModel):
     activity_id: str
     kind: Literal["template", "dynamic"]
     procedure_id: str
-    state: Literal["starting", "running", "cancelling", "complete"]
+    state: Literal["starting", "running", "retrying", "cancelling", "complete"]
     """The model's TaskStates (top level)."""
     execution_id: str
     executions: list[str]
@@ -124,12 +128,16 @@ class ContactDetail(ContactItem):
 
 class SpacecraftView(BaseModel):
     scid: str
-    passplan_mode: str
-    dynamic_list_mode: str
+    passplan_mode: Literal["operating", "paused"]
+    dynamic_list_mode: Literal["automated", "manual"]
     paused: bool
     schedule_version: int | None = None
     list_version: int | None = None
     commanding: str
+    expired_loads: list[str] = Field(
+        default_factory=list,
+        description="Listed spc-load activities whose day has ended (REQ-027): never started",
+    )
 
 
 class SpacecraftList(BaseModel):
@@ -197,6 +205,9 @@ def _detail(
             state=m.top(a.state),
             result=a.result,
             reason=a.reason,
+            hazardous=a.hazardous,
+            approval_id=a.approval_id,
+            approval=a.approval,
         )
         for a in c.activities
     ]
@@ -335,19 +346,29 @@ async def get_contact(
 )
 async def list_spacecraft(request: Request) -> SpacecraftList:
     executive = _executive(request)
+    now = _now(request)
     return SpacecraftList(
         spacecraft=[
-            SpacecraftView(
-                scid=sc.scid,
-                passplan_mode=sc.passplan_mode,
-                dynamic_list_mode=sc.dynamic_list_mode,
-                paused=False,
-                schedule_version=sc.schedule_version,
-                list_version=sc.list_version,
-                commanding=sc.commanding,
-            )
+            spacecraft_view(sc, now)
             for sc in sorted(executive.fleet.values(), key=lambda s: s.scid)
         ]
+    )
+
+
+def spacecraft_view(sc: Spacecraft, now: datetime | None) -> SpacecraftView:
+    return SpacecraftView(
+        scid=sc.scid,
+        passplan_mode=sc.passplan_mode,
+        dynamic_list_mode=sc.dynamic_list_mode,
+        paused=sc.paused,
+        schedule_version=sc.schedule_version,
+        list_version=sc.list_version,
+        commanding=sc.commanding,
+        expired_loads=[
+            a.activity_id
+            for a in sc.dynamic
+            if now is not None and a.state == "listed" and a.expired(now)
+        ],
     )
 
 

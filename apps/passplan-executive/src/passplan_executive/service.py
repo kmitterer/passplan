@@ -39,7 +39,7 @@ from service_kit.postgres import Database
 from simclock import SimClock
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from passplan_executive import cache, engine, reconcile, store
+from passplan_executive import cache, engine, operator_requests, reconcile, store
 from passplan_executive.domain import Catalog, Procedure, Spacecraft, Telemetry, Template
 from passplan_executive.engine import Ctx, Effects
 
@@ -171,6 +171,8 @@ class Executive:
                 try:
                     applied, fx = await self._apply(sc, fn, inbound)
                     break
+                except (operator_requests.Refused, operator_requests.NotFound):
+                    raise  # checked before anything changed
                 except IntegrityError:
                     await self._reload(scid)
                     raise
@@ -199,6 +201,14 @@ class Executive:
             self._ensure_runner(scid)
             self.wake(scid)
         return applied
+
+    async def operate[T](self, scid: str, fn: Callable[[Ctx], T]) -> T:
+        """Apply an operator request to one spacecraft (design.md §4.9) and return what
+        ``fn`` returned. :class:`~passplan_executive.operator_requests.Refused` and
+        ``NotFound`` come through unchanged: nothing was changed."""
+        results: list[T] = []
+        await self.change(scid, lambda ctx: results.append(fn(ctx)))
+        return results[0]
 
     async def _apply(
         self,

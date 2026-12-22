@@ -25,7 +25,7 @@ from contracts import (
     TemplateUpdate,
     events,
 )
-from passplan_executive import engine, forecast
+from passplan_executive import engine, forecast, operator_requests
 from passplan_executive.domain import (
     Catalog,
     ContactExecution,
@@ -257,6 +257,14 @@ class Sim:
             return
         result = "pass" if activity in self.pass_on_cancel else "cancelled"
         self.at(self.now + timedelta(seconds=1), lambda: self._finish(base, result))
+
+    def request(self, fn: Callable[[engine.Ctx], Any]) -> Any:
+        """An operator request at ``now``, published like any other change."""
+        results: list[Any] = []
+        if self.telemetry is not None:
+            self.sc.telemetry = Telemetry(sampled_at=self.now, values=dict(self.telemetry))
+        self._apply(lambda fx: results.append(fn(self.ctx(fx))))
+        return results[0]
 
     def schedule(self, update: ContactScheduleUpdate) -> None:
         self._apply(lambda fx: engine.apply_schedule(self.ctx(fx), update))
@@ -1137,3 +1145,656 @@ def test_the_forecast_is_capped(
     update = forecast.compute(sc, catalog, T0)
     assert update.truncated
     assert len(update.contacts) == forecast.MAX_CONTACTS
+
+
+# ================================================================ operator requests (§4.9)
+
+OPERATOR = operator_requests.Actor("op-1", "operator", "test")
+LEAD = operator_requests.Actor("lead-1", "ops-lead", "test")
+CID = "C-101-0001"
+
+
+def refused(sim: Sim, fn: Callable[[engine.Ctx], Any]) -> str:
+    """The reason code of a refused request; it published nothing and changed nothing."""
+    if sim.telemetry is not None:
+        sim.sc.telemetry = Telemetry(sampled_at=sim.now, values=dict(sim.telemetry))
+    before = len(sim.published)
+    snapshot = repr(sim.sc)
+    with pytest.raises(operator_requests.Refused) as caught:
+        sim.request(fn)
+    assert len(sim.published) == before
+    assert repr(sim.sc) == snapshot
+    assert caught.value.detail.startswith(f"{caught.value.code}: ")
+    return caught.value.code
+
+
+def records(sim: Sim) -> list[tuple[str, str]]:
+    return [(r.action, r.actor) for r in sim.of(events.OPERATOR_ACTION_RECORD)]
+
+
+def task_of(sc: Spacecraft, activity_id: str) -> Any:
+    found = only_contact(sc).task_of_activity(activity_id)
+    assert found is not None
+    return found
+
+
+@pytest.mark.req("REQ-043")
+@pytest.mark.req("REQ-044")
+@pytest.mark.req("REQ-063")
+def test_hold_stops_automation_and_resume_starts_what_is_due_late(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    sim.run(AOS + timedelta(seconds=5))
+    contact_ = sim.request(lambda ctx: operator_requests.hold(ctx, CID, OPERATOR))
+    assert (contact_.state, contact_.held) == ("active.held", True)
+    assert [n.actor for n in sim.of(events.CONTACT_HOLD)] == ["op-1"]
+    assert refused(sim, lambda ctx: operator_requests.hold(ctx, CID, OPERATOR)) == "held"
+    sim.run(AOS + timedelta(seconds=60))
+    assert [a for a, _ in tasks_started(sim)] == ["gep-check"]
+    sim.request(lambda ctx: operator_requests.resume(ctx, CID, OPERATOR))
+    assert (contact_.state, contact_.held) == ("active.automated", False)
+    assert refused(sim, lambda ctx: operator_requests.resume(ctx, CID, OPERATOR)) == "not-held"
+    sim.run(AOS + timedelta(seconds=61))
+    assert ("tx-on", AOS + timedelta(seconds=60)) in tasks_started(sim)
+    assert records(sim) == [("contact.hold", "op-1"), ("contact.resume", "op-1")]
+    record = sim.of(events.OPERATOR_ACTION_RECORD)[0]
+    assert (record.scid, record.contact_id, record.reason) == ("101", CID, "test")
+
+
+def test_a_request_on_a_contact_that_isnt_active_is_refused(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    assert refused(sim, lambda ctx: operator_requests.hold(ctx, CID, OPERATOR)) == "not-active"
+    assert (
+        refused(sim, lambda ctx: operator_requests.start_activity(ctx, CID, "tx-on", OPERATOR))
+        == "not-active"
+    )
+    with pytest.raises(operator_requests.NotFound):
+        sim.request(lambda ctx: operator_requests.hold(ctx, "C-404", OPERATOR))
+    with pytest.raises(operator_requests.NotFound):
+        sim.request(lambda ctx: operator_requests.start_activity(ctx, CID, "nope", OPERATOR))
+
+
+@pytest.mark.req("REQ-043")
+def test_during_a_hold_the_operator_starts_and_cancels_planned_activities(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    sim.run(AOS + timedelta(seconds=5))
+    sim.request(lambda ctx: operator_requests.hold(ctx, CID, OPERATOR))
+    sim.request(lambda ctx: operator_requests.start_activity(ctx, CID, "tx-on", OPERATOR))
+    tx_on = only_contact(sc).activity("tx-on")
+    assert tx_on is not None
+    assert tx_on.state == "executing"
+    assert tasks_started(sim)[-1] == ("tx-on", AOS + timedelta(seconds=5))
+    code = refused(
+        sim, lambda ctx: operator_requests.start_activity(ctx, CID, "health-check", OPERATOR)
+    )
+    assert code == "task-running"
+    sim.request(lambda ctx: operator_requests.cancel_activity(ctx, CID, "no-operation", OPERATOR))
+    no_op = only_contact(sc).activity("no-operation")
+    assert no_op is not None
+    assert (no_op.state, no_op.result) == ("complete.cancelled", "cancelled")  # operatorCancel
+    assert no_op.reason == "cancelled by operator op-1: test"
+    sim.run(only_contact(sc).stop_at + timedelta(seconds=1))
+    grades = {g.activity_id: g for g in sim.of(events.CONTACT_COMPLETE)[0].activities}
+    assert grades["no-operation"].result == "cancelled"
+    assert grades["tx-on"].result == "pass"
+    assert grades["health-check"].reason == "not started before contact.stop"
+    assert [a for a, _ in records(sim)] == [
+        "contact.hold",
+        "activity.start",
+        "activity.cancel",
+    ]
+
+
+@pytest.mark.req("REQ-039")
+def test_an_operator_cancels_a_running_task(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    sim.hang.add("tx-on")
+    sim.deaf.add("tx-on")
+    sim.run(AOS + timedelta(seconds=35))
+    sim.request(lambda ctx: operator_requests.cancel_activity(ctx, CID, "tx-on", OPERATOR))
+    task = task_of(sc, "tx-on")
+    assert task.state == "cancelling.waiting"
+    assert [c.reason for c in sim.of(events.TASK_CANCEL)] == ["cancelled by operator op-1: test"]
+    code = refused(sim, lambda ctx: operator_requests.cancel_activity(ctx, CID, "tx-on", OPERATOR))
+    assert code == "cancel-pending"
+    code = refused(
+        sim, lambda ctx: operator_requests.start_activity(ctx, CID, "health-check", OPERATOR)
+    )
+    assert code == "cancel-pending"
+    sim.deaf.discard("tx-on")
+    sim._cancel(TaskCancel(**_base(task), reason="again"))
+    sim.run(AOS + timedelta(seconds=37))
+    assert (task.result, task.reason) == ("cancelled", "cancelled by operator op-1: test")
+    code = refused(
+        sim, lambda ctx: operator_requests.cancel_activity(ctx, CID, "gep-check", OPERATOR)
+    )
+    assert code == "not-running"
+
+
+@pytest.mark.req("REQ-028")
+@pytest.mark.req("REQ-040")
+@pytest.mark.req("REQ-032")
+def test_an_operator_start_follows_the_precedence_of_its_refusals(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    sim.hang.add("tx-on")
+    sim.run(AOS + timedelta(seconds=35))
+    own = sc.commanding_execution_id
+    sim.request(lambda ctx: operator_requests.pause(ctx, LEAD))
+
+    def start(ctx: engine.Ctx) -> Any:
+        return operator_requests.start_activity(ctx, CID, "health-check", OPERATOR)
+
+    sc.commanding_execution_id = "another-contacts-execution"
+    assert refused(sim, start) == "another-contact-commanding"
+    sc.commanding_execution_id = own
+    assert refused(sim, start) == "paused"
+    sim.request(lambda ctx: operator_requests.unpause(ctx, LEAD))
+    assert refused(sim, start) == "task-running"
+
+
+@pytest.mark.req("REQ-021")
+@pytest.mark.req("REQ-022")
+@pytest.mark.req("REQ-026")
+def test_an_operator_start_goes_through_the_pre_start_checks(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id, "set-heater")
+    sim.run(AOS + timedelta(seconds=5))
+    sim.request(lambda ctx: operator_requests.hold(ctx, CID, OPERATOR))
+
+    def start(activity_id: str) -> Callable[[engine.Ctx], Any]:
+        return lambda ctx: operator_requests.start_activity(ctx, CID, activity_id, OPERATOR)
+
+    assert refused(sim, start("A1")) == "outside-window"  # the window opens at AOS + 60 s
+    sim.telemetry = {"battery_soc": 10}
+    sim.run(AOS + timedelta(seconds=6))
+    assert refused(sim, start("health-check")) == "constraint-false"
+    sim.telemetry = {"battery_soc": 80}
+    sim.run(only_contact(sc).los - timedelta(seconds=20))
+    assert refused(sim, start("health-check")) == "does-not-fit"  # 20 s + 5 s margin
+    catalog.procedures.pop("tx-off")
+    assert refused(sim, start("tx-off")) == "activity-invalid"
+
+
+@pytest.mark.req("REQ-038")
+@pytest.mark.req("REQ-063")
+def test_manual_mode_selects_nothing_and_the_operator_starts_a_dynamic_activity(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id, "set-heater", "no-operation")
+    sim.request(lambda ctx: operator_requests.set_mode(ctx, "manual", OPERATOR))
+    assert sc.dynamic_list_mode == "manual"  # toManual
+    sim.run(AOS + timedelta(seconds=120))
+    started = [a for a, _ in tasks_started(sim)]
+    assert "A1" not in started
+    sim.request(lambda ctx: operator_requests.start_activity(ctx, CID, "A2", OPERATOR))
+    assert sc.dynamic_activity("A2").state == "executing"  # type: ignore[union-attr]
+    assert tasks_started(sim)[-1] == ("A2", AOS + timedelta(seconds=120))
+    sim.run(AOS + timedelta(seconds=200))
+    assert sc.dynamic_activity("A2") is None  # passed: removed from the copy
+    assert "A1" not in [a for a, _ in tasks_started(sim)]
+    sim.request(lambda ctx: operator_requests.set_mode(ctx, "automated", OPERATOR))
+    assert sc.dynamic_list_mode == "automated"  # toAutomated
+    sim.run(AOS + timedelta(seconds=201))
+    assert tasks_started(sim)[-1] == ("A1", AOS + timedelta(seconds=200))
+    assert [(r.action, r.mode) for r in sim.of(events.OPERATOR_ACTION_RECORD)] == [
+        ("dynamic-list-mode.set", "manual"),
+        ("activity.start", None),
+        ("dynamic-list-mode.set", "automated"),
+    ]
+
+
+@pytest.mark.req("REQ-037")
+def test_the_operator_starts_a_failed_dynamic_activity_again(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id, "set-heater")
+    sim.results["A1"] = "fail"
+    sim.run(AOS + timedelta(seconds=100))
+    assert sc.dynamic[0].state == "listed"  # relisted, not selected again (BD-77)
+    sim.results["A1"] = "pass"
+    sim.request(lambda ctx: operator_requests.start_activity(ctx, CID, "A1", OPERATOR))
+    sim.run(AOS + timedelta(seconds=130))
+    results = [c.result for c in sim.of(events.TASK_COMPLETE) if c.activity_id == "A1"]
+    assert results == ["fail", "pass"]
+    assert sim.of(events.ACTIVITY_COMPLETE)[0].activity_id == "A1"
+
+
+# ---------------------------------------------------------------- prompts (BD-56, BD-85)
+
+
+def prompting(sim: Sim, activity_id: str, at: datetime, prompt_id: str = "P-1") -> Any:
+    sim.hang.add(activity_id)
+    sim.run(at)
+    task = task_of(sim.sc, activity_id)
+    sim._apply(
+        lambda fx: engine.on_prompt(
+            sim.ctx(fx), TaskPrompt(**_base(task), prompt_id=prompt_id, text="Retry?")
+        )
+    )
+    assert task.prompt_open
+    return task
+
+
+@pytest.mark.req("REQ-042")
+def test_a_retry_cancels_the_execution_and_starts_a_new_one_after_its_finish(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    task = prompting(sim, "tx-on", AOS + timedelta(seconds=35))
+    first = task.current_execution_id
+    sim.request(lambda ctx: operator_requests.respond(ctx, "P-1", "retry", OPERATOR))
+    assert task.state == "retrying.waiting"  # retry
+    assert [c.execution_id for c in sim.of(events.TASK_CANCEL)] == [first]
+    assert task.current_execution_id == first  # no new execution before the finish
+    assert sc.commanding_execution_id == first
+    code = refused(sim, lambda ctx: operator_requests.respond(ctx, "P-1", "retry", OPERATOR))
+    assert code == "prompt-closed"
+    sim.hang.discard("tx-on")
+    sim.run(AOS + timedelta(seconds=37))
+    assert task.current_execution_id != first  # retryConfirmed
+    assert task.executions == [first, task.current_execution_id]
+    executes = [e for e in sim.of(events.TASK_EXECUTE) if e.activity_id == "tx-on"]
+    assert [e.task_id for e in executes] == [task.task_id, task.task_id]
+    assert sim.times(events.TASK_EXECUTE)[-1] == AOS + timedelta(seconds=36)
+    assert sc.commanding_execution_id == task.current_execution_id
+    # a late event of the replaced execution is ignored (TC-30)
+    sim._apply(
+        lambda fx: engine.on_advance(
+            sim.ctx(fx),
+            TaskAdvance(scid="101", task_id=task.task_id, execution_id=first, step=1, step_count=2),
+        )
+    )
+    sim.run(AOS + timedelta(seconds=60))
+    complete = next(c for c in sim.of(events.TASK_COMPLETE) if c.activity_id == "tx-on")
+    assert (complete.result, complete.executions) == ("pass", 2)
+    assert [(r.action, r.response) for r in sim.of(events.OPERATOR_ACTION_RECORD)] == [
+        ("prompt.respond", "retry")
+    ]
+
+
+@pytest.mark.req("REQ-042")
+@pytest.mark.req("REQ-022")
+def test_a_retry_that_no_longer_fits_is_refused(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    task = prompting(sim, "tx-on", only_contact(sc).los - timedelta(seconds=20))
+    code = refused(sim, lambda ctx: operator_requests.respond(ctx, "P-1", "retry", OPERATOR))
+    assert code == "does-not-fit"
+    assert task.state == "running.prompting"
+
+
+@pytest.mark.req("REQ-042")
+def test_a_retry_whose_checks_fail_at_the_finish_completes_cancelled(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    task = prompting(sim, "tx-on", only_contact(sc).los - timedelta(seconds=40))
+    sim.deaf.add("tx-on")
+    sim.request(lambda ctx: operator_requests.respond(ctx, "P-1", "retry", OPERATOR))
+    sim.run(only_contact(sc).los - timedelta(seconds=10))
+    finish = TaskFinish(**_base(task), result="cancelled", step=1, message="cancelled")
+    sim._apply(lambda fx: engine.on_finish(sim.ctx(fx), finish))
+    assert task.state == "complete.cancelled"  # retryTooLate
+    assert task.reason == "retry refused: no longer fits"
+    assert len(task.executions) == 1
+
+
+@pytest.mark.req("REQ-031")
+def test_a_retry_whose_finish_stalls_recovers_when_it_comes(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    task = prompting(sim, "tx-on", AOS + timedelta(seconds=35))
+    sim.deaf.add("tx-on")
+    sim.request(lambda ctx: operator_requests.respond(ctx, "P-1", "retry", OPERATOR))
+    sim.run(AOS + timedelta(seconds=66))
+    assert task.state == "retrying.stalled"  # stallRetry
+    assert [s.waiting_for for s in sim.of(events.TASK_STALL)] == ["finish"]
+    finish = TaskFinish(**_base(task), result="cancelled", step=1, message="cancelled")
+    sim.hang.discard("tx-on")
+    sim._apply(lambda fx: engine.on_finish(sim.ctx(fx), finish))
+    assert len(sim.of(events.TASK_RECOVER)) == 1  # retryConfirmedAfterStall
+    assert len(task.executions) == 2
+    assert m_top(task.state) == "starting"
+
+
+@pytest.mark.req("REQ-042")
+def test_a_cancel_response_cancels_the_task(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    task = prompting(sim, "tx-on", AOS + timedelta(seconds=35))
+    sim.request(lambda ctx: operator_requests.respond(ctx, "P-1", "cancel", OPERATOR))
+    assert task.state == "cancelling.waiting"  # cancelResponse
+    sim.run(AOS + timedelta(seconds=40))
+    assert (task.result, len(task.executions)) == ("cancelled", 1)
+    with pytest.raises(operator_requests.NotFound):
+        sim.request(lambda ctx: operator_requests.respond(ctx, "P-404", "cancel", OPERATOR))
+
+
+@pytest.mark.req("REQ-039")
+def test_a_cancel_while_retrying_ends_the_task(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    task = prompting(sim, "tx-on", AOS + timedelta(seconds=35))
+    sim.deaf.add("tx-on")
+    sim.request(lambda ctx: operator_requests.respond(ctx, "P-1", "retry", OPERATOR))
+    sim.request(lambda ctx: operator_requests.cancel_activity(ctx, CID, "tx-on", OPERATOR))
+    assert task.state == "cancelling.waiting"  # cancelRetrying
+    finish = TaskFinish(**_base(task), result="cancelled", step=1, message="cancelled")
+    sim._apply(lambda fx: engine.on_finish(sim.ctx(fx), finish))
+    assert (task.state, len(task.executions)) == ("complete.cancelled", 1)
+
+
+@pytest.mark.req("REQ-036")
+def test_contact_stop_completes_a_retrying_task(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    task = prompting(sim, "tx-on", AOS + timedelta(seconds=35))
+    sim.deaf.add("tx-on")
+    sim.request(lambda ctx: operator_requests.respond(ctx, "P-1", "retry", OPERATOR))
+    sim.run(only_contact(sc).stop_at + timedelta(seconds=1))
+    assert task.state == "complete.cancelled"  # stopRetrying
+    assert len(sim.of(events.TASK_CANCEL)) == 1  # the retry's; none more at the stop
+
+
+# ---------------------------------------------------------------- approvals (§4.5)
+
+
+def hazardous_catalog(catalog: Catalog) -> Catalog:
+    doc = TemplateUpdate.model_validate(
+        {
+            **NOMINAL,
+            "contact_type": "burn",
+            "activities": [
+                {
+                    "activity_id": "burn",
+                    "procedure_id": "thruster-burn",
+                    "arguments": {},
+                    "earliest_start": {"ref": "aos", "offset_s": 30},
+                },
+                {
+                    "activity_id": "tx-off",
+                    "procedure_id": "tx-off",
+                    "arguments": {},
+                    "earliest_start": {"ref": "los", "offset_s": -30},
+                },
+            ],
+        }
+    )
+    catalog.templates["burn"] = Template("burn", 1, doc)
+    return catalog
+
+
+def burn_run(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str], start: datetime = T0
+) -> Sim:
+    sim = Sim(sc, hazardous_catalog(catalog), new_id, start)
+    sim.schedule(schedule(contact(1, AOS, contact_type="burn")))
+    return sim
+
+
+def approval_id(sc: Spacecraft) -> str:
+    burn = only_contact(sc).activity("burn")
+    assert burn is not None
+    assert burn.approval_id is not None
+    return burn.approval_id
+
+
+@pytest.mark.req("REQ-023")
+def test_an_approval_is_requested_15_minutes_before_contact_start(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = burn_run(sc, catalog, new_id)
+    start_at = only_contact(sc).start_at
+    sim.run(start_at - timedelta(minutes=15, seconds=1))
+    assert sim.of(events.APPROVAL_REQUEST) == []
+    sim.run(start_at - timedelta(minutes=10))
+    requests = sim.of(events.APPROVAL_REQUEST)
+    assert [(r.activity_id, r.procedure_id, r.deadline) for r in requests] == [
+        ("burn", "thruster-burn", AOS + timedelta(seconds=30))
+    ]
+    assert sim.times(events.APPROVAL_REQUEST) == [start_at - timedelta(minutes=15)]
+    assert requests[0].approval_id == approval_id(sc)
+
+
+@pytest.mark.req("REQ-023")
+def test_an_approval_is_requested_at_once_for_a_contact_built_late(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = burn_run(sc, catalog, new_id, start=AOS - timedelta(minutes=5))
+    sim.run(AOS - timedelta(minutes=5))
+    assert sim.times(events.APPROVAL_REQUEST) == [AOS - timedelta(minutes=5)]
+
+
+@pytest.mark.req("REQ-023")
+@pytest.mark.req("REQ-024")
+def test_a_granted_hazardous_activity_runs(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = burn_run(sc, catalog, new_id)
+    sim.run(AOS - timedelta(minutes=10))
+    sim.request(lambda ctx: operator_requests.grant(ctx, approval_id(sc), LEAD))
+    burn = only_contact(sc).activity("burn")
+    assert burn is not None
+    assert burn.approval == "granted"
+    code = refused(sim, lambda ctx: operator_requests.grant(ctx, approval_id(sc), LEAD))
+    assert code == "approval-closed"
+    fc = forecast.compute(sc, sim.catalog, sim.now)
+    projected = fc.contacts[0].activities[0]
+    assert (projected.approval, projected.projected_start) == (
+        "granted",
+        AOS + timedelta(seconds=30),
+    )
+    sim.run(only_contact(sc).stop_at + timedelta(seconds=1))
+    assert ("burn", AOS + timedelta(seconds=30)) in tasks_started(sim)
+    assert sim.of(events.CONTACT_COMPLETE)[0].result == "pass"
+    assert records(sim) == [("approval.grant", "lead-1")]
+
+
+@pytest.mark.req("REQ-023")
+def test_a_denied_hazardous_activity_is_cancelled_approval_denied(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = burn_run(sc, catalog, new_id)
+    sim.run(AOS - timedelta(minutes=10))
+    sim.request(lambda ctx: operator_requests.deny(ctx, approval_id(sc), LEAD))
+    burn = only_contact(sc).activity("burn")
+    assert burn is not None
+    assert (burn.state, burn.reason) == ("complete.cancelled", "approval-denied")
+    sim.run(only_contact(sc).stop_at + timedelta(seconds=1))
+    assert "burn" not in [a for a, _ in tasks_started(sim)]
+    grades = {g.activity_id: g for g in sim.of(events.CONTACT_COMPLETE)[0].activities}
+    assert (grades["burn"].result, grades["burn"].reason) == ("cancelled", "approval-denied")
+    assert sim.of(events.ALERT_RAISE) == []
+
+
+@pytest.mark.req("REQ-023")
+def test_a_hazardous_activity_without_an_answer_is_cancelled_at_its_deadline(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = burn_run(sc, catalog, new_id)
+    sim.run(AOS + timedelta(seconds=5))
+    sim.request(lambda ctx: operator_requests.hold(ctx, CID, OPERATOR))
+    sim.run(AOS + timedelta(seconds=31))
+    burn = only_contact(sc).activity("burn")
+    assert burn is not None
+    assert (burn.state, burn.reason) == ("complete.cancelled", "approval-missing")
+    alerts = sim.of(events.ALERT_RAISE)
+    assert [(a.code, a.severity) for a in alerts] == [("approval-missing", "warning")]
+    assert sim.times(events.ALERT_RAISE) == [AOS + timedelta(seconds=30)]
+    code = refused(sim, lambda ctx: operator_requests.grant(ctx, approval_id(sc), LEAD))
+    assert code == "approval-closed"
+
+
+@pytest.mark.req("REQ-023")
+def test_an_operator_start_of_a_hazardous_activity_needs_its_grant(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = burn_run(sc, catalog, new_id)
+    sim.run(AOS + timedelta(seconds=5))
+
+    def start(ctx: engine.Ctx) -> Any:
+        return operator_requests.start_activity(ctx, CID, "burn", OPERATOR)
+
+    assert refused(sim, start) == "approval-missing"
+    sim.request(lambda ctx: operator_requests.grant(ctx, approval_id(sc), LEAD))
+    sim.request(start)
+    assert tasks_started(sim)[-1] == ("burn", AOS + timedelta(seconds=5))
+
+
+# ---------------------------------------------------------------- pause (BD-42, BD-44)
+
+
+@pytest.mark.req("REQ-040")
+@pytest.mark.req("REQ-047")
+def test_a_contact_paused_throughout_is_skipped(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = Sim(sc, catalog, new_id, T0)
+    sim.request(lambda ctx: operator_requests.pause(ctx, LEAD))
+    assert (sc.passplan_mode, sc.paused) == ("paused", True)  # pause
+    sim.schedule(schedule(contact(1, AOS)))
+    sim.run(only_contact(sc).stop_at + timedelta(seconds=1))
+    assert tasks_started(sim) == []
+    complete = sim.of(events.CONTACT_COMPLETE)[0]
+    assert (complete.result, complete.reason) == ("skipped", "paused")  # closeSkipped
+    assert {(g.result, g.reason) for g in complete.activities} == {("cancelled", "paused")}
+    assert records(sim) == [("passplan.pause", "lead-1")]
+
+
+@pytest.mark.req("REQ-040")
+@pytest.mark.req("REQ-041")
+def test_a_pause_lets_the_running_task_finish_and_a_resume_starts_late(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    sim.run(AOS + timedelta(seconds=35))
+    sim.request(lambda ctx: operator_requests.pause(ctx, LEAD))
+    sim.run(AOS + timedelta(seconds=120))
+    assert [a for a, _ in tasks_started(sim)] == ["gep-check", "tx-on"]
+    assert task_of(sc, "tx-on").result == "pass"
+    sim.request(lambda ctx: operator_requests.pause(ctx, LEAD))  # again: still one mode
+    sim.request(lambda ctx: operator_requests.unpause(ctx, LEAD))
+    assert sc.passplan_mode == "operating"  # resume
+    sim.run(AOS + timedelta(seconds=121))
+    assert tasks_started(sim)[-1] == ("no-operation", AOS + timedelta(seconds=120))
+    sim.run(only_contact(sc).stop_at + timedelta(seconds=1))
+    assert sim.of(events.CONTACT_COMPLETE)[0].result != "skipped"
+    assert [a for a, _ in records(sim)] == ["passplan.pause", "passplan.pause", "passplan.resume"]
+
+
+# ---------------------------------------------------------------- daily loads (BD-36, BD-54)
+
+
+def load_list(added_at: datetime, *more: str) -> DynamicListUpdate:
+    return DynamicListUpdate(
+        scid="101",
+        list_version=1,
+        activities=[
+            ListedActivity(
+                activity_id=pid if pid != "spc-load" else "L1",
+                procedure_id=pid,
+                arguments={},
+                added_at=added_at,
+                source="mission-planning",
+            )
+            for pid in ("spc-load", *more)
+        ],
+    )
+
+
+@pytest.mark.req("REQ-027")
+def test_an_expired_load_is_never_started_and_left_out_of_the_forecast(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = Sim(sc, catalog, new_id, T0)
+    sim.schedule(schedule(contact(1, AOS)))
+    sim.lists(load_list(T0 - timedelta(days=3), "set-heater"))
+    load = sc.dynamic_activity("L1")
+    assert load is not None
+    assert load.expired(T0)
+    fc = forecast.compute(sc, catalog, T0)
+    assert "L1" not in [a.activity_id for c in fc.contacts for a in c.activities]
+    assert "set-heater" in [a.activity_id for c in fc.contacts for a in c.activities]
+    sim.run(AOS + timedelta(seconds=90))
+    assert "L1" not in [a for a, _ in tasks_started(sim)]
+    assert "set-heater" in [a for a, _ in tasks_started(sim)]
+
+    def start(ctx: engine.Ctx) -> Any:
+        return operator_requests.start_activity(ctx, CID, "L1", OPERATOR)
+
+    assert refused(sim, start) == "expired-load"
+    sim.request(lambda ctx: operator_requests.set_mode(ctx, "manual", OPERATOR))
+    sim.request(lambda ctx: operator_requests.hold(ctx, CID, OPERATOR))
+    sim.request(lambda ctx: operator_requests.pause(ctx, LEAD))
+    assert refused(sim, start) == "expired-load"
+    assert sim.of(events.ALERT_RAISE) == []  # its day is over: not at risk
+
+
+@pytest.mark.req("REQ-027")
+def test_a_late_load_during_its_day_is_started(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = Sim(sc, catalog, new_id, T0)
+    sim.schedule(schedule(contact(1, AOS)))
+    sim.lists(load_list(T0 - timedelta(hours=12)))  # covers the day starting at T0
+    sim.run(AOS + timedelta(seconds=150))
+    assert "L1" in [a for a, _ in tasks_started(sim)]
+
+
+@pytest.mark.req("REQ-012")
+@pytest.mark.req("REQ-045")
+def test_a_load_with_no_contact_left_before_its_day_is_at_risk_once(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = Sim(sc, catalog, new_id, T0)
+    sim.telemetry = {"battery_soc": 25}  # spc-load needs 30 %
+    sim.schedule(schedule(contact(1, AOS)))
+    sim.lists(load_list(T0 + timedelta(minutes=1)))  # covers the next day
+    sim.run(AOS)
+    assert sim.of(events.ALERT_RAISE) == []
+    window_end = only_contact(sc).window_end
+    assert window_end is not None
+    sim.run(only_contact(sc).stop_at + timedelta(minutes=5))
+    alerts = sim.of(events.ALERT_RAISE)
+    assert [(a.code, a.severity) for a in alerts] == [("load-at-risk", "critical")]
+    assert sim.times(events.ALERT_RAISE) == [window_end]
+    requests = sim.of(events.CONTACT_REQUEST)
+    day = T0 + timedelta(days=1)
+    assert [(r.window_start, r.window_end) for r in requests] == [(window_end, day)]
+    sim.schedule(schedule(contact(1, AOS), version=2))
+    sim.run(day - timedelta(minutes=1))
+    assert len(sim.of(events.CONTACT_REQUEST)) == 1
+    assert sc.dynamic_activity("L1").at_risk_reported  # type: ignore[union-attr]
+
+
+# ---------------------------------------------------------------- one command authority
+
+
+@pytest.mark.req("REQ-028")
+def test_a_contact_held_up_by_another_contacts_execution_raises_one_alert(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    sim.run(AOS - timedelta(seconds=10))
+    sc.commanding, sc.commanding_execution_id = "commanded", "elsewhere"
+    sim.run(AOS + timedelta(seconds=60))
+    alerts = sim.of(events.ALERT_RAISE)
+    assert [a.code for a in alerts] == ["contact-held-up"]
+    assert sim.times(events.ALERT_RAISE) == [AOS + timedelta(seconds=30)]
+    assert alerts[0].refs["execution_id"] == "elsewhere"
+    assert only_contact(sc).held_up_alerted
