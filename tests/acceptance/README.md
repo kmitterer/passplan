@@ -75,11 +75,13 @@ procedures in `support/executive.py` step every 10 s until cancelled, take 5 s t
 cancel, or are hazardous.
 
 Since increment 7 the tests harden the stack (design.md §6.8). `support/hardening.py` holds
-everything the spec leaves open for it (its `ASSUMED`): sim-clock's scenario faults
-(`POST`/`GET /v1/scenario/faults`; the fixture `scenario_faults` waits until a test's entries
-are posted, then clears the emulators), the `consumer-resumed` offsets, Kafka end offsets,
-listing every Redis key as the read-only `inspector` user (its password read from the
-compose .env file and passed on stdin), redis-keys.md read as patterns, the compared
+the routes, fields and log codes for it, and what the spec leaves open (its `ASSUMED`):
+sim-clock's scenario faults (`POST`/`GET /v1/scenario/faults`; the fixture
+`scenario_faults` waits until none of a test's entries is pending, then clears the
+emulators), the `consumer-resumed` offsets (`consumer-replayed` is exempt), Kafka end
+offsets, listing every Redis key as the read-only `inspector` user (its password read from
+the compose .env file and passed on stdin; an older .env needs `REDIS_PASSWORD_INSPECTOR`
+from .env.example), redis-keys.md read as patterns, the compared
 `(contact_id, activity_id, procedure_id, result, grade)` tuples, peak memory, clean
 restarts of the stack, and seeded speed plans. TC-44, TC-46 and TC-47 kill, stop or restart
 applications and TC-51 removes the stack's volumes twice (`destructive`; TC-51 is also

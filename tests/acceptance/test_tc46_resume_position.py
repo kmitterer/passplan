@@ -25,13 +25,15 @@ application is ready again:
 | ground | `GET /v1/links` for the spacecraft (the link still up, same contact) |
 | spacecraft | the stable values of a spacecraft with no contact for 15 minutes |
 
-**Saved position** (design.md §6.8): every consumer logs `consumer-resumed` with each
-partition's starting offset. For each partition the application consumed before the kill,
+**Saved position** (design.md §6.8): every consumer logs `consumer-resumed` with `details`
+`{consumer, offsets}`, each partition's starting offset. Consumers that re-read a compacted
+topic from the start by design log `consumer-replayed` instead and are exempt (they are
+counted in the report). For each consumer and partition logged as resumed before the kill,
 the restart logs it again, and its starting offset is at least the partition's end offset
 5 s (real) before the kill (everything published until then was applied, none is read
 again) and at most the end offset after the restart (nothing published meanwhile is
 skipped). The events between the first position and the kill are reported. sim-clock
-consumes nothing (`ASSUMED`), so for it only the state is compared.
+consumes no topic (design.md §6.8), so for it only the state is compared.
 
 About 1 minute real per application, 8 minutes in all.
 """
@@ -162,27 +164,29 @@ def _enough_events(report: list[str]) -> None:
 
 def _position_problems(
     app: str,
-    first: dict[hardening.Partition, int],
-    consumed: set[hardening.Partition],
+    first: dict[hardening.Position, int],
+    consumed: set[hardening.Position],
     caught: dict[hardening.Partition, int],
-    resumed: dict[hardening.Partition, int],
+    resumed: dict[hardening.Position, int],
     end: dict[hardening.Partition, int],
 ) -> list[str]:
     p: list[str] = []
-    if not consumed:
-        return [f"{app}: no {hardening.CONSUMER_RESUMED} line before the kill"]
-    for tp in sorted(consumed - set(resumed)):
-        p.append(f"{app}: no {hardening.CONSUMER_RESUMED} for {tp[0]}:{tp[1]} after the restart")
-    for tp, off in sorted(resumed.items()):
-        name = f"{app} {tp[0]}:{tp[1]}"
+    for key in sorted(consumed - set(resumed)):
+        p.append(f"{app} {_name(key)}: no {hardening.CONSUMER_RESUMED} after the restart")
+    for key, off in sorted(resumed.items()):
+        tp = (key[1], key[2])
         if tp in caught and off < caught[tp]:
             p.append(
-                f"{name}: resumed at {off}, before {caught[tp]} (reads {caught[tp] - off} events "
-                f"again; first position {first.get(tp)})"
+                f"{app} {_name(key)}: resumed at {off}, before {caught[tp]} (reads "
+                f"{caught[tp] - off} events again; first position {first.get(key)})"
             )
         if tp in end and off > end[tp]:
-            p.append(f"{name}: resumed at {off}, past the end {end[tp]} (skips events)")
+            p.append(f"{app} {_name(key)}: resumed at {off}, past the end {end[tp]} (skips events)")
     return p
+
+
+def _name(key: hardening.Position) -> str:
+    return f"{key[0] or '?'} {key[1]}:{key[2]}"
 
 
 @pytest.mark.parametrize("app", config.APPS)
@@ -222,9 +226,12 @@ def test_tc46_application_restarts_from_its_saved_position(
 
         lines = logs.entries(app)
         resumed_before = hardening.resumed_lines(lines)
+        replayed = set(
+            hardening.merged(hardening.resumed_lines(lines, hardening.CONSUMER_REPLAYED))
+        )
         first = hardening.first_positions(resumed_before)
         consumed = set(hardening.merged(resumed_before))
-        topics = sorted({tp[0] for tp in consumed})
+        topics = sorted({key[1] for key in consumed})
         caught = hardening.end_offsets(topics) if topics else {}
         time.sleep(CAUGHT_UP_REAL_S)
         with hardening.running_again(app):
@@ -237,12 +244,19 @@ def test_tc46_application_restarts_from_its_saved_position(
         if app == hardening.SIM_CLOCK and simtime.now() < clock_before:
             problems.append("sim-clock: simulated time went back after the restart")
         if app in hardening.CONSUMERS:
+            if not consumed and not replayed:
+                problems.append(
+                    f"{app}: no {hardening.CONSUMER_RESUMED} or {hardening.CONSUMER_REPLAYED} "
+                    "line before the kill"
+                )
             resumed = hardening.merged(hardening.resumed_lines(logs.entries(app)[len(lines) :]))
             problems += _position_problems(app, first, consumed, caught, resumed, end)
-            since_first = sum(max(caught.get(tp, 0) - off, 0) for tp, off in first.items())
+            since_first = sum(
+                max(caught.get((key[1], key[2]), 0) - off, 0) for key, off in first.items()
+            )
             report.append(
-                f"TC-46 {app}: {len(consumed)} partitions, {since_first} events between its "
-                "first position and the kill"
+                f"TC-46 {app}: {len(consumed)} resumed positions, {since_first} events between "
+                f"their first position and the kill; {len(replayed)} replayed (exempt)"
             )
         problems += [f"{app} restart: {x}" for x in _no_duplicates(seen)]
     assert not problems, "\n".join(problems)

@@ -331,9 +331,15 @@ def test_tc52_fault_has_the_same_effect_on_demand_and_from_the_scenario(
     finally:
         for undo in ctx.restore:
             undo()
-    posted = hardening.fault_posted_lines(logs.entries(hardening.SIM_CLOCK), target, kind)
-    if not posted:
-        problems.append(f"sim-clock logged no {hardening.FAULT_POSTED} for {target} {kind}")
+    lines = logs.entries(hardening.SIM_CLOCK)
+    for sent in ctx.scenario.added:
+        if sent["target"] != target or sent["fault"].get("kind") != kind:
+            continue
+        if not hardening.fault_posted_lines(lines, target, kind, sent["index"]):
+            problems.append(
+                f"sim-clock logged no {hardening.FAULT_POSTED} for entry {sent['index']} "
+                f"({target} {kind})"
+            )
     assert not problems, f"{kind}:\n" + "\n".join(problems)
 
 

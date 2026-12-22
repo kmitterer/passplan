@@ -11,13 +11,18 @@ redis-keys.md; test-cases.md; v1-build-log.md D-21, D-22):
   ground | spacecraft, fault: {<a §6.7 body>}}`; sim-clock posts `fault` to the target's
   `POST /v1/faults` once simulated time reaches `at`, once per entry; it logs `fault-posted`
   with the target and kind in `details`;
-- `POST /v1/scenario/faults` on sim-clock appends one entry and answers 201 with it; a bad
-  entry is 422; `GET` answers `{"faults": [{at, target, fault, state, posted_at}]}` with
-  `state` `pending` or `posted`; entries can't be removed, so the tests add only entries
-  that fall due within seconds and, in teardown, wait until they are posted before
-  clearing the emulators;
-- every consumer logs `consumer-resumed` at start with `details.offsets` mapping
-  `"<topic>:<partition>"` to the next offset it reads; sim-clock consumes no topic;
+- `POST /v1/scenario/faults` on sim-clock appends one entry and answers 201 with `{index,
+  source: added, at, target, fault, state: pending, posted_at: null}`; a bad entry is 422;
+  503 until its store has loaded; `GET` answers `{"faults": [...]}` with the same fields,
+  `state` `pending`, `posted` or `rejected` (the target refused it), `source` `scenario` or
+  `added`; entries can't be removed, so the tests add only entries that fall due within
+  seconds and, in teardown, wait until none is pending before clearing the emulators;
+- `fault-posted`'s `details`: `{index, target, kind, at, fault_id, posted_at}`;
+- every consumer logs `consumer-resumed` at start with `details` `{consumer, offsets}`,
+  `offsets` mapping `"<topic>:<partition>"` to the next offset it reads; a consumer that
+  re-reads a compacted topic from the start by design (clock followers, the executive's
+  catalog) logs `consumer-replayed` instead and is exempt from TC-46's resume check;
+  sim-clock consumes no topic;
 - Redis keys follow docs/redis-keys.md (pattern, type, TTL; the emulators' `{service}:offset`
   row means the emulators only); each application's ACL user reaches only its own prefix;
   the read-only `inspector` user may only SCAN, TYPE, PTTL, TTL, EXISTS and DBSIZE, so keys
@@ -28,10 +33,9 @@ redis-keys.md; test-cases.md; v1-build-log.md D-21, D-22):
   emulator, 3 GB for the demo); failing only above 4 cores and 8 GB.
 
 Assumed (`ASSUMED`):
-- `inspector`'s password is `REDIS_PASSWORD_INSPECTOR` in the compose .env file (the
-  builder reports the name); the test reads it on the host and hands it to redis-cli in the
+- `inspector`'s password is `REDIS_PASSWORD_INSPECTOR` in the compose .env file (builder;
+  empty turns the user off); the test reads it on the host and hands it to redis-cli in the
   redis container on stdin.
-- An entry of `GET /v1/scenario/faults` is found again by its `at`, `target` and `fault`.
 - "Redis is emptied" (TC-47): every key of passplan-executive and passplan-ui is deleted
   (as each application's own ACL user) while both are stopped; the emulators' keys stay.
 - TC-46's 1,000 events are the sum of the end offsets of the stack's topics.
@@ -69,7 +73,8 @@ SIM_CLOCK = "sim-clock"
 SCENARIO_FAULTS = "/v1/scenario/faults"
 FAULTS_FIELD = "faults"  # GET's list
 CREATED = 201  # POST answers 201 with the entry
-PENDING, POSTED = "pending", "posted"
+PENDING, POSTED, REJECTED = "pending", "posted", "rejected"
+ADDED = "added"  # `source` of an entry added through POST (`scenario`: from the scenario file)
 FAULT_POSTED = "fault-posted"
 TARGETS = (names.COMMAND_CONTROL, names.GROUND, names.SPACECRAFT)
 POSTED_WITHIN_REAL_S = 5.0  # a bound on waiting for an entry that fell due, not a tolerance
@@ -110,8 +115,11 @@ def same_entry(listed: dict[str, Any], sent: dict[str, Any]) -> bool:
 
 
 def find(sent: dict[str, Any], listed: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    """The listed entry with the `index` POST answered (and the same at, target and fault)."""
     found = [
-        x for x in (listed if listed is not None else scenario_faults()) if same_entry(x, sent)
+        x
+        for x in (listed if listed is not None else scenario_faults())
+        if x.get("index") == sent.get("index") and same_entry(x, sent)
     ]
     return found[-1] if found else None
 
@@ -137,24 +145,32 @@ class ScenarioFaults:
             f"POST {SCENARIO_FAULTS} {fault.get('kind')}: the answer isn't the entry: "
             f"{resp.text[:200]!r}"
         )
+        new = {k: answered.get(k) for k in ("index", "source", "state", "posted_at")}
+        expected = {"source": ADDED, "state": PENDING, "posted_at": None}
+        wrong = [f"{k} {new[k]!r}, expected {v!r}" for k, v in expected.items() if new[k] != v]
+        if not isinstance(new["index"], int) or isinstance(new["index"], bool):
+            wrong.append(f"index {new['index']!r}, expected an integer")
+        assert not wrong, f"POST {SCENARIO_FAULTS} {fault.get('kind')}: " + "; ".join(wrong)
+        body = {**body, "index": new["index"]}
         self.added.append(body)
         self.targets.add(target)
         return body
 
     def wait_posted(self, sent: dict[str, Any], timeout_real_s: float) -> dict[str, Any] | None:
-        """The listed entry once its state is `posted`, or None."""
+        """The listed entry once it is no longer `pending` (`posted`, or `rejected` when the
+        target refused it), or None."""
         deadline = time.monotonic() + timeout_real_s
         while True:
             listed = find(sent)
-            if listed is not None and listed.get("state") == POSTED:
+            if listed is not None and listed.get("state") in (POSTED, REJECTED):
                 return listed
             if time.monotonic() > deadline:
                 return None
             time.sleep(0.1)
 
     def settle(self) -> list[str]:
-        """Wait (the clock running) until every added entry is posted. Returns those that
-        weren't, for the teardown to report."""
+        """Wait (the clock running) until no added entry is pending. Returns those that still
+        are, for the teardown to report."""
         left: list[str] = []
         for sent in self.added:
             due = simtime.parse(sent["at"])
@@ -183,14 +199,17 @@ def entry_problems(listed: dict[str, Any] | None, sent: dict[str, Any]) -> list[
     return p
 
 
-def fault_posted_lines(lines: list[dict[str, Any]], target: str, kind: str) -> list[dict]:
-    """sim-clock's `fault-posted` log lines for this target and kind."""
+def fault_posted_lines(
+    lines: list[dict[str, Any]], target: str, kind: str, index: int | None = None
+) -> list[dict]:
+    """sim-clock's `fault-posted` log lines for this target and kind (and entry index):
+    `details` `{index, target, kind, at, fault_id, posted_at}`."""
     out = []
     for f in logs.with_code(lines, FAULT_POSTED):
         details = f.get("details") if isinstance(f.get("details"), dict) else {}
-        got_target = details.get("target", f.get("labels.target"))
-        got_kind = details.get("kind", f.get("labels.kind"))
-        if got_target == target and got_kind == kind:
+        if details.get("target") != target or details.get("kind") != kind:
+            continue
+        if index is None or details.get("index") == index:
             out.append(f)
     return out
 
@@ -198,9 +217,13 @@ def fault_posted_lines(lines: list[dict[str, Any]], target: str, kind: str) -> l
 # ---- consumer positions (design.md §6.8, TC-46) ----
 
 CONSUMER_RESUMED = "consumer-resumed"
+# A consumer that re-reads a compacted topic from the start by design (clock followers, the
+# executive's catalog) logs this instead, with the same details; TC-46 exempts it.
+CONSUMER_REPLAYED = "consumer-replayed"
 # sim-clock consumes no topic (design.md §6.8); every other application has consumers.
 CONSUMERS = [a for a in config.APPS if a != SIM_CLOCK]
 Partition = tuple[str, int]
+Position = tuple[str, str, int]  # consumer (details.consumer), topic, partition
 
 
 def offsets_of(details: Any) -> dict[Partition, int]:
@@ -216,23 +239,31 @@ def offsets_of(details: Any) -> dict[Partition, int]:
     return out
 
 
-def resumed_lines(lines: list[dict[str, Any]]) -> list[dict[Partition, int]]:
-    """The offsets of every `consumer-resumed` line, in log order."""
-    return [offsets_of(f.get("details")) for f in logs.with_code(lines, CONSUMER_RESUMED)]
-
-
-def first_positions(resumed: list[dict[Partition, int]]) -> dict[Partition, int]:
-    """Each partition's offset at the first `consumer-resumed` that names it."""
-    out: dict[Partition, int] = {}
-    for offs in resumed:
-        for tp, off in offs.items():
-            out.setdefault(tp, off)
+def resumed_lines(
+    lines: list[dict[str, Any]], code: str = CONSUMER_RESUMED
+) -> list[dict[Position, int]]:
+    """The offsets of every `consumer-resumed` (or `code`) line, in log order, by consumer
+    (`details.consumer`), topic and partition."""
+    out = []
+    for f in logs.with_code(lines, code):
+        details = f.get("details")
+        consumer = str(details.get("consumer", "")) if isinstance(details, dict) else ""
+        out.append({(consumer, t, p): off for (t, p), off in offsets_of(details).items()})
     return out
 
 
-def merged(resumed: list[dict[Partition, int]]) -> dict[Partition, int]:
-    """Each partition's offset at the last line that names it."""
-    out: dict[Partition, int] = {}
+def first_positions(resumed: list[dict[Position, int]]) -> dict[Position, int]:
+    """Each position's offset at the first line that names it."""
+    out: dict[Position, int] = {}
+    for offs in resumed:
+        for key, off in offs.items():
+            out.setdefault(key, off)
+    return out
+
+
+def merged(resumed: list[dict[Position, int]]) -> dict[Position, int]:
+    """Each position's offset at the last line that names it."""
+    out: dict[Position, int] = {}
     for offs in resumed:
         out.update(offs)
     return out
@@ -387,7 +418,7 @@ JITTER = 1.10  # "up to 10% random extra time"
 # on all keys, no values. Its password is read from the compose .env file on the host and
 # handed to redis-cli in the container on stdin, never on a command line.
 INSPECTOR = "inspector"
-INSPECTOR_PASSWORD_VAR = "REDIS_PASSWORD_INSPECTOR"  # [assumed] until the builder reports it
+INSPECTOR_PASSWORD_VAR = "REDIS_PASSWORD_INSPECTOR"  # empty: the user is off
 _INSPECT = r"""
 IFS= read -r REDISCLI_AUTH
 export REDISCLI_AUTH
@@ -415,8 +446,12 @@ def inspector_password() -> str:
     for line in path.read_text(encoding="utf-8").splitlines():
         name, sep, value = line.strip().partition("=")
         if sep and name.strip() == INSPECTOR_PASSWORD_VAR:
-            return value.strip().strip("'\"")
-    raise AssertionError(f"{INSPECTOR_PASSWORD_VAR} is not in {path.name} (design.md §6.8)")
+            password = value.strip().strip("'\"")
+            assert password, f"{INSPECTOR_PASSWORD_VAR} is empty in {path.name}: inspector is off"
+            return password
+    raise AssertionError(
+        f"{INSPECTOR_PASSWORD_VAR} is not in {path.name}: copy its line from .env.example"
+    )
 
 
 def as_inspector(*args: str) -> str:
@@ -770,8 +805,6 @@ class Window:
 TC62_WINDOW = Window()  # filled by TC-62, read by the TC-56 and TC-59 checks after it
 
 ASSUMED = (
-    f"inspector's password is {INSPECTOR_PASSWORD_VAR} in the compose .env file",
-    "a scenario fault entry is found again by its at, target and fault",
     "TC-47 empties passplan-executive's and passplan-ui's keys, not the emulators'",
     "TC-46's 1,000 events are counted over all the stack's topics",
     f"GET /v1/contacts/{{id}}'s tasks items carry {', '.join(TASK_FIELDS)}; the hold is "
