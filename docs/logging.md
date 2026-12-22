@@ -72,6 +72,33 @@ A new field is added here first. IDs are strings in every application, including
 - A message that isn't a CloudEvent is logged at `warn` with `event-ignored`; a CloudEvent
   whose payload doesn't validate, with `event-rejected` (design §6.6).
 - `LOG_LEVEL` sets the level for each application.
+- **A consumer's handler** never logs at `error`: a payload that doesn't validate is
+  `event-rejected` (warn); Redis or the network away for a moment is
+  `dependency-unavailable` and the event is handled again with backoff; any other failure
+  skips the event with `event-ignored`, `event.reason` `handler-failed` (warn, with the stack
+  trace in `error.*`).
+- `event.reason` is a code. Where the cause is an exception, the code is its class in
+  kebab case (`executive-error`, `connection-error`) and its text is in `details.error`.
+
+### 3.0 Shared and early actions (increments 1 and 2)
+
+| `event.action` | Level | Application | When |
+|---|---|---|---|
+| `service-started`, `shutdown-requested`, `service-stopped` | info | every application | Lifecycle |
+| `dependency-connected`, `dependency-available` | info | every application | Kafka, Redis or PostgreSQL reached (again); `details.dependency` |
+| `dependency-unavailable` | warn the first time, then debug | every application | A dependency didn't answer; retried with backoff. `details.dependency`, `attempt`, `error` (the class) |
+| `migrations-applied` | info | passplan-executive, passplan-administrator | The database schema is current |
+| `outbox-published` | warn (failure), info (published again) | passplan-executive, passplan-administrator | The outbox relay couldn't publish, or could again |
+| `offset-not-committed` | warn | every application with a consumer group | A commit after the handler failed; the event may be read again (handlers are idempotent) |
+| `request-failed` | error (an unhandled exception in a request: 500), warn (passplan-ui: an operator request passplan-executive didn't take) | every application | passplan-ui's line has `event.reason` `status-<code>` |
+| `clock-received` | info | every application but sim-clock | A new clock anchor applied |
+| `clock-set`, `clock-restored` | info (warn if a change couldn't be saved) | sim-clock | The clock was changed, started from the scenario, or read back from Redis at start |
+| `scenario-loaded` | info (error if the scenario can't be read) | mission-planning, spacecraft | The scenario file was read |
+| `schedule-published`, `cycle-step-completed`, `load-file-written`, `activity-issued`, `activity-outcome-recorded` | info | mission-planning | The planning cycle's steps (design §6.1) |
+| `procedure-updated`, `procedure-retired`, `template-updated`, `template-retired` | info | passplan-administrator | A catalog change was committed and published |
+| `content-rejected` | warn | passplan-administrator | A content file didn't validate; the last good version stays |
+| `catalog-sync` | warn | passplan-administrator | The catalog couldn't be published; retried |
+| `activity-added`, `activity-moved`, `activity-removed` | info | passplan-administrator | A dynamic-list change was committed and published |
 
 ### 3.1 Actions of the emulators (increment 3)
 

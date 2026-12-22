@@ -438,7 +438,7 @@
               }
             ],
             "title": "Posted At",
-            "description": "Simulated; once posted"
+            "description": "Simulated; null until the entry is posted"
           }
         },
         "type": "object",
