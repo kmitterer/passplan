@@ -197,6 +197,13 @@ class Station:
 
     # ------------------------------------------------------------------ the gate
 
+    async def handle_rf(self, event: CloudEvent, record: Any) -> None:
+        """A record of either RF topic, by its topic."""
+        if record.topic == topics.UPLINK.name:
+            await self.handle_uplink(event, record)
+        else:
+            await self.handle_downlink(event, record)
+
     async def handle_uplink(self, event: CloudEvent, record: Any) -> None:
         """``command-control.uplink.v1`` → ``ground.space-uplink.v1`` while the link is up."""
         await self.loaded.wait()
@@ -288,7 +295,12 @@ class Station:
 def consumers(
     bootstrap_servers: str, client_id: str, station: Station, redis: aioredis.Redis
 ) -> list[EventConsumer]:
-    """The schedule consumer (from the start of the compacted topic) and the two RF gates."""
+    """The schedule consumer (from the start of the compacted topic) and the RF gate.
+
+    One consumer serves both RF directions: an idle consumer polls the broker every
+    ``FETCH_MAX_WAIT_MS``, which costs about 2 % of a core, and ground's CPU quota is
+    small (#26).
+    """
 
     async def offsets(topic: str, partitions: list[int]) -> dict[int, int]:
         return await next_offsets(redis, Ground.offset, topic, partitions)
@@ -304,20 +316,11 @@ def consumers(
             start_offsets=offsets,
         ),
         EventConsumer(
-            "uplink-consumer",
+            "rf-consumer",
             bootstrap_servers,
             client_id,
-            [topics.UPLINK.name],
-            station.handle_uplink,
-            auto_offset_reset="latest",
-            start_offsets=offsets,
-        ),
-        EventConsumer(
-            "downlink-consumer",
-            bootstrap_servers,
-            client_id,
-            [topics.SPACE_DOWNLINK.name],
-            station.handle_downlink,
+            [topics.UPLINK.name, topics.SPACE_DOWNLINK.name],
+            station.handle_rf,
             auto_offset_reset="latest",
             start_offsets=offsets,
         ),
