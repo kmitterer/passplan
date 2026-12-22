@@ -833,6 +833,46 @@ Faults that name a procedure apply to that procedure's next execution for that s
 (after the fault is accepted). The scenario's `faults:` list (increment 7) holds the same
 bodies with an `at` time and the emulator's name; sim-clock's scenario runner posts them.
 
+### 6.8 Scenario faults and hardening (increment 7)
+
+- **Scenario faults.** Each entry of the scenario's `faults:` list is
+  `{at: <RFC 3339 simulated time>, target: command-control | ground | spacecraft, fault: {<a §6.7 body>}}`.
+  sim-clock's scenario runner posts `fault` to the target's `POST /v1/faults` once simulated
+  time reaches `at` (checked on every clock tick and anchor change, so it follows the speed).
+  Each entry is posted once: its index is added to the Redis set `sim-clock:faults:posted`
+  after a 202, so a restart doesn't post it again. A failed post is retried with backoff
+  until it succeeds; a 422 is logged as an `error` and not retried. The runner logs
+  `fault-posted` with the target and kind.
+- **Adding scripted faults at run time.** `POST /v1/scenario/faults` on sim-clock takes one
+  entry (same shape) and appends it to the runner's list (in Redis, so it survives a
+  restart); `GET /v1/scenario/faults` lists every entry with `state` (`pending` or
+  `posted`) and `posted_at`. TC-52 uses this to check the scenario path without editing the
+  mounted scenario file. `content/scenarios/default.yaml` keeps `faults: []` so the demo runs
+  clean.
+- **Restarts (TC-44, TC-46, TC-47).** Every consumer logs `consumer-resumed` at start with
+  each partition's starting offset (`details.offsets`), so a test can check that an
+  application reads only after its saved position. Losing Redis loses nothing that matters:
+  passplan-executive rebuilds from PostgreSQL, passplan-ui from passplan-executive's API and
+  the compacted topics, the emulators from their compacted topics.
+- **Determinism (TC-51).** Two runs of one scenario from `clean` give the same contacts,
+  tasks, results and grades, compared on `(contact_id, activity_id, procedure_id, result,
+  grade)`; IDs and wall times may differ. Emulators take any randomness from the scenario's
+  seed.
+- **Settled with the verifier (increment 7, phase 1):** assumptions are those in
+  `tests/acceptance/support/hardening.py` (`ASSUMED`). Redis has a read-only `inspector`
+  ACL user (password from `.env`, placeholder in `.env.example`) allowed only `SCAN`, `TYPE`,
+  `PTTL`, `TTL`, `EXISTS` and `DBSIZE` on all keys, so TC-59 can list keys without reading
+  values. `GET /v1/scenario/faults` returns `{"faults": [{at, target, fault, state,
+  posted_at}]}`; `POST` answers 201 with the entry; a bad entry is 422; entries can't be
+  removed. `fault-posted` and `consumer-resumed` put their data in `details`;
+  `details.offsets` maps `"<topic>:<partition>"` to the next offset to read. Consumers
+  that re-read a compacted topic from the start by design (clock followers, the executive's
+  catalog) log `consumer-replayed` with the same `details` instead. sim-clock
+  consumes no topic. The emulators' `{service}:offset:…` row in `redis-keys.md` means the
+  emulators only.
+- **Footprint (TC-49).** The test reports each container's peak memory and image size
+  against §10.1's targets; it fails only above the 4-core and 8 GB totals.
+
 ---
 
 ## 7. passplan-ui (ADR 0011)
@@ -964,7 +1004,11 @@ by version with their SHA-256 in a comment, from the projects' official releases
   0.25) and postgres 0.25 (it uses under 5% of a core until passplan-executive stores
   state; measure it again from increment 4). From increment 5 passplan-ui has 0.5 (at 0.25 its
   updates to `/` came later than 1 s with three contacts active) and kafka 0.75 (about 0.26
-  core in use at 30x).
+  core in use at 30x). Also from increment 5 ground has 0.5 (at 0.25 it was throttled in about
+  5% of CFS periods at 30x, about 100 ms each, which made telemetry stale and failed TC-11,
+  #26); sim-clock 0.1 and mission-planning 0.15 give up the difference (they use about 0.002
+  and 0.05 to 0.09 core). command-control, redis and passplan-administrator stay at 0.25; they
+  are still throttled at times at 30x (see the build log, D-24).
 - **Mounts:** `content/` read-only into passplan-administrator, mission-planning and
   sim-clock (scenarios); `data/loads/` read-write into mission-planning and read-only into
   command-control, at the same path (ADR 0010).
