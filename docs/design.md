@@ -775,7 +775,9 @@ spacecraft's dynamic list** (edit, modes), and **history**.
 - **Healthchecks** request `/readyz` with bash's `/dev/tcp` and pass only on 200. A Python
   process every 10 s cost about 0.3 s of CPU inside the container's quota and delayed
   spacecraft frames by up to 100 ms (#18).
-- **CPU limits** add up to at most 4 cores (REQ-701).
+- **CPU limits** add up to at most 4 cores (REQ-701). spacecraft has 0.5 (its frame bursts are throttled at
+  0.25) and postgres 0.25 (it uses under 5% of a core until passplan-executive stores
+  state; measure it again from increment 4).
 - **Mounts:** `content/` read-only into passplan-administrator, mission-planning and
   sim-clock (scenarios); `data/loads/` read-write into mission-planning and read-only into
   command-control, at the same path (ADR 0010).
