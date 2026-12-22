@@ -591,7 +591,7 @@ system, and nothing outside the laptop is needed.
 | Spacecraft *n* | 12, LEO sun-synchronous (~550 km), 2 planes | yes |
 | Ground sites | **Svalbard** (~78.2° N, 15.4° E) and **Alaska** (Fairbanks area, ~64.8° N, 147.7° W) | yes |
 | Antennas per site | **3** | yes, per site |
-| Clock speed | 60x | yes, also pause |
+| Clock speed | 30x (BD-99) | yes, also pause |
 | Schedule horizon | 24 h | yes |
 | On-board schedule | generated and loaded once per day; runs 00:00:00Z to 23:59:59Z (BD-36) | no |
 | DynamicListMode at start | automated for every spacecraft | yes, per spacecraft |

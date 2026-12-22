@@ -84,7 +84,7 @@ listens on 8080.
 | `GET /readyz` | Readiness: 200 when its dependencies are reachable and the clock is known, else 503 problem+json with the checks; 503 at once after SIGTERM |
 | `GET /metrics` | Prometheus metrics, including `http_requests_total` and `http_request_duration_seconds` by route template |
 | `GET /v1/clock` | The shared simulated time: `sim_time`, `speed`, `paused`, `clock_version` |
-| `PUT /v1/clock` | sim-clock only: change `speed` (0 < speed ≤ 60) and/or `paused`. Returns the new anchor, which takes effect in every application at its `wall_anchor`, 250 ms (real) later. Accepts an `Idempotency-Key` header |
+| `PUT /v1/clock` | sim-clock only: change `speed` (0 < speed ≤ 30) and/or `paused`. Returns the new anchor, which takes effect in every application at its `wall_anchor`, 250 ms (real) later. Accepts an `Idempotency-Key` header |
 
 Each application's full HTTP contract is in `api/<app>.openapi.json`. passplan-administrator
 adds (design.md §2.3):

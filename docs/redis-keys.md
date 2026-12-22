@@ -25,7 +25,7 @@ Pattern: `<service>:<entity>:<id>[:<attribute>]`, from general to specific.
   `passplan-executive:contacts:active`.
 - **Cached values carry a format version** (`cache:v1:`). A new format gets a new version,
   and old entries expire.
-- **TTLs are in real time.** At 60x, a 5-minute TTL is 5 simulated hours. Caches get up to
+- **TTLs are in real time.** At 30x, a 5-minute TTL is 2.5 simulated hours. Caches get up to
   10% random extra time so that they don't all expire at once.
 - **An index and what it points to change in the same `MULTI`/`EXEC`.**
 - **Redis Cluster isn't used in v1.** It would need hash tags on keys written together,
