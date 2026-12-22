@@ -7,6 +7,7 @@ model's state machines (:mod:`passplan_executive.machines`).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -42,6 +43,33 @@ BOUND_REACHED = "bound reached"
 CONTACT_STOPPED = "contact stopped"
 APPROVAL_MISSING = "approval-missing"
 SCHEDULE_REPLACED = "schedule-replaced"
+
+_CODE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+_REASON_CODES = (
+    (NO_LONGER_FITS, "no-longer-fits"),
+    (BOUND_REACHED, "bound-reached"),
+    (CONTACT_STOPPED, "contact-stopped"),
+    ("constraint ", "constraint-false"),
+    ("command not verified", "not-verified"),
+    ("condition not met", "condition-not-met"),
+    ("script error", "script-error"),
+    ("not started before contact.stop", "not-started"),
+    ("injected failure", "step-failed"),
+)
+
+
+def reason_code(reason: str | None) -> str | None:
+    """The short code logged as ``event.reason`` for a free-text reason (logging.md §2):
+    the reason itself if it is a code already, a known code, or the reason's first words."""
+    if not reason:
+        return None
+    if _CODE.fullmatch(reason):
+        return reason
+    for prefix, code in _REASON_CODES:
+        if reason.startswith(prefix):
+            return code
+    words = re.findall(r"[a-z]+", reason.split(":", 1)[0].lower())[:4]
+    return "-".join(words) or "other"
 
 
 # ---------------------------------------------------------------- catalog copy
@@ -190,6 +218,8 @@ class Task:
     prompt_text: str | None = None
     prompt_failed_step: int | None = None
     """The latest prompt; it is open while the task is ``running.prompting``."""
+    trace_id: str | None = None
+    """The W3C trace ID of the task (32 hex digits): every event about the task carries it."""
 
     @property
     def complete(self) -> bool:

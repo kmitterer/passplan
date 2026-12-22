@@ -18,9 +18,9 @@ All are keyed by SCID.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from contracts.fields import Id, Timestamp
 from contracts.payload import Payload
@@ -63,7 +63,13 @@ class ContactReject(ContactExecutionRef):
 
     reason: RejectReason
     overlapped_contact_id: Id | None = None
-    """The contact it overlaps; only with reason ``overlap``."""
+    """The contact it overlaps; set with reason ``overlap`` and only then."""
+
+    @model_validator(mode="after")
+    def _overlap_names_the_contact(self) -> Self:
+        if (self.reason == "overlap") != (self.overlapped_contact_id is not None):
+            raise ValueError("overlapped_contact_id is set with reason overlap, and only then")
+        return self
 
 
 class ContactStart(ContactExecutionRef):
@@ -93,8 +99,8 @@ class ContactComplete(ContactExecutionRef):
 class TaskComplete(Payload):
     """``passplan.task.complete.v1``.
 
-    ``failed_step`` only when a step failed (BD-78); ``executions`` lists the task's
-    execution IDs in order (one per attempt, BD-56).
+    ``failed_step`` only when a step failed (BD-78); ``executions`` counts the task's
+    executions (one per attempt, BD-56).
     """
 
     scid: Id
@@ -106,7 +112,7 @@ class TaskComplete(Payload):
     result: ExecutionResult
     failed_step: int | None = Field(default=None, ge=1)
     reason: str = Field(max_length=REASON_MAX_LENGTH)
-    executions: list[Id]
+    executions: int = Field(ge=0)
 
 
 class AlertRaise(Payload):

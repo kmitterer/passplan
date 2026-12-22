@@ -26,9 +26,19 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | D-8 | 4 | Accepted builder deviations: catalog read from compacted topics instead of PostgreSQL; telemetry in Redis; hazardous activities refused until increment 6; grading rule; contacts that come back get a new execution | design.md §4.8 |
 | D-9 | 5 | UI names (routes, ids, data attributes, SSE events) fixed as the verifier proposed; forecast projection rules; watchdog details | design.md §7.1 |
 | D-10 | 6 | command-control's "never begins" and "never confirms a cancel" faults come in increment 6, because TC-22 and TC-25 need them | design.md §13 |
+| D-11 | 6 | All emulator faults are built in increment 6 (on demand), because TC-23 to TC-32 need them; scenario-scripted faults stay in increment 7 | design.md §6.7 |
+| D-12 | 6 | Operator requests answer 200 / 403 / 404 / 409 with a reason code; refused requests change nothing and are not recorded as operator actions | design.md §4.9 |
+| D-13 | 5 | Accepted builder choices: forecasts are published directly (not through the outbox; they can be recomputed) and recomputed 0.1 s after a change; the UI re-reads a contact from passplan-executive on each contact or task event; htmx 2.0.4 and its SSE extension 2.2.2 are vendored from their official releases with SHA-256 | apps/passplan-ui |
+| D-14 | 6 | Operator request bodies, reason-code precedence, record fields, fault semantics and UI names fixed as the verifier proposed; §4.4 corrected: an `spc-load` expires when its day ends, not starts (REQ-027, BD-54) | design.md §4.4, §4.9 |
+| D-15 | 6 | `GET /v1/spacecraft` `schedule_version` is the version the spacecraft reports (REQ-011, BD-36: a load counts only once it passes); Mission Planning's version is `contact_schedule_version`. UI buttons are never hidden by role; a 403 is shown instead. Emulator faults are flat bodies; `ignore-cancel` holds the finish until `clear` | design.md §7.1, apps |
+| D-16 | 6 | A known simclock race (`wait_event` swallowing a task cancel) is fixed in increment 6 rather than left for hardening | libs/simclock |
+| D-17 | 4 | Issue #20: `contact.reject` is also sent for a missing template, with `reason` `overlap` or `template-missing`. Issue #21: `event.reason` in logs is always a short code (`bound-reached`), never free text; variable data goes in fields, not `message` | event-catalog.md, logging.md |
 
 ## Test case corrections
 
 | TC | Change | Why |
 |---|---|---|
 | TC-43 | "A contact that completed 6 days ago" became "contacts that completed earlier in the run"; the 7-day retention moved to a unit test of the purge rule | Six simulated days take 4.8 h real at 30x, the scenario has 3 days of visibilities, and the clock can't jump |
+| TC-22 | "never confirms its cancel at LOS … once the confirmation arrives" became "confirms its cancel only after the first contact's `contact.stop`" | The old wording contradicted itself |
+| TC-25 | "The task doesn't fail" became "no task fails because of the stall; the one being cancelled completes as cancelled" | The stall after a cancel ends in cancelled, not pass |
+| TC-32 | "As TC-31 for the tasks after the drop" now says spacecraft tasks; ground tasks may still pass | Ground tasks don't need the link |
