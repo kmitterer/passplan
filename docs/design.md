@@ -858,6 +858,16 @@ bodies with an `at` time and the emulator's name; sim-clock's scenario runner po
   tasks, results and grades, compared on `(contact_id, activity_id, procedure_id, result,
   grade)`; IDs and wall times may differ. Emulators take any randomness from the scenario's
   seed.
+- **Settled with the verifier (increment 7, phase 1):** assumptions are those in
+  `tests/acceptance/support/hardening.py` (`ASSUMED`). Redis has a read-only `inspector`
+  ACL user (password from `.env`, placeholder in `.env.example`) allowed only `SCAN`, `TYPE`,
+  `PTTL`, `TTL`, `EXISTS` and `DBSIZE` on all keys, so TC-59 can list keys without reading
+  values. `GET /v1/scenario/faults` returns `{"faults": [{at, target, fault, state,
+  posted_at}]}`; `POST` answers 201 with the entry; a bad entry is 422; entries can't be
+  removed. `fault-posted` and `consumer-resumed` put their data in `details`;
+  `details.offsets` maps `"<topic>:<partition>"` to the next offset to read. sim-clock
+  consumes no topic. The emulators' `{service}:offset:…` row in `redis-keys.md` means the
+  emulators only.
 - **Footprint (TC-49).** The test reports each container's peak memory and image size
   against §10.1's targets; it fails only above the 4-core and 8 GB totals.
 
