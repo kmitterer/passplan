@@ -622,7 +622,7 @@
               }
             ]
           },
-          "remaining_s": {
+          "los_remaining_s": {
             "anyOf": [
               {
                 "type": "number"
@@ -631,8 +631,8 @@
                 "type": "null"
               }
             ],
-            "title": "Remaining S",
-            "description": "Simulated seconds to LOS (active contacts only)"
+            "title": "Los Remaining S",
+            "description": "Simulated seconds to LOS (active contacts only, REQ-051)"
           },
           "activities": {
             "items": {
@@ -858,6 +858,21 @@
             "type": "boolean",
             "title": "Running",
             "default": false
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "spacecraft",
+                  "ground"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
           },
           "hazardous": {
             "type": "boolean",

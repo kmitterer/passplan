@@ -111,8 +111,8 @@ class TaskView(BaseModel):
 class ContactDetail(ContactItem):
     held: bool = False
     dynamic_window: Window | None = None
-    remaining_s: float | None = Field(
-        default=None, description="Simulated seconds to LOS (active contacts only)"
+    los_remaining_s: float | None = Field(
+        default=None, description="Simulated seconds to LOS (active contacts only, REQ-051)"
     )
     activities: list[ActivityView]
     tasks: list[TaskView]
@@ -253,7 +253,7 @@ def _detail(
         **_item(c),
         held=c.held,
         dynamic_window=window,
-        remaining_s=remaining,
+        los_remaining_s=remaining,
         activities=activities,
         tasks=tasks,
         refusals=dict(c.refusals),

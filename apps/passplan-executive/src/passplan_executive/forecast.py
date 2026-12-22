@@ -94,6 +94,7 @@ def _contact(
                 projected_start=started,
                 projected_end=end,
                 running=True,
+                scope=procedure.scope if procedure else None,
                 hazardous=bool(procedure and procedure.hazardous),
             )
         )
@@ -120,6 +121,7 @@ def _contact(
                     procedure_id=listed.procedure_id,
                     projected_start=window_cursor,
                     projected_end=end,
+                    scope=procedure.scope,
                 )
             )
             candidates.remove(listed)
@@ -157,6 +159,7 @@ def _template(
         reason = f"procedure {activity.procedure_id} doesn't exist"
         out.append(ForecastActivity(**base, reason=reason))
         return cursor
+    base["scope"] = activity.scope
     if activity.hazardous:
         out.append(ForecastActivity(**base, reason=APPROVAL_MISSING, approval="required"))
         return cursor

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -234,6 +235,24 @@ def test_contact_detail_and_unknown(built: tuple[Spacecraft, Catalog, engine.Ctx
     assert missing.headers["content-type"].startswith("application/problem+json")
 
 
+@pytest.mark.req("REQ-051")
+def test_an_active_contact_has_its_time_to_los(
+    built: tuple[Spacecraft, Catalog, engine.Ctx],
+) -> None:
+    sc, catalog, ctx = built
+    contact = sc.by_contact_id("C-101-0001")
+    assert contact is not None
+    now = contact.aos + timedelta(seconds=100)
+    engine.evaluate(engine.Ctx(sc, catalog, now, ctx.new_id))
+    assert contact.phase == "active"
+    client = _client(sc, catalog)
+    client.app.state.runtime = SimpleNamespace(clock=_clock(now))  # type: ignore[attr-defined]
+    detail = client.get("/v1/contacts/C-101-0001").json()
+    assert detail["los_remaining_s"] == (contact.los - now).total_seconds()
+    assert detail["held"] is False
+    assert "los_remaining_s" not in client.get("/v1/contacts/C-101-0002").json()
+
+
 def test_spacecraft_list(built: tuple[Spacecraft, Catalog, engine.Ctx]) -> None:
     sc, catalog, _ = built
     body = _client(sc, catalog).get("/v1/spacecraft").json()
@@ -342,6 +361,7 @@ def test_the_forecast_route(built: tuple[Spacecraft, Catalog, engine.Ctx]) -> No
         "projected_start": "2030-01-01T00:59:30.000Z",
         "projected_end": "2030-01-01T00:59:40.000Z",
         "running": False,
+        "scope": "ground",
         "hazardous": False,
     }
     missing = client.get("/v1/spacecraft/999/forecast")

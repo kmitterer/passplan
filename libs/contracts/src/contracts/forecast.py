@@ -13,6 +13,7 @@ from typing import Literal
 
 from pydantic import Field
 
+from contracts.catalog import Scope
 from contracts.fields import Id, Timestamp
 from contracts.payload import Payload
 from contracts.tasks import REASON_MAX_LENGTH, TaskKind
@@ -33,6 +34,8 @@ class ForecastActivity(Payload):
     """Why the activity won't fit or won't start; then there are no projected times."""
     running: bool = False
     """The activity's task is running now (an active contact); its end is projected."""
+    scope: Scope | None = None
+    """Where its procedure acts (REQ-050); left out if the procedure doesn't exist."""
     hazardous: bool = False
     approval: ApprovalNeed | None = None
     """Only for a hazardous activity."""

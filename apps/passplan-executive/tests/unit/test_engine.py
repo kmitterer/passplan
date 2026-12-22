@@ -1060,6 +1060,12 @@ def test_the_forecast_projects_template_and_dynamic_activities(
     assert a2.projected_end is not None
     assert a2.projected_start is not None
     assert (a2.projected_end - a2.projected_start).total_seconds() == 120
+    scopes = {a.activity_id: a.scope for a in first.activities}
+    assert (scopes["gep-check"], scopes["tx-on"], scopes["A2"]) == (
+        "ground",
+        "spacecraft",
+        "spacecraft",
+    )
     assert first.dynamic_window_start == AOS + timedelta(seconds=60)
     # each dynamic activity is projected once: the second contact has templates only
     assert [k for _, k, _ in _offsets(update, 1)] == ["template"] * 6
