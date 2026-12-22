@@ -34,6 +34,8 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | D-16 | 6 | A known simclock race (`wait_event` swallowing a task cancel) is fixed in increment 6 rather than left for hardening | libs/simclock |
 | D-17 | 4 | Issue #20: `contact.reject` is also sent for a missing template, with `reason` `overlap` or `template-missing`. Issue #21: `event.reason` in logs is always a short code (`bound-reached`), never free text; variable data goes in fields, not `message` | event-catalog.md, logging.md |
 | D-18 | 4 | Issue #24: `ctx.wait_for` accepts frames sampled from the start of the execution's latest `send` step, not from the wait step's own start; at 30x the ack through ground could arrive after the one frame that showed the result | design.md §6.3 |
+| D-19 | 5 | CPU limits: passplan-ui 0.25 → 0.5, kafka 1.0 → 0.75 (total stays 4.0); passplan-ui re-reads passplan-executive in background tasks so a slow read doesn't delay later events (TC-41) | design.md §10.1, compose |
+| D-20 | 7 | Scenario faults are `{at, target, fault}` entries posted once by sim-clock (state in Redis); `POST /v1/scenario/faults` adds entries at run time so TC-52 needs no scenario edit; consumers log `consumer-resumed` with offsets; determinism is compared on IDs from the schedule, results and grades | design.md §6.8 |
 
 ## Test case corrections
 
