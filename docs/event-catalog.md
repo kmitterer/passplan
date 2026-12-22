@@ -1,4 +1,4 @@
-# passplan event catalog and topic allocation (proposal)
+# passplan event catalog and topic allocation
 
 > **Status: approved for the build (2026-12-21).** Derived from `model/behavior.sysml` and
 > `model/structure.sysml` (BD-01 to BD-98). Every decision in §5 is settled and applied to
@@ -54,12 +54,12 @@ passplan-executive's other task events are in §2.3.
 
 | Event | Producer | Consumers | Trigger | Payload | Model item | Topic |
 |---|---|---|---|---|---|---|
-| `passplan.task.execute.v1` | passplan-executive | command-control, passplan-ui | A template activity is due, a dynamic activity is selected, or an operator starts one | scid, task_id, execution_id (idempotency key), procedure_id, arguments{}, activity_id, kind (template or dynamic, BD-79), contact_execution_id | `TaskExecute` | `passplan.task.v1` |
+| `passplan.task.execute.v1` | passplan-executive | command-control, passplan-ui | A template activity is due, a dynamic activity is selected, an operator starts one, or a retry starts a new execution of the same task once the old one has finished (BD-56) | scid, task_id, execution_id (idempotency key), procedure_id, arguments{}, activity_id, kind (template or dynamic, BD-79), contact_execution_id | `TaskExecute` | `passplan.task.v1` |
 | `passplan.task.cancel.v1` | passplan-executive | command-control, passplan-ui | Operator cancel, prompt response (retry or cancel), or forced cancel at the task's bound (BD-18) | scid, task_id, execution_id, reason | `TaskCancel` | `passplan.task.v1` |
 | `command-control.task.begin.v1` | command-control | passplan-executive, passplan-ui | Script loaded; execution starts | scid, task_id, execution_id, step_count | `TaskBegin` | `command-control.task.v1` |
-| `command-control.task.advance.v1` | command-control | passplan-executive, passplan-ui | A step was verified | ..., step (k of N) | `TaskAdvance` | `command-control.task.v1` |
+| `command-control.task.advance.v1` | command-control | passplan-executive, passplan-ui | A step was verified | ..., step (k of N), step_count | `TaskAdvance` | `command-control.task.v1` |
 | `command-control.task.prompt.v1` | command-control | passplan-executive | The procedure asks for direction | ..., prompt_id, failed_step (only if a step failed, BD-87), text | `TaskPrompt` | `command-control.task.v1` |
-| `command-control.task.finish.v1` | command-control | passplan-executive | Execution ended | ..., result (pass, fail, cancelled), failed_step (only if a step failed, BD-78), message | `TaskFinish` | `command-control.task.v1` |
+| `command-control.task.finish.v1` | command-control | passplan-executive | Execution ended | ..., result (pass, fail, cancelled), step (last verified step, 0 if none), failed_step (only if a step failed, BD-78), message | `TaskFinish` | `command-control.task.v1` |
 
 ### 2.3 Contact execution and task state (published by passplan-executive)
 
@@ -143,7 +143,7 @@ The last column names a diagram in `docs/sequences.md` that shows the events.
 | Execution begun and step progress (k of N) | `command-control.task.begin`, `advance` | NominalContact |
 | Dynamic list of each spacecraft | `passplan.dynamic-list.update` | AddActivity, NominalContact |
 | PassplanMode, DynamicListMode, and who did what | `passplan.operator-action.record` | ManualDynamicList, PauseAndResume |
-| Approvals to give, alerts | `passplan.approval.request`, `passplan.alert.raise` | none |
+| Approvals to give, alerts | `passplan.approval.request`, `passplan.alert.raise` | OverlapRejection (alert) |
 | Active `schedule_version`, ground AOS and LOS | `command-control.spacecraft-state.report`, `ground.signal.acquire`, `lose` | none |
 | Simulated time and countdowns | `sim-clock.clock.set` | none |
 
