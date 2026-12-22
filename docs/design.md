@@ -310,6 +310,11 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
   roles, `spc-load` checks, contact requests, forecasts, operator-action records and every
   operator `POST`/`PUT` route. Until then a `command-control.task.prompt` is logged and the
   task waits for its bound.
+- **Fault hook for TC-45:** `POST /v1/faults` with `{"kind": "hold-outbox"}` stops the outbox
+  relay from publishing (rows still commit), and `{"kind": "release-outbox"}` starts it again;
+  422 for another kind. The route exists only when `FAULTS_ENABLED=true`, which the Compose
+  demo sets. The test holds the outbox, makes a change, kills the container, starts it, and
+  checks each event is published exactly once.
 - The stand-in for passplan-executive in the acceptance tests is removed; the Nominal contact
   is run by passplan-executive (TC-11).
 

@@ -17,6 +17,7 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | # | Increment | Decision | Where |
 |---|---|---|---|
 | D-1 | 4 | passplan-executive's tables (§4.6) and the scope of increment 4 (§4.8) | design.md |
+| D-2 | 4 | A demo-only fault hook (`hold-outbox`) on passplan-executive makes TC-45 deterministic | design.md §4.8 |
 
 ## Test case corrections
 
