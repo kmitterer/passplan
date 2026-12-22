@@ -18,9 +18,11 @@ TEMPLATE_RETIRE = "passplan.template.retire.v1"
 # Dynamic lists (design.md §5.2, §5.3), keyed by SCID.
 DYNAMIC_LIST_TOPIC = "passplan.dynamic-list.v1"
 DYNAMIC_LIST_UPDATE = "passplan.dynamic-list.update.v1"
-ACTIVITY_TOPIC = "passplan.activity.v1"
-ACTIVITY_REMOVE = "passplan.activity.remove.v1"
+ACTIVITY_TOPIC = "passplan.activity.v1"  # passplan-executive's `activity.complete` only
 ACTIVITY_COMPLETE = "passplan.activity.complete.v1"
+# One producer per topic (BD-103, event-catalog.md §2.1): an operator's removal has its own.
+ADMIN_ACTIVITY_TOPIC = "passplan-administrator.activity.v1"
+ACTIVITY_REMOVE = "passplan-administrator.activity.remove.v1"
 
 # Mission Planning (design.md §6.1), keyed by SCID.
 MP_ACTIVITY_TOPIC = "mission-planning.activity.v1"

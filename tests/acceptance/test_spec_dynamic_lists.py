@@ -267,7 +267,7 @@ def test_spec_removing_an_operators_activity_also_publishes_activity_remove(
     assert resp.status_code == 201, f"add: HTTP {resp.status_code}"
     added = resp.json()["activity_id"]
     list_cleanup.append((SCID_B, added))
-    with kafka.Tap(names.ACTIVITY_TOPIC) as tap:
+    with kafka.Tap(names.ADMIN_ACTIVITY_TOPIC) as tap:
         resp = admin.remove(SCID_B, added, reason="operator's own", headers=admin.OPS_LEAD)
         assert resp.status_code == 204, f"remove: HTTP {resp.status_code}"
         rec = tap.first(
@@ -288,6 +288,8 @@ def test_spec_removing_an_operators_activity_also_publishes_activity_remove(
         rec.data,
         "activity.remove",
     )
+    if rec.topic != names.ADMIN_ACTIVITY_TOPIC:  # BD-103
+        problems.append(f"activity.remove on {rec.topic}, expected {names.ADMIN_ACTIVITY_TOPIC}")
     assert not problems, "\n".join(problems)
 
 

@@ -72,7 +72,8 @@ fixture `fault_injector` clears them in teardown. `support/prompting.py` is the 
 scenario of TC-26, TC-27 and TC-30; `support/passes.py` and `support/linkfaults.py` pick
 and judge real `nominal` contacts (TC-18, TC-23, TC-31, TC-32), as TC-11 does. New
 procedures in `support/executive.py` step every 10 s until cancelled, take 5 s to unwind a
-cancel, or are hazardous.
+cancel, are hazardous (one also constrained, TC-64), or ignore a cancel and keep running
+(`ignorer`, TC-63: the cancel guarantee of REQ-064, not the `ignore-cancel` fault).
 
 Overrides: `PASSPLAN_COMPOSE_FILE`, `PASSPLAN_COMPOSE_ENV_FILE`, `PASSPLAN_COMPOSE_PROJECT`,
 `PASSPLAN_HOST`, `PASSPLAN_KAFKA_BOOTSTRAP`, `PASSPLAN_CONTENT_DIR`, `PASSPLAN_LOADS_DIR`.

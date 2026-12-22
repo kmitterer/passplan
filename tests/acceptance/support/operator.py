@@ -55,6 +55,7 @@ HELD = "held"
 DOES_NOT_FIT = "does-not-fit"
 CONSTRAINT_FALSE = "constraint-false"
 APPROVAL_MISSING = "approval-missing"
+APPROVAL_CLOSED = "approval-closed"  # a late or second decision (§4.5, BD-101)
 CANCEL_PENDING = "cancel-pending"
 NOT_RUNNING = "not-running"
 ANOTHER_CONTACT = "another-contact-commanding"
@@ -64,6 +65,7 @@ CODES = {
     DOES_NOT_FIT,
     CONSTRAINT_FALSE,
     APPROVAL_MISSING,
+    APPROVAL_CLOSED,
     CANCEL_PENDING,
     NOT_RUNNING,
     ANOTHER_CONTACT,
@@ -109,6 +111,8 @@ ASSUMED = (
     "operator: record data {scid, action, actor, reason, selection_id (selections)}; "
     "time is the envelope time",
     "operator: GET /v1/contacts/{id} has held (boolean)",
+    "operator: an operator start of a hazardous dynamic activity without a grant for that "
+    "contact (denied or missing) is refused 409 approval-missing (TC-64)",
     "operator: GET /v1/spacecraft items {scid, passplan_mode, dynamic_list_mode, schedule_version}",
 )
 
