@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from contracts import ClockSet, CloudEvent, events
-from service_kit import redis_keys
+from service_kit import kafka, redis_keys
 from service_kit.backoff import backoff_delays, retry_with_backoff
 from service_kit.clock import clock_follower
 from service_kit.settings import Settings
@@ -149,3 +149,36 @@ async def test_consumer_ignores_bad_messages() -> None:
         record = SimpleNamespace(topic="sim-clock.clock.v1", partition=0, offset=1, value=value)
         await follower._handle(record)
     assert clock.anchor is None
+
+
+async def test_consumers_and_producers_use_the_latency_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Consumers wait at most 20 ms for new events; producers send at once (design §6.6)."""
+    seen: dict[str, dict[str, object]] = {}
+
+    class Fake:
+        def __init__(self, kind: str, *topics: str, **kwargs: object) -> None:
+            seen[kind] = kwargs
+
+        async def start(self) -> None:
+            raise ConnectionError("no broker")
+
+        async def stop(self) -> None:
+            pass
+
+    monkeypatch.setattr(kafka, "AIOKafkaConsumer", lambda *a, **k: Fake("consumer", *a, **k))
+    monkeypatch.setattr(kafka, "AIOKafkaProducer", lambda *a, **k: Fake("producer", *a, **k))
+
+    async def no_retry(name: str, start: object) -> None:
+        await start()  # type: ignore[operator]
+
+    monkeypatch.setattr(kafka, "retry_until_started", no_retry)
+    consumer = kafka.EventConsumer("c", "127.0.0.1:1", "app", ["t"], lambda e, r: None)  # type: ignore[arg-type, return-value]
+    with pytest.raises(ConnectionError):
+        await consumer._run()
+    producer = kafka.EventProducer("127.0.0.1:1", "app")
+    with pytest.raises(ConnectionError):
+        await producer._connect()
+    assert seen["consumer"]["fetch_max_wait_ms"] == 20
+    assert seen["producer"]["linger_ms"] == 0

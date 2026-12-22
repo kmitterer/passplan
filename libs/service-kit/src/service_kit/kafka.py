@@ -27,6 +27,12 @@ from service_kit.metrics import CONSUMER_LAG, EVENTS_CONSUMED, EVENTS_PUBLISHED
 log = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT_MS = 5_000
+FETCH_MAX_WAIT_MS = 20
+"""How long a consumer's fetch waits for new events (real time; design.md §6.6). aiokafka
+leaves partitions with buffered records out of the next fetch, so events for them wait
+for the fetch in flight: its wait bounds the latency, and at 60x 500 ms is 30 s simulated."""
+LINGER_MS = 0
+"""Producers send at once (design.md §6.6)."""
 TOMBSTONE = "tombstone"
 """The ``type`` label of a tombstone in ``events_published_total``."""
 
@@ -100,6 +106,7 @@ class EventProducer:
                 client_id=self._client_id,
                 acks="all",
                 enable_idempotence=True,
+                linger_ms=LINGER_MS,
                 request_timeout_ms=REQUEST_TIMEOUT_MS,
             )
             try:
@@ -214,6 +221,7 @@ class EventConsumer:
                 group_id=self._group_id,
                 enable_auto_commit=False,
                 auto_offset_reset=self._auto_offset_reset,
+                fetch_max_wait_ms=FETCH_MAX_WAIT_MS,
                 request_timeout_ms=REQUEST_TIMEOUT_MS,
             )
             try:
