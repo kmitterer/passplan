@@ -19,7 +19,9 @@ a reason that says it no longer fits (REQ-033), never sent to command-control. T
 `archive-telemetry` runs at LOS (a failed or cancelled activity doesn't stop the rest), and
 the contact is graded fail, `tx-off` listed as cancelled (REQ-047).
 
-REQ-022 adds a 5 s margin that design.md §4.4 leaves out; `tx-off` doesn't fit either way.
+Time fit is `now + expected_duration_s + 5 s <= bound` (REQ-022, design.md §4.8). On time,
+at LOS - 30 s, `tx-off` would fit with 10 s to spare (30 >= 15 + 5); after `prep`, at about
+LOS - 10 s, it misses by 10 s (10 < 15 + 5), so neither side is near the margin.
 """
 
 from __future__ import annotations

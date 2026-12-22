@@ -7,6 +7,9 @@ dynamic window of 180 s (AOS + 60 s to AOS + 240 s), contact 360 s long. The spa
 dynamic list, through passplan-administrator's API: `d1` first, a procedure expected to take
 600 s; `d2` second, 10 s.
 
+Time fit is `now + expected_duration_s + 5 s <= bound` (REQ-022, design.md §4.8): at the
+window start `d1` needs 605 s of the 180 left; `d2` needs 15 s, and fits with 165 s to spare.
+
 - `d1` never gets a `task.execute` (it doesn't fit before the window ends, REQ-022), and is
   still on the list after the contact (REQ-024: a dynamic activity that fails a check stays
   listed).

@@ -11,7 +11,9 @@ AOS + 10 s, one at LOS - 30 s, `archive-telemetry` at LOS.
    moved 10 min later, C left out, D added.
 3. Within 5 s (real; the bound passplan-executive's other changes have, REQ-007), B shows
    the new times with the same `contact_execution_id` (updated in place); C is no longer
-   upcoming and is either gone (404) or `cancelled`; D is `scheduled`.
+   upcoming and still readable as `cancelled`, `reason` `schedule-replaced`, with a
+   `cancelled_at` between the two snapshots (REQ-060's time and reason without an event,
+   design.md §4.8); D is `scheduled`.
 4. A runs to its end: its LOS-phase tasks at the old LOS - 30 s and LOS, `contact.stop` at
    the old LOS + 2 min, graded pass.
 5. No event of passplan-executive's ever names C (REQ-060, BD-82).
@@ -30,6 +32,7 @@ from support import kafka, names, rf, simtime
 pytestmark = [pytest.mark.tc("TC-02"), pytest.mark.req("REQ-003", "REQ-060")]
 
 APPLIED_WITHIN_REAL_S = 5.0
+TOL = timedelta(seconds=ex.TOL_S)
 
 
 def test_tc02_new_schedule_moves_cancels_adds_and_spares_the_active_contact(
@@ -64,6 +67,7 @@ def test_tc02_new_schedule_moves_cancels_adds_and_spares_the_active_contact(
     problems: list[str] = []
     with kafka.Tap(*ex.TOPICS) as tap:
         seen = ex.Seen(tap, s.scid)
+        v1_at = simtime.now()
         s.publish([a, b, c])
         assert seen.wait(names.CONTACT_START, simtime.real_s(60), contact_id=a.contact_id), (
             f"no contact.start for {a.contact_id}"
@@ -113,17 +117,25 @@ def test_tc02_new_schedule_moves_cancels_adds_and_spares_the_active_contact(
         while True:
             upcoming = {x.get("contact_id") for x in ex.contacts("upcoming", s.scid)}
             body_c = ex.contact(c.contact_id)
-            gone = c.contact_id not in upcoming and (
-                body_c is None or body_c.get("state") == "cancelled"
-            )
+            gone = c.contact_id not in upcoming and ex.state_of(body_c) == "cancelled"
             if gone or time.monotonic() > deadline:
                 break
             time.sleep(0.2)
         if not gone:
             problems.append(
                 f"C {c.contact_id} not cancelled within 5 s: upcoming {c.contact_id in upcoming}, "
-                f"GET {ex.state_of(body_c)!r}"
+                f"GET {body_c!r}"
             )
+        elif body_c is not None:
+            if body_c.get("reason") != "schedule-replaced":
+                problems.append(f"C: reason {body_c.get('reason')!r}, expected 'schedule-replaced'")
+            try:
+                when = simtime.parse(str(body_c.get("cancelled_at")))
+            except ValueError:
+                problems.append(f"C: cancelled_at {body_c.get('cancelled_at')!r} is not a time")
+            else:
+                if not v1_at - TOL <= when <= simtime.now() + TOL:
+                    problems.append(f"C: cancelled_at {simtime.fmt(when)} not after version 1")
 
         ex.run_until(ex.stop_at(a) + timedelta(seconds=10))
         time.sleep(1.0)

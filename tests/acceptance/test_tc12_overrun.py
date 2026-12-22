@@ -14,8 +14,8 @@ as soon as `tx-on` completes; grade pass.
 `tx-on` is planned to end at AOS + 50 s but ends at about AOS + 70 s. `no-operation` (due at
 AOS + 40 s) starts when `tx-on`'s `task.complete` is published (within 2 s simulated), not
 before and not at its planned time; it still fits (REQ-022), so every activity passes and
-the contact is graded pass. The demo's `tx-on` isn't used: its constraint needs telemetry
-that a stand-in spacecraft doesn't have (TC-15 covers constraints).
+the contact is graded pass. The demo's `tx-on` isn't used: its commands need the RF path,
+which a stand-in spacecraft doesn't have.
 """
 
 from __future__ import annotations

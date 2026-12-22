@@ -24,18 +24,18 @@ How the tests drive it, as the system does (design.md §4.8, test-cases.md §1):
   shows them (a scheduled or a cancelled contact, an activity's planned time), from its read
   routes.
 
-Assumed response shapes. design.md §2.3 names the read routes but not their bodies, and
-§4.6's tables are internal; these readings follow the table columns and the model's state
-names, and are kept here so they are easy to change once the OpenAPI document exists:
-- `GET /v1/contacts?view=…&scid=…` returns `{"contacts": [...]}` (a bare list is accepted);
-  `view=upcoming` lists every contact execution in state `scheduled`, however far ahead.
+Response shapes (design.md §4.8, "Settled with the verifier"):
+- `GET /v1/contacts?view=…&scid=…` returns `{"contacts": [...]}`; `view=upcoming` lists every
+  contact execution in state `scheduled`.
 - A contact (in the list and from `GET /v1/contacts/{contact_id}`) has `scid`,
   `contact_id`, `contact_execution_id`, `contact_type`, `antenna`, `aos`, `los`, `start_at`
-  (AOS - 2 min), `stop_at` (LOS + 2 min) and `state` (`scheduled`, `active`, `complete`,
-  `rejected`, `cancelled`, the model's ContactExecutionStates).
-- `GET /v1/contacts/{contact_id}` adds `dynamic_window` {`start`, `end`} and `activities`
-  [{`activity_id`, `kind`, `procedure_id`, `earliest_start`, `state`, …}], every template
-  activity with its time worked out (REQ-002).
+  (AOS - 2 min), `stop_at` (LOS + 2 min), `state` (`scheduled`, `active`, `complete`,
+  `rejected`, `cancelled`), `result` and `reason`. A contact left out of a new schedule stays
+  readable as `cancelled`, `reason` `schedule-replaced`, with `cancelled_at`.
+- `GET /v1/contacts/{contact_id}` adds `dynamic_window` {`start`, `end`}, `activities`
+  [{`activity_id`, `kind`, `procedure_id`, `arguments`, `earliest_start`,
+  `expected_duration_s`, `state`, `result`, `reason`}] and `tasks`.
+- Time fit: `now + expected_duration_s + 5 s <= bound` (REQ-022).
 """
 
 from __future__ import annotations
@@ -58,6 +58,7 @@ START_OFFSET = timedelta(minutes=-2)  # REQ-036, BD-11: contact.start at AOS - 2
 STOP_OFFSET = timedelta(minutes=2)  # contact.stop at LOS + 2 min
 STATES = {"scheduled", "active", "complete", "rejected", "cancelled"}  # ContactExecutionStates
 RESULTS = {"pass", "fail", "cancelled"}
+FIT_MARGIN_S = 5.0  # REQ-022, design.md §4.8
 GRADES = {"pass", "fail", "skipped"}
 SETTLE_REAL_S = 2.0  # after an event reaches the host, for passplan-executive to apply it
 PUBLISHED_WITHIN_S = 30.0  # real: passplan-administrator reads content/ every 2 s (§5.1)
