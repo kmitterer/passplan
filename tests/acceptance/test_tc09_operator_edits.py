@@ -37,7 +37,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from support import admin, checks, content, kafka, lists, names, simtime, standins
+from support import admin, checks, config, content, kafka, lists, names, simtime, standins
 from support import http as web
 
 pytestmark = [pytest.mark.tc("TC-09"), pytest.mark.req("REQ-005", "REQ-103", "REQ-105")]
@@ -239,7 +239,7 @@ def test_tc09_operator_edits_publish_the_whole_list_and_activity_remove(
 # passplan-executive selects the dynamic activity in the next contact's dynamic window
 # (automated mode) and sends `passplan.task.execute.v1` (event-catalog.md §2.2), which
 # command-control consumes, with `arguments{}` and `activity_id`. The test runs the clock at
-# 60x up to 5 min real for the next contact of the spacecraft. In increment 2 it fails at its
+# 30x up to 5 min real for the next contact of the spacecraft. In increment 2 it fails at its
 # first request (passplan-executive has no contacts).
 
 MAX_REAL_WAIT_S = 300.0
@@ -256,7 +256,7 @@ def test_tc09_arguments_reach_command_control_unchanged(
     assert upcoming, f"no upcoming contact for {SCID}"
     first_aos = min(simtime.parse(c["aos"]) for c in upcoming)
     window_opens = first_aos + timedelta(seconds=60)
-    real_wait = (window_opens - simtime.now()).total_seconds() / 60 + 60
+    real_wait = (window_opens - simtime.now()).total_seconds() / config.MAX_SPEED + 60
     assert real_wait <= MAX_REAL_WAIT_S, f"next contact of {SCID} is {real_wait:.0f} s real away"
 
     with kafka.Tap(names.TASK_TOPIC) as tap:
@@ -264,7 +264,7 @@ def test_tc09_arguments_reach_command_control_unchanged(
         assert resp.status_code == 201, f"add: HTTP {resp.status_code}"
         added = resp.json()["activity_id"]
         list_cleanup.append((SCID, added))
-        simtime.set_speed(60)
+        simtime.set_speed(config.MAX_SPEED)
         deadline = time.monotonic() + real_wait
         rec = tap.first(
             lambda r: r.type == names.TASK_EXECUTE and r.data.get("activity_id") == added,

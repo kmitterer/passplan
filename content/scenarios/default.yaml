@@ -3,7 +3,7 @@
 scenario: default
 clock:
   start_time: "2027-01-04T00:00:00.000Z"  # simulated
-  speed: 10        # 0 < speed <= 60
+  speed: 10        # 0 < speed <= 30
   paused: false
 spacecraft:        # SCIDs "101" to "112"
   - {scid: "101", dynamic_list_mode: automated, passplan_mode: operating}

@@ -72,3 +72,13 @@ async def retry_with_backoff[T](name: str, operation: Callable[[], Awaitable[T]]
 async def retry_until_started(name: str, start: Callable[[], Awaitable[None]]) -> None:
     """:func:`retry_with_backoff` for an operation without a result."""
     await retry_with_backoff(name, start)
+
+
+async def retrying[T](name: str, operation: Callable[[], Awaitable[T]]) -> T:
+    """Run ``operation``; only after a failure retry it with backoff (and log)."""
+    try:
+        return await operation()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return await retry_with_backoff(name, operation)

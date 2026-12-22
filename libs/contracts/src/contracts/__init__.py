@@ -23,12 +23,22 @@ from contracts.lists import (
     ListedActivity,
 )
 from contracts.payload import Payload
+from contracts.rf import CommandAck, DownlinkFrame, Telecommand, TelemetryFrame, TelemetryValue
 from contracts.schedule import (
     ContactScheduleUpdate,
     Horizon,
     LoadContact,
     LoadFile,
     ScheduledContact,
+)
+from contracts.status import ContactSignal, SpacecraftStateReport
+from contracts.tasks import (
+    TaskAdvance,
+    TaskBegin,
+    TaskCancel,
+    TaskExecute,
+    TaskFinish,
+    TaskPrompt,
 )
 
 __all__ = [
@@ -41,7 +51,10 @@ __all__ = [
     "Arguments",
     "ClockSet",
     "CloudEvent",
+    "CommandAck",
     "ContactScheduleUpdate",
+    "ContactSignal",
+    "DownlinkFrame",
     "DynamicListUpdate",
     "DynamicWindow",
     "Horizon",
@@ -54,6 +67,16 @@ __all__ = [
     "ProcedureRetire",
     "ProcedureUpdate",
     "ScheduledContact",
+    "SpacecraftStateReport",
+    "TaskAdvance",
+    "TaskBegin",
+    "TaskCancel",
+    "TaskExecute",
+    "TaskFinish",
+    "TaskPrompt",
+    "Telecommand",
+    "TelemetryFrame",
+    "TelemetryValue",
     "TemplateActivity",
     "TemplateRetire",
     "TemplateUpdate",

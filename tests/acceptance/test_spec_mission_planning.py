@@ -58,8 +58,12 @@ def test_spec_default_scenario_file(scenario: dict[str, Any]) -> None:
     if clk.get("start_time") != "2027-01-04T00:00:00.000Z":
         problems.append(f"clock.start_time {clk.get('start_time')!r} (design.md §3)")
     speed = clk.get("speed")
-    if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not 0 < speed <= 60:
-        problems.append(f"clock.speed {speed!r} is not 0 < s <= 60")
+    if (
+        isinstance(speed, bool)
+        or not isinstance(speed, (int, float))
+        or not 0 < speed <= config.MAX_SPEED
+    ):
+        problems.append(f"clock.speed {speed!r} is not 0 < s <= {config.MAX_SPEED}")
     if not isinstance(clk.get("paused"), bool):
         problems.append("clock.paused is not a boolean")
     craft = scenario.get("spacecraft") or []

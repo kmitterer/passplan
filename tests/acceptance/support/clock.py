@@ -82,6 +82,48 @@ def put_clock(speed: float, paused: bool, extra: dict[str, Any] | None = None) -
         return c.put("/v1/clock", json=body)
 
 
+# TC-50: any two applications agree within 50 ms (real); times carry milliseconds.
+AGREEMENT_REAL_S = 0.050
+ROUNDING_SIM_S = 0.001
+
+
+def offset_real(s: ClockSample, speed: float) -> float:
+    """Where this application's clock is, in real seconds, relative to an ideal clock at
+    `speed` started at host time 0. Only differences between applications mean anything."""
+    return s.sim_time / speed - s.wall_mid
+
+
+def agreement_problems(samples: dict[str, ClockSample], speed: float) -> list[str]:
+    """TC-50's comparison: each pair of views, converted to "simulated time at the same host
+    instant" with the known speed, within 50 ms (real) plus both half round trips plus the
+    1 ms rounding of the times."""
+    problems = []
+    apps = list(samples)
+    for i, a in enumerate(apps):
+        for b in apps[i + 1 :]:
+            sa, sb = samples[a], samples[b]
+            diff = abs(offset_real(sa, speed) - offset_real(sb, speed))
+            allowed = AGREEMENT_REAL_S + (sa.rtt + sb.rtt) / 2 + 2 * ROUNDING_SIM_S / speed
+            if diff > allowed:
+                problems.append(
+                    f"{a} vs {b}: {diff * 1000:.1f} ms real apart (allowed {allowed * 1000:.1f}: "
+                    f"{a}={sa.sim_time_text} rtt {sa.rtt * 1000:.1f} ms, "
+                    f"{b}={sb.sim_time_text} rtt {sb.rtt * 1000:.1f} ms)"
+                )
+    return problems
+
+
+def response_version(resp: httpx.Response) -> int | None:
+    """The clock_version of the anchor a successful PUT /v1/clock returned (design.md §3),
+    or None if the body doesn't carry one."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    v = body.get("clock_version") if isinstance(body, dict) else None
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
 @dataclass
 class Anchor:
     sim_epoch: float

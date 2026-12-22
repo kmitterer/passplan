@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ground",
-    "description": "ground: application entry point.",
+    "description": "ground: the ground station emulator (design.md §6.5).\n\nFollows the latest contact schedule per spacecraft, publishes ``signal.acquire`` at AOS\nand ``signal.lose`` at LOS, and forwards telecommands (``command-control.uplink.v1`` to\n``ground.space-uplink.v1``) and telemetry frames (``spacecraft.space-downlink.v1`` to\n``ground.downlink.v1``) only while the spacecraft's link is up. Serves the links up now.\n",
     "version": "0.1.0"
   },
   "paths": {
@@ -95,6 +95,37 @@
           }
         }
       }
+    },
+    "/v1/links": {
+      "get": {
+        "tags": [
+          "links"
+        ],
+        "summary": "The links up now",
+        "operationId": "list_links_v1_links_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkList"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Clock or state not ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -140,6 +171,57 @@
           "status"
         ],
         "title": "Health"
+      },
+      "Link": {
+        "properties": {
+          "scid": {
+            "type": "string",
+            "title": "Scid"
+          },
+          "contact_id": {
+            "type": "string",
+            "title": "Contact Id"
+          },
+          "antenna": {
+            "type": "string",
+            "title": "Antenna"
+          },
+          "aos": {
+            "type": "string",
+            "title": "Aos"
+          },
+          "los": {
+            "type": "string",
+            "title": "Los"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scid",
+          "contact_id",
+          "antenna",
+          "aos",
+          "los"
+        ],
+        "title": "Link",
+        "description": "A link up now: the contact whose [AOS, LOS) holds the simulated time."
+      },
+      "LinkList": {
+        "properties": {
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "type": "array",
+            "title": "Links"
+          }
+        },
+        "type": "object",
+        "required": [
+          "links"
+        ],
+        "title": "LinkList",
+        "description": "The links up now (design.md §6.6)."
       },
       "Problem": {
         "properties": {

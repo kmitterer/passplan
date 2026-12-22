@@ -1,11 +1,13 @@
-"""Uplink the stored command load for a day.
+"""Uplink the stored command load for a day (design.md §6.2).
 
-A placeholder that follows command-control's procedure API (design.md §6);
-increment 3 makes it run.
+command-control checks the load file before it uplinks a summary of it; the step after
+waits for the spacecraft to report the load's schedule version.
 """
+
+STEPS = 2
 
 
 async def run(ctx, args):
-    ctx.log("uplinking load", load_date=args["load_date"])
-    await ctx.send("LOAD_SPC", loadfile=args["loadfile"], schedule_version=args["schedule_version"])
-    await ctx.wait_for(f"schedule_version == {args['schedule_version']}", timeout_s=55)
+    version = args["schedule_version"]
+    await ctx.send("LOAD_SPC", loadfile=args["loadfile"], schedule_version=version)
+    await ctx.wait_for(f"schedule_version == {int(version)}", timeout_s=45)
