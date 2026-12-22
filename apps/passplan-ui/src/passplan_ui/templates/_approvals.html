@@ -1,0 +1,28 @@
+{% set pending = (contact.activities or [])|selectattr("approval_id")|list %}
+{% if pending %}
+<section id="approvals" class="approvals" data-contact-id="{{ contact.contact_id }}" hx-include="#action-reason" hx-target="#action-status" hx-swap="innerHTML">
+  <h2>Approvals</h2>
+  <p class="note">Hazardous activities of this contact; decide before the deadline (a template activity's earliest start, contact.start for a dynamic one).</p>
+  <table class="activities">
+    <thead><tr><th>Activity</th><th>Procedure</th><th>Kind</th><th>Approval</th><th>Note</th><th>Request</th></tr></thead>
+    <tbody>
+    {% for a in pending %}
+    <tr id="approval-{{ a.approval_id }}" class="kind-{{ a.kind }}{% if a.approval == 'requested' %} attention{% endif %}"
+      data-activity-id="{{ a.activity_id }}" data-kind="{{ a.kind }}" data-approval-id="{{ a.approval_id }}" data-approval="{{ a.approval or '' }}">
+      <td>{{ a.activity_id }}</td>
+      <td>{{ a.procedure_id }}</td>
+      <td>{{ a.kind }}</td>
+      <td>{{ a.approval or '' }}</td>
+      <td>{{ a.reason or '' }}</td>
+      <td class="controls">
+        {% if a.approval == "requested" %}
+        <button type="button" id="act-grant-{{ a.approval_id }}" data-requires="ops-lead" hx-post="/actions/approvals/{{ a.approval_id }}/grant">Approve (Ops Lead)</button>
+        <button type="button" id="act-deny-{{ a.approval_id }}" data-requires="ops-lead" hx-post="/actions/approvals/{{ a.approval_id }}/deny">Deny (Ops Lead)</button>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}

@@ -18,6 +18,7 @@ from passplan_ui.hub import Hub
 from passplan_ui.main import SERVICE, create_app
 from passplan_ui.store import UiStore
 from passplan_ui.updater import CLOCK_SETTLE_S, Updater
+from passplan_ui.upstream import UpstreamError, problem_error
 from service_kit.fakes import FakeRedis
 from service_kit.testing import offline_settings
 from simclock import Anchor, ManualWallClock, SimClock
@@ -37,7 +38,7 @@ def task(task_id: str, activity_id: str, **extra: Any) -> dict[str, Any]:
         "procedure_id": f"proc-{activity_id}",
         "state": "running",
         "execution_id": f"{task_id}-x1",
-        "executions": [f"{task_id}-x1"],
+        "executions": 1,
         "step": 0,
         "bound": at(600),
         "stalled": False,
@@ -522,14 +523,48 @@ def parse(html: str) -> Elements:
     return doc
 
 
+class FakeUpstream:
+    """passplan-executive's or passplan-administrator's write API: canned answers by method
+    and path (an :class:`UpstreamError` is raised); records the calls."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.answers: dict[tuple[str, str], Any] = {}
+        self.calls: list[dict[str, Any]] = []
+
+    async def call(
+        self,
+        method: str,
+        path: str,
+        *,
+        headers: Mapping[str, str],
+        body: Mapping[str, Any] | None = None,
+        query: Mapping[str, str] | None = None,
+    ) -> Any:
+        self.calls.append(
+            {"method": method, "path": path, "headers": dict(headers), "body": body, "query": query}
+        )
+        answer = self.answers.get((method, path))
+        if isinstance(answer, UpstreamError):
+            raise answer
+        return answer
+
+
 class Ui:
     def __init__(self) -> None:
         self.app: FastAPI = create_app(offline_settings(SERVICE))
         self.store = UiStore(FakeRedis())
         self.executive = FakeExecutive()
+        self.executive_api = FakeUpstream("passplan-executive")
+        self.administrator_api = FakeUpstream("passplan-administrator")
         self.app.state.store = self.store
         self.app.state.executive = self.executive
+        self.app.state.executive_api = self.executive_api
+        self.app.state.administrator_api = self.administrator_api
         clock = self.app.state.runtime.clock
+        self.app.state.updater = Updater(self.store, self.executive, self.app.state.hub, clock)
+        self.sent: list[str] = []
+        self.app.state.hub.send = self._send
         clock.set_anchor(
             Anchor(
                 sim_epoch=datetime(2030, 1, 1, tzinfo=UTC),
@@ -541,8 +576,17 @@ class Ui:
         )
         self.client = TestClient(self.app)
 
+    def _send(self, *names: str) -> None:
+        self.sent.extend(names)
+
     def put(self, coro: Any) -> Any:
         return asyncio.run(coro)
+
+    def post(self, path: str, form: str = "", **cookies: str) -> Any:
+        self.client.cookies.update(cookies)
+        return self.client.post(
+            path, content=form, headers={"Content-Type": "application/x-www-form-urlencoded"}
+        )
 
     def page(self, path: str, **params: str) -> Elements:
         resp = self.client.get(path, params=params)
@@ -746,6 +790,55 @@ def test_opening_a_contact_shows_its_forecast_as_predicted(ui: Ui) -> None:
     assert [c for c in ui.executive.calls if c[0] == "forecast"] == [("forecast", "SC-1")]
 
 
+@pytest.mark.req("REQ-023")
+def test_an_upcoming_contact_offers_its_dynamic_approvals(ui: Ui) -> None:
+    """A hazardous dynamic activity's approval is decided before contact.start, while the
+    contact is still scheduled (BD-101), so its page offers the grant and deny."""
+    activities = [
+        {
+            "activity_id": "HZ",
+            "kind": "dynamic",
+            "procedure_id": "thruster-burn",
+            "arguments": {},
+            "state": "planned",
+            "hazardous": True,
+            "approval_id": "AP9",
+            "approval": "requested",
+        },
+        {
+            "activity_id": "HZ2",
+            "kind": "dynamic",
+            "procedure_id": "thruster-burn",
+            "arguments": {},
+            "state": "planned",
+            "hazardous": True,
+            "approval_id": "AP8",
+            "approval": "denied",
+            "reason": "approval-denied",
+        },
+    ]
+    detail = contact("C2", state="scheduled", aos=at(3600), los=at(4200), activities=activities)
+    ui.put(ui.store.put_contact(detail))
+    ui.executive.forecasts["SC-1"] = {"scid": "SC-1", "computed_at": at(10), "contacts": []}
+    doc = ui.page("/upcoming/C2")
+    row = doc.by_id["approval-AP9"]
+    assert (row["data-activity-id"], row["data-kind"], row["data-approval"]) == (
+        "HZ",
+        "dynamic",
+        "requested",
+    )
+    assert doc.by_id["act-grant-AP9"]["hx-post"] == "/actions/approvals/AP9/grant"
+    assert doc.by_id["act-deny-AP9"]["hx-post"] == "/actions/approvals/AP9/deny"
+    assert doc.by_id["approval-AP8"]["data-approval"] == "denied"
+    assert "act-grant-AP8" not in doc.by_id  # decided
+    assert doc.by_id["approvals"]["hx-target"] == "#action-status"
+    # redrawn on the contact's SSE name; empty once the contact is no longer scheduled
+    assert 'id="act-grant-AP9"' in ui.client.get("/fragments/approvals/C2").text
+    assert "sse:contact-C2" in ui.client.get("/upcoming/C2").text
+    ui.put(ui.store.put_contact({**detail, "state": "active"}))
+    assert ui.client.get("/fragments/approvals/C2").text == ""
+
+
 def test_a_spacecraft_shows_its_list_in_order_and_its_modes(ui: Ui) -> None:
     ui.put(ui.store.put_status(status("SC-1")))
     listed = {
@@ -825,19 +918,363 @@ def test_history_lists_completed_contacts_and_opens_one(ui: Ui) -> None:
     )
 
 
-def test_the_demo_user_is_kept_in_a_cookie(ui: Ui) -> None:
+def test_the_demo_user_and_role_are_kept_in_cookies(ui: Ui) -> None:
+    doc = ui.page("/")
+    picker = doc.by_id["demo-user"]
+    assert (picker["data-user"], picker["data-role"]) == ("operator", "operator")
+    assert doc.by_id["demo-user-name"]["value"] == "operator"
+    html = ui.client.get("/").text
+    assert '<option value="operator" selected>' in html
+    assert '<option value="ops-lead">' in html
     resp = ui.client.post(
         "/user",
-        content="user=ops-lead&back=%2Fhistory",
+        content="name=lead+1&role=ops-lead&back=%2Fhistory",
         headers={"Content-Type": "application/x-www-form-urlencoded"},
         follow_redirects=False,
     )
     assert resp.status_code == 303
     assert resp.headers["location"] == "/history"
     doc = ui.page("/")
-    assert "ops-lead" in doc.text["demo-user"]
-    html = ui.client.get("/").text
-    assert '<option value="ops-lead" data-role="ops-lead" selected>' in html
+    assert (doc.by_id["demo-user"]["data-user"], doc.by_id["demo-user"]["data-role"]) == (
+        "lead 1",
+        "ops-lead",
+    )
+    assert '<option value="ops-lead" selected>' in ui.client.get("/").text
+    # a name that isn't valid, and a role that doesn't exist, are left as they were
+    ui.client.post(
+        "/user",
+        content="name=%3Cb%3E&role=admin",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        follow_redirects=False,
+    )
+    doc = ui.page("/history")
+    assert (doc.by_id["demo-user"]["data-user"], doc.by_id["demo-user"]["data-role"]) == (
+        "lead 1",
+        "ops-lead",
+    )
+    assert ui.executive.calls[-1] == (
+        "contacts",
+        ("history", None, {"X-Demo-User": "lead 1", "X-Demo-Role": "ops-lead"}),
+    )
+
+
+# ---------------------------------------------------------------------------- operator requests
+
+
+def test_an_action_bar_with_a_reason_and_a_status_is_on_every_page(ui: Ui) -> None:
+    for path in ("/", "/upcoming", "/spacecraft", "/history"):
+        doc = ui.page(path)
+        assert doc.by_id["action-reason"]["name"] == "reason"
+        assert "action-status" in doc.by_id
+
+
+def test_the_active_panel_offers_its_requests(ui: Ui) -> None:
+    activities = [
+        {
+            "activity_id": "t1",
+            "kind": "template",
+            "procedure_id": "p1",
+            "arguments": {},
+            "state": "planned",
+            "hazardous": True,
+            "approval_id": "AP1",
+            "approval": "requested",
+        },
+        {
+            "activity_id": "t2",
+            "kind": "template",
+            "procedure_id": "p2",
+            "arguments": {},
+            "state": "complete",
+            "result": "pass",
+        },
+    ]
+    detail = contact(
+        "C1",
+        activities=activities,
+        refusals={"d1": "does-not-fit"},
+        tasks=[
+            task(
+                "T1",
+                "t3",
+                state="retrying",
+                prompt={"prompt_id": "P1", "text": "Retry?", "failed_step": 2},
+            )
+        ],
+    )
+    ui.put(ui.store.put_contact(detail))
+    listed = {
+        "scid": "SC-1",
+        "list_version": 1,
+        "activities": [{"activity_id": "d1", "procedure_id": "p9", "arguments": {}}],
+    }
+    ui.put(ui.store.put_list("SC-1", listed))
+    doc = ui.page("/")
+    assert "act-hold-C1" in doc.by_id
+    assert "act-resume-C1" not in doc.by_id
+    assert doc.by_id["task-T1"]["data-state"] == "retrying"
+    assert "Retry?" in doc.text["prompt-P1"]
+    assert doc.by_id["act-respond-retry-P1"]["hx-post"] == "/actions/prompts/P1/respond"
+    assert '"retry"' in doc.by_id["act-respond-retry-P1"]["hx-vals"]
+    assert '"cancel"' in doc.by_id["act-respond-cancel-P1"]["hx-vals"]
+    t1, t2 = doc.by_id["control-C1-t1"], doc.by_id["control-C1-t2"]
+    assert (t1["data-kind"], t1["data-hazardous"], t1["data-approval"]) == (
+        "template",
+        "true",
+        "requested",
+    )
+    assert t1["data-approval-id"] == "AP1"
+    assert doc.by_id["act-grant-AP1"]["hx-post"] == "/actions/approvals/AP1/grant"
+    assert doc.by_id["act-deny-AP1"]["hx-post"] == "/actions/approvals/AP1/deny"
+    assert doc.by_id["act-start-C1-t1"]["hx-post"] == "/actions/contacts/C1/activities/t1/start"
+    assert "act-start-C1-t2" not in doc.by_id  # complete
+    assert t2["data-result"] == "pass"
+    d1 = doc.by_id["control-C1-d1"]
+    assert (d1["data-kind"], d1["data-state"]) == ("dynamic", "listed")
+    assert "does-not-fit" in doc.text["control-C1-d1"]
+    assert doc.by_id["act-cancel-C1-d1"]["hx-post"] == "/actions/contacts/C1/activities/d1/cancel"
+    assert doc.by_id["contact-C1"]["hx-target"] == "#action-status"
+    assert doc.by_id["contact-C1"]["hx-include"] == "#action-reason"
+    # the fragment SSE redraws offers the same
+    assert 'id="act-start-C1-d1"' in ui.client.get("/fragments/contact/C1").text
+
+
+def test_hold_forwards_the_demo_user_and_reason_and_redraws_the_contact(ui: Ui) -> None:
+    ui.put(ui.store.put_contact(contact("C1")))
+    ui.executive_api.answers["POST", "/v1/contacts/C1/hold"] = contact("C1", held=True)
+    resp = ui.post(
+        "/actions/contacts/C1/hold", "reason=antenna+check", demo_user="op-2", demo_role="operator"
+    )
+    assert resp.status_code == 200
+    done = parse(resp.text).by_id["action-done"]
+    assert (done["data-action"], done["data-status"]) == ("contact.hold", "200")
+    call = ui.executive_api.calls[-1]
+    assert (call["method"], call["path"]) == ("POST", "/v1/contacts/C1/hold")
+    assert call["headers"] == {"X-Demo-User": "op-2", "X-Demo-Role": "operator"}
+    assert call["body"] == {"reason": "antenna check"}
+    assert "contact-C1" in ui.sent
+    doc = ui.page("/")
+    assert doc.by_id["contact-C1"]["data-held"] == "true"
+    assert doc.by_id["act-resume-C1"]["hx-post"] == "/actions/contacts/C1/resume"
+    # no reason: none sent
+    ui.executive_api.answers["POST", "/v1/contacts/C1/resume"] = contact("C1")
+    assert ui.post("/actions/contacts/C1/resume", "reason=+").status_code == 200
+    assert ui.executive_api.calls[-1]["body"] == {}
+
+
+def test_a_refusal_is_shown_with_its_detail(ui: Ui) -> None:
+    ui.put(ui.store.put_contact(contact("C1")))
+    path = "/v1/contacts/C1/activities/t1/start"
+    ui.executive_api.answers["POST", path] = UpstreamError(409, "held: the contact is held", "held")
+    resp = ui.post("/actions/contacts/C1/activities/t1/start")
+    assert resp.status_code == 409
+    doc = parse(resp.text)
+    error = doc.by_id["action-error"]
+    assert (error["data-status"], error["data-code"], error["data-action"]) == (
+        "409",
+        "held",
+        "activity.start",
+    )
+    assert "held: the contact is held" in doc.text["action-error"]
+    assert ui.sent == []
+    assert ui.page("/").by_id["contact-C1"]["data-held"] == "false"
+
+
+def test_an_ops_lead_request_by_an_operator_shows_the_403(ui: Ui) -> None:
+    ui.executive_api.answers["POST", "/v1/approvals/AP1/grant"] = UpstreamError(
+        403, "Only the Ops Lead may do this (REQ-054)", "forbidden"
+    )
+    resp = ui.post("/actions/approvals/AP1/grant", demo_user="op-1", demo_role="operator")
+    assert resp.status_code == 403
+    doc = parse(resp.text)
+    assert doc.by_id["action-error"]["data-status"] == "403"
+    assert "Only the Ops Lead" in doc.text["action-error"]
+    assert ui.executive_api.calls[-1]["headers"]["X-Demo-Role"] == "operator"
+
+
+def test_a_prompt_answer_and_an_upstream_that_does_not_answer(ui: Ui) -> None:
+    ui.executive_api.answers["POST", "/v1/prompts/P1/respond"] = UpstreamError(
+        502, "passplan-executive didn't answer"
+    )
+    resp = ui.post("/actions/prompts/P1/respond", "response=retry&reason=try+again")
+    assert resp.status_code == 502
+    assert "didn't answer" in parse(resp.text).text["action-error"]
+    assert ui.executive_api.calls[-1]["body"] == {"response": "retry", "reason": "try again"}
+    resp = ui.post("/actions/prompts/P1/respond", "response=later")
+    assert resp.status_code == 422
+    assert len(ui.executive_api.calls) == 1
+    assert ui.client.post("/actions/prompts/bad%20id/respond").status_code == 422
+
+
+def test_a_selection_is_paused_and_its_mode_set(ui: Ui) -> None:
+    for scid in ("SC-1", "SC-2"):
+        ui.put(ui.store.put_status(status(scid)))
+    doc = ui.page("/spacecraft")
+    box = doc.by_id["select-SC-1"]
+    assert (box["type"], box["name"], box["value"], box["form"]) == (
+        "checkbox",
+        "scid",
+        "SC-1",
+        "selection",
+    )
+    assert {"act-pause", "act-unpause", "act-mode-manual", "act-mode-automated"} <= set(doc.by_id)
+    assert doc.by_id["act-pause"]["data-requires"] == "ops-lead"
+    paused = [{**status(s), "passplan_mode": "paused", "paused": True} for s in ("SC-1", "SC-2")]
+    ui.executive_api.answers["POST", "/v1/selections/pause"] = {
+        "selection_id": "S1",
+        "spacecraft": paused,
+    }
+    resp = ui.post("/actions/selections/pause", "scid=SC-1&scid=SC-2&scid=SC-1&reason=")
+    assert resp.status_code == 200
+    assert ui.executive_api.calls[-1]["body"] == {"scids": ["SC-1", "SC-2"]}
+    assert {"spacecraft-SC-1", "spacecraft-SC-2", "spacecraft-list"} <= set(ui.sent)
+    assert (ui.put(ui.store.status("SC-2")) or {})["passplan_mode"] == "paused"
+    rows = parse(ui.client.get("/fragments/spacecraft-list").text)
+    assert rows.by_id["spacecraft-row-SC-1"]["data-passplan-mode"] == "paused"
+    assert "hx-preserve" in rows.by_id["select-SC-1"]
+
+    manual = [{**status("SC-1"), "dynamic_list_mode": "manual"}]
+    path = "/v1/selections/dynamic-list-mode"
+    ui.executive_api.answers["PUT", path] = {"selection_id": "S2", "spacecraft": manual}
+    assert ui.post("/actions/selections/dynamic-list-mode", "scid=SC-1&mode=manual").is_success
+    call = ui.executive_api.calls[-1]
+    assert (call["method"], call["body"]) == ("PUT", {"scids": ["SC-1"], "mode": "manual"})
+    page = ui.page("/spacecraft/SC-1")
+    assert page.by_id["spacecraft-SC-1"]["data-dynamic-list-mode"] == "manual"
+    assert page.by_id["selection"]["tag"] == "form"
+    # nothing selected, or no mode: refused here, nothing sent
+    calls = len(ui.executive_api.calls)
+    assert ui.post("/actions/selections/resume", "reason=x").status_code == 422
+    assert ui.post("/actions/selections/dynamic-list-mode", "scid=SC-1").status_code == 422
+    assert len(ui.executive_api.calls) == calls
+
+
+def listed(version: int, *ids: str) -> dict[str, Any]:
+    return {
+        "scid": "SC-1",
+        "list_version": version,
+        "activities": [
+            {"activity_id": i, "procedure_id": f"p-{i}", "arguments": {}, "source": "operator"}
+            for i in ids
+        ],
+    }
+
+
+@pytest.mark.req("REQ-027")
+def test_expired_loads_are_marked_on_the_spacecraft_page(ui: Ui) -> None:
+    ui.executive.fleet = [{**status("SC-1"), "schedule_version": 7, "expired_loads": ["d1"]}]
+    ui.put(ui.store.put_list("SC-1", listed(2, "d1", "d2")))
+    doc = ui.page("/spacecraft/SC-1")
+    assert doc.by_id["spacecraft-SC-1"]["data-schedule-version"] == "7"
+    assert doc.by_id["list-activity-d1"]["data-expired"] == "true"
+    assert doc.by_id["list-activity-d2"]["data-expired"] == "false"
+    assert "expired" in doc.text["list-activity-d1"]
+    # passplan-executive doesn't answer: the cached status
+    ui.executive.fleet = []
+    assert ui.page("/spacecraft/SC-1").by_id["list-activity-d1"]["data-expired"] == "true"
+
+
+def test_the_dynamic_list_is_edited_through_the_administrator(ui: Ui) -> None:
+    ui.put(ui.store.put_list("SC-1", listed(2, "d1", "d2")))
+    doc = ui.page("/spacecraft/SC-1")
+    assert doc.by_id["list-add"]["hx-post"] == "/actions/spacecraft/SC-1/dynamic-list/activities"
+    assert {"list-add-procedure", "list-add-position"} <= set(doc.by_id)
+    base = "/actions/spacecraft/SC-1/dynamic-list/activities"
+    assert doc.by_id["act-down-d1"]["hx-post"] == f"{base}/d1/move"
+    assert '"position": 1' in doc.by_id["act-down-d1"]["hx-vals"]
+    assert '"position": 0' in doc.by_id["act-up-d2"]["hx-vals"]
+    assert "act-up-d1" not in doc.by_id
+    assert doc.by_id["act-remove-d2"]["hx-post"] == f"{base}/d2/remove"
+
+    admin = ui.administrator_api
+    admin.answers["POST", "/v1/spacecraft/SC-1/dynamic-list/activities"] = {
+        "activity_id": "d3",
+        "list": listed(3, "d3", "d1", "d2"),
+    }
+    resp = ui.post(f"{base}", "procedure_id=p-d3&position=0&reason=urgent", demo_user="op-3")
+    assert resp.status_code == 200
+    assert admin.calls[-1]["body"] == {"procedure_id": "p-d3", "position": 0, "reason": "urgent"}
+    assert admin.calls[-1]["headers"] == {"X-Demo-User": "op-3", "X-Demo-Role": "operator"}
+    assert "spacecraft-SC-1" in ui.sent
+    order = [k for k in ui.page("/spacecraft/SC-1").order if k.startswith("list-activity-")]
+    assert order == ["list-activity-d3", "list-activity-d1", "list-activity-d2"]
+
+    admin.answers["POST", "/v1/spacecraft/SC-1/dynamic-list/activities/d3/move"] = listed(
+        4, "d1", "d3", "d2"
+    )
+    assert ui.post(f"{base}/d3/move", "position=1").status_code == 200
+    assert admin.calls[-1]["body"] == {"position": 1}
+    assert (ui.put(ui.store.dynamic_list("SC-1")) or {})["list_version"] == 4
+
+    admin.answers["GET", "/v1/spacecraft/SC-1/dynamic-list"] = listed(5, "d1", "d2")
+    assert ui.post(f"{base}/d3/remove", "reason=not+needed").status_code == 200
+    remove, reread = admin.calls[-2], admin.calls[-1]
+    assert (remove["method"], remove["path"], remove["query"]) == (
+        "DELETE",
+        "/v1/spacecraft/SC-1/dynamic-list/activities/d3",
+        {"reason": "not needed"},
+    )
+    assert reread["method"] == "GET"
+    assert (ui.put(ui.store.dynamic_list("SC-1")) or {})["list_version"] == 5
+
+    admin.answers["POST", "/v1/spacecraft/SC-1/dynamic-list/activities"] = UpstreamError(
+        422, "No such procedure, or it is retired", "unknown-procedure"
+    )
+    resp = ui.post(base, "procedure_id=nope")
+    assert resp.status_code == 422
+    assert "No such procedure" in parse(resp.text).text["action-error"]
+    calls = len(admin.calls)
+    assert ui.post(f"{base}/d1/move", "position=-1").status_code == 422
+    assert ui.post(base, "position=1").status_code == 422
+    assert len(admin.calls) == calls
+
+
+def test_a_problem_document_gives_the_detail_and_code() -> None:
+    raw = b'{"type":"urn:passplan:problem:held","title":"Conflict","status":409,"detail":"held: x"}'
+    error = problem_error(409, raw)
+    assert (error.status, error.detail, error.code) == (409, "held: x", "held")
+    error = problem_error(403, b'{"type":"about:blank","title":"Forbidden","status":403}')
+    assert (error.detail, error.code) == ("Forbidden", "")
+    assert problem_error(500, b"<html>").detail == "HTTP 500"
+
+
+async def test_an_older_list_does_not_replace_a_newer_one(rig: Rig) -> None:
+    assert await rig.store.put_list("SC-1", listed(3, "d1"))
+    assert not await rig.store.put_list("SC-1", listed(2, "d1", "d2"))
+    assert (await rig.store.dynamic_list("SC-1") or {})["list_version"] == 3
+
+
+async def test_operator_actions_and_approvals_reread_what_they_changed(rig: Rig) -> None:
+    rig.executive.fleet = [status("SC-1")]
+    await rig.updater.load()
+    rig.executive.add(contact("C1", held=True))
+    record = {"scid": "SC-1", "action": "contact.hold", "actor": "op-1", "role": "operator"}
+    await rig.updater.handle(
+        event(events.OPERATOR_ACTION_RECORD, {**record, "contact_id": "C1"}), None
+    )
+    await rig.updater.settle()
+    assert (await rig.store.contact("C1") or {})["held"] is True
+    assert "contact-C1" in rig.sent
+    rig.executive.fleet = [{**status("SC-1"), "passplan_mode": "paused"}]
+    rig.sent.clear()
+    pause = {**record, "action": "passplan.pause", "selection_id": "S1"}
+    await rig.updater.handle(event(events.OPERATOR_ACTION_RECORD, pause), None)
+    await rig.updater.settle()
+    assert (await rig.store.status("SC-1") or {})["passplan_mode"] == "paused"
+    assert {"spacecraft-SC-1", "spacecraft-list"} <= set(rig.sent)
+    rig.executive.add(contact("C1", activities=[{"activity_id": "t1", "approval": "requested"}]))
+    request = {
+        "scid": "SC-1",
+        "contact_execution_id": "ce-C1",
+        "contact_id": "C1",
+        "approval_id": "AP1",
+        "activity_id": "t1",
+        "procedure_id": "p1",
+        "deadline": at(60),
+    }
+    await rig.updater.handle(event(events.APPROVAL_REQUEST, request), None)
+    await rig.updater.settle()
+    assert (await rig.store.contact("C1") or {})["activities"][0]["approval"] == "requested"
 
 
 def test_times_are_rfc3339_with_milliseconds() -> None:

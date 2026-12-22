@@ -67,12 +67,12 @@ of the compacted topic.
 
 | Pattern | Type | TTL | Written by | If lost |
 |---|---|---|---|---|
-| `passplan-ui:contact:{contact_id}` | hash: schedule details and status, ground AOS and LOS | 1 h once complete, rejected or cancelled | contact and task consumers | passplan-executive's API |
+| `passplan-ui:contact:{contact_id}` | hash: schedule details and status, ground AOS and LOS, `held`, its activities (with approvals) and refusals, for the operator controls | 1 h once complete, rejected or cancelled | contact and task consumers | passplan-executive's API |
 | `passplan-ui:contact:{contact_id}:tasks` | sorted set: task IDs in start order | 1 h once complete | contact and task consumers | passplan-executive's API |
 | `passplan-ui:task:{task_id}` | hash: state, step k of N, result, stall, open prompt, `contact_id` | 1 h once its contact is complete | contact and task consumers | passplan-executive's API |
 | `passplan-ui:contacts:active` | set: contact IDs | None | contact consumer | passplan-executive's API |
 | `passplan-ui:spacecraft:{scid}:contacts` | sorted set: upcoming (scheduled and rejected) contact IDs by AOS | None | schedule and forecast consumers (they read passplan-executive's API) | passplan-executive's API |
-| `passplan-ui:spacecraft:{scid}:dynamic-list` | string (JSON): the list | None | list consumer | Read the compacted topic |
+| `passplan-ui:spacecraft:{scid}:dynamic-list` | string (JSON): the list; never replaced by an older `list_version` (an edit's answer may arrive before the topic's update) | None | list consumer | Read the compacted topic |
 | `passplan-ui:spacecraft:{scid}:status` | hash: PassplanMode, DynamicListMode, active `schedule_version` | None | schedule and forecast consumers (they read passplan-executive's API) | passplan-executive's API |
 | `passplan-ui:scids` | set: SCIDs seen | None | every consumer | passplan-executive's API |
 | `passplan-ui:prompt:{prompt_id}` | hash: an open prompt | None | task consumer | passplan-executive's API |

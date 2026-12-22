@@ -1,8 +1,10 @@
 """Mission Planning's restart state in Redis (docs/redis-keys.md §6, ADR 0008).
 
 Per spacecraft: the latest schedule it published with its version, the activity IDs it
-issued (BD-83) and what became of them; per partition of ``passplan.activity.v1``: the last
-offset applied, written in the same transaction as the outcome it recorded.
+issued (BD-83) and what became of them; per partition of each topic it consumes
+(``passplan.activity.v1``, ``passplan-administrator.activity.v1``,
+``passplan.contact-request.v1``): the last offset applied, written in the same transaction
+as the outcome it recorded.
 """
 
 from __future__ import annotations

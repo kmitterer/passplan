@@ -1,6 +1,6 @@
 <section id="spacecraft-{{ scid }}" class="spacecraft" data-scid="{{ scid }}"
   data-passplan-mode="{{ status.passplan_mode or '' }}" data-dynamic-list-mode="{{ status.dynamic_list_mode or '' }}"
-  data-schedule-version="{{ status.schedule_version|n }}" data-list-version="{{ dynamic_list.list_version|n }}">
+  data-paused="{{ status.paused|b }}" data-schedule-version="{{ status.schedule_version|n }}" data-list-version="{{ dynamic_list.list_version|n }}">
   <dl class="times">
     <dt>PassplanMode</dt><dd>{{ status.passplan_mode or "unknown" }}</dd>
     <dt>DynamicListMode</dt><dd>{{ status.dynamic_list_mode or "unknown" }}</dd>
@@ -9,12 +9,27 @@
   </dl>
   <h2>Dynamic list</h2>
   {% if not activities %}<p class="empty">The list is empty.</p>{% else %}
-  <ol id="dynamic-list" class="dynamic-list">
+  <ol id="dynamic-list" class="dynamic-list" hx-include="#action-reason" hx-target="#action-status" hx-swap="innerHTML">
     {% for a in activities %}
-    <li id="list-activity-{{ a.activity_id }}" data-activity-id="{{ a.activity_id }}" data-procedure-id="{{ a.procedure_id }}" data-position="{{ loop.index0 }}" data-source="{{ a.source or '' }}">
+    {% set is_expired = a.activity_id in expired %}
+    <li id="list-activity-{{ a.activity_id }}" class="{% if is_expired %}expired{% endif %}" data-activity-id="{{ a.activity_id }}" data-procedure-id="{{ a.procedure_id }}" data-position="{{ loop.index0 }}" data-source="{{ a.source or '' }}" data-expired="{{ is_expired|b }}">
       <span class="activity-id">{{ a.activity_id }}</span> <span class="procedure">{{ a.procedure_id }}</span>
       {% if a.arguments %}<span class="arguments">{% for k, v in a.arguments.items() %}{{ k }}={{ v }} {% endfor %}</span>{% endif %}
       <span class="source">{{ a.source or "" }}</span>
+      {% if is_expired %}<span class="badge expired">expired</span>{% endif %}
+      <span class="row-controls">
+        {% set base = "/actions/spacecraft/" ~ scid ~ "/dynamic-list/activities/" ~ a.activity_id %}
+        {% if loop.index0 > 1 %}
+        <button type="button" id="act-top-{{ a.activity_id }}" hx-post="{{ base }}/move" hx-vals='{"position": 0}'>Top</button>
+        {% endif %}
+        {% if not loop.first %}
+        <button type="button" id="act-up-{{ a.activity_id }}" hx-post="{{ base }}/move" hx-vals='{"position": {{ loop.index0 - 1 }}}'>Up</button>
+        {% endif %}
+        {% if not loop.last %}
+        <button type="button" id="act-down-{{ a.activity_id }}" hx-post="{{ base }}/move" hx-vals='{"position": {{ loop.index0 + 1 }}}'>Down</button>
+        {% endif %}
+        <button type="button" id="act-remove-{{ a.activity_id }}" hx-post="{{ base }}/remove">Remove</button>
+      </span>
     </li>
     {% endfor %}
   </ol>

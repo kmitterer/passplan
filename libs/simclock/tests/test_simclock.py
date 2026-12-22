@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from simclock import (
@@ -383,3 +385,61 @@ class TestWaitEvent:
         event = asyncio.Event()
         event.set()
         assert await clock.wait_event(event) is True
+
+
+class SlowToCancelWallClock(ManualWallClock):
+    """A wall clock whose sleep, once cancelled, ends only when ``release`` is set: it holds
+    a waiter in the step where it cancels and awaits its helper futures."""
+
+    def __init__(self, start: datetime) -> None:
+        super().__init__(start)
+        self.cancelling = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def sleep(self, seconds: float) -> None:
+        try:
+            await super().sleep(seconds)
+        except asyncio.CancelledError:
+            self.cancelling.set()
+            await self.release.wait()
+            raise
+
+
+class TestCancellingAWaiter:
+    """D-16: a waiter cancelled while it cleans up its helper futures still ends cancelled."""
+
+    async def _held_in_cleanup(self, start: Callable[[SimClock, asyncio.Event], Any]) -> None:
+        wall = SlowToCancelWallClock(WALL0)
+        clock = SimClock(wall)
+        clock.set_anchor(anchor(10))
+        event = asyncio.Event()
+        waiter = asyncio.ensure_future(start(clock, event))
+        await settle()
+        event.set()  # the wait ends; the cleanup cancels the wall sleep, which lingers
+        clock.set_anchor(anchor(10, version=2))
+        await asyncio.wait_for(wall.cancelling.wait(), 1)
+        waiter.cancel()
+        wall.release.set()
+        await settle()
+        assert waiter.cancelled()
+
+    async def test_wait_event_ends_when_cancelled_during_its_cleanup(self) -> None:
+        await self._held_in_cleanup(
+            lambda clock, event: clock.wait_event(event, SIM0 + timedelta(seconds=100))
+        )
+
+    async def test_sleep_until_ends_when_cancelled_during_its_cleanup(self) -> None:
+        async def sleeper(clock: SimClock, event: asyncio.Event) -> None:
+            await clock.sleep_until(SIM0 + timedelta(seconds=100))
+
+        await self._held_in_cleanup(sleeper)
+
+    async def test_a_helper_cancelled_on_its_own_is_not_an_error(self) -> None:
+        clock = SimClock(ManualWallClock(WALL0))
+        clock.set_anchor(anchor(10))
+        event = asyncio.Event()
+        waiter = asyncio.ensure_future(clock.wait_event(event, SIM0 + timedelta(seconds=100)))
+        await settle()
+        event.set()
+        await settle()
+        assert waiter.result() is True

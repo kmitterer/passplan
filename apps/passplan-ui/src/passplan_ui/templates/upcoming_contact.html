@@ -14,6 +14,9 @@
     <dt>State</dt><dd>{{ contact.state }}{% if contact.reason %} ({{ contact.reason }}){% endif %}</dd>
   </dl>
 </section>
+<div hx-get="/fragments/approvals/{{ contact.contact_id }}" hx-trigger="sse:contact-{{ contact.contact_id }}" hx-swap="innerHTML">
+{% include "_approvals.html" %}
+</div>
 <div hx-get="/fragments/forecast/{{ contact.contact_id }}" hx-trigger="sse:forecast-{{ contact.scid }}" hx-swap="innerHTML">
 {% include "_forecast.html" %}
 </div>

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from contracts import ProcedureUpdate, TemplateUpdate, TimeRef
+from contracts import ProcedureUpdate, TemplateUpdate, TimeRef, format_time, parse_time
 from contracts.constraints import ConstraintError, holds, parse_constraint
 
 from passplan_executive import machines as m
@@ -25,6 +25,10 @@ STALE_AFTER_S = 10.0
 """A telemetry value older than this (simulated) makes its constraint false (REQ-021)."""
 WATCHDOG_S = 30.0
 """The watchdog interval, simulated (REQ-031, BD-43)."""
+APPROVAL_LEAD = timedelta(minutes=15)
+"""``approval.request`` goes this long (simulated) before ``contact.start`` (REQ-023)."""
+SPC_LOAD = "spc-load"
+"""The procedure of the daily load (BD-36)."""
 KEEP_COMPLETE = timedelta(days=7)
 """Completed (also rejected and cancelled) contact executions are deleted this long
 (simulated) after their ``contact.stop`` (REQ-052)."""
@@ -42,6 +46,9 @@ NO_LONGER_FITS = "no longer fits"
 BOUND_REACHED = "bound reached"
 CONTACT_STOPPED = "contact stopped"
 APPROVAL_MISSING = "approval-missing"
+APPROVAL_DENIED = "approval-denied"
+PAUSED = "paused"
+CANCELLED_BY_OPERATOR = "cancelled by operator"
 SCHEDULE_REPLACED = "schedule-replaced"
 
 _CODE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -55,6 +62,9 @@ _REASON_CODES = (
     ("script error", "script-error"),
     ("not started before contact.stop", "not-started"),
     ("injected failure", "step-failed"),
+    (CANCELLED_BY_OPERATOR, "cancelled-by-operator"),
+    ("retry by ", "retry-by-operator"),
+    ("retry refused", "retry-refused"),
 )
 
 
@@ -269,10 +279,45 @@ class Activity:
     result: str | None = None
     reason: str | None = None
     task_id: str | None = None
+    approval_id: str | None = None
+    approval: str | None = None
+    """A hazardous activity's approval: ``requested``, ``granted`` or ``denied`` (REQ-023)."""
 
     @property
     def complete(self) -> bool:
         return m.top(self.state) == "complete"
+
+
+@dataclass
+class DynamicApproval:
+    """A hazardous dynamic activity's approval for one contact (REQ-023, BD-101, D-26).
+
+    ``approval``: ``requested``; then ``granted`` or ``denied`` by the Ops Lead, or
+    ``missing`` at the deadline (the contact's ``contact.start``); a grant ``lapsed`` at
+    ``contact.stop`` if the activity didn't run in the contact.
+    """
+
+    approval_id: str
+    activity_id: str
+    procedure_id: str
+    approval: str = "requested"
+
+    def to_json(self) -> dict[str, str]:
+        return {
+            "approval_id": self.approval_id,
+            "activity_id": self.activity_id,
+            "procedure_id": self.procedure_id,
+            "approval": self.approval,
+        }
+
+    @classmethod
+    def from_json(cls, raw: dict[str, Any]) -> DynamicApproval:
+        return cls(
+            str(raw["approval_id"]),
+            str(raw["activity_id"]),
+            str(raw["procedure_id"]),
+            str(raw["approval"]),
+        )
 
 
 @dataclass
@@ -302,6 +347,14 @@ class ContactExecution:
     """Why each dynamic activity didn't start in this contact, the latest reason."""
     dynamic_tried: list[str] = field(default_factory=list)
     """Dynamic activities started in this contact: not selected again in it (BD-77)."""
+    held_up_alerted: bool = False
+    """``contact-held-up`` was raised: an earlier contact's task commands the spacecraft
+    (BD-90); once per contact execution."""
+    dynamic_approvals_requested: bool = False
+    """The approval requests for the hazardous dynamic activities listed at this contact's
+    request time went out (once per contact, BD-101)."""
+    dynamic_approvals: list[DynamicApproval] = field(default_factory=list)
+    """This contact's approvals of hazardous dynamic activities (BD-101)."""
 
     @property
     def start_at(self) -> datetime:
@@ -328,6 +381,10 @@ class ContactExecution:
     def activity(self, activity_id: str) -> Activity | None:
         return next((a for a in self.activities if a.activity_id == activity_id), None)
 
+    def dynamic_approval(self, activity_id: str) -> DynamicApproval | None:
+        """This contact's approval of a hazardous dynamic activity, if one was requested."""
+        return next((a for a in self.dynamic_approvals if a.activity_id == activity_id), None)
+
     def task(self, task_id: str) -> Task | None:
         return next((t for t in self.tasks if t.task_id == task_id), None)
 
@@ -337,6 +394,18 @@ class ContactExecution:
     def open_task(self) -> Task | None:
         """The task in progress: one at a time per contact (REQ-032)."""
         return next((t for t in self.tasks if not t.complete), None)
+
+    def task_of_activity(self, activity_id: str) -> Task | None:
+        """The latest task of an activity in this contact."""
+        return next((t for t in reversed(self.tasks) if t.activity_id == activity_id), None)
+
+    def in_window(self, now: datetime) -> bool:
+        """``now`` is inside the dynamic window."""
+        return (
+            self.window_start is not None
+            and self.window_end is not None
+            and self.window_start <= now < self.window_end
+        )
 
 
 def absolute(ref: TimeRef, aos: datetime, los: datetime) -> datetime:
@@ -419,6 +488,27 @@ class DynamicActivity:
     state: str = m.DYNAMIC_ACTIVITY.start
     removal_requested: bool = False
     invalid_reported: bool = False
+    added_at: datetime | None = None
+    """When it was added to the list (BD-54): an ``spc-load`` covers the next UTC day."""
+    at_risk_reported: bool = False
+    """``load-at-risk`` and ``contact.request`` were sent for this load (once, BD-36)."""
+
+    @property
+    def is_load(self) -> bool:
+        return self.procedure_id == SPC_LOAD and self.added_at is not None
+
+    @property
+    def load_day(self) -> datetime | None:
+        """The 00:00:00Z that starts the day an ``spc-load`` covers: the first that comes
+        after it was added (BD-38)."""
+        if not self.is_load or self.added_at is None:
+            return None
+        return load_day_start(self.added_at)
+
+    def expired(self, now: datetime) -> bool:
+        """An ``spc-load`` whose day has ended is never started (REQ-027, BD-54)."""
+        day = self.load_day
+        return day is not None and now >= day + timedelta(days=1)
 
     def to_doc(self) -> dict[str, Any]:
         return {
@@ -428,6 +518,8 @@ class DynamicActivity:
             "state": self.state,
             "removal_requested": self.removal_requested,
             "invalid_reported": self.invalid_reported,
+            "added_at": format_time(self.added_at) if self.added_at else None,
+            "at_risk_reported": self.at_risk_reported,
         }
 
     @classmethod
@@ -439,7 +531,15 @@ class DynamicActivity:
             state=doc.get("state", m.DYNAMIC_ACTIVITY.start),
             removal_requested=bool(doc.get("removal_requested", False)),
             invalid_reported=bool(doc.get("invalid_reported", False)),
+            added_at=parse_time(doc["added_at"]) if doc.get("added_at") else None,
+            at_risk_reported=bool(doc.get("at_risk_reported", False)),
         )
+
+
+def load_day_start(added_at: datetime) -> datetime:
+    """The first 00:00:00Z after ``added_at`` (BD-38)."""
+    midnight = added_at.replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight + timedelta(days=1)
 
 
 @dataclass
@@ -459,6 +559,11 @@ class Spacecraft:
     no longer has them: an older list must not bring them back."""
     contacts: dict[str, ContactExecution] = field(default_factory=dict)
     telemetry: Telemetry | None = None
+
+    @property
+    def paused(self) -> bool:
+        """PassplanMode ``paused``: no task starts (BD-44, REQ-040)."""
+        return self.passplan_mode == "paused"
 
     def by_contact_id(self, contact_id: str) -> ContactExecution | None:
         return next((c for c in self.contacts.values() if c.contact_id == contact_id), None)

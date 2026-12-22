@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "passplan-ui",
-    "description": "passplan-ui: the operator's read-only screens (design.md §7.1). Active contacts with live\ntask progress, upcoming contacts and their forecast, each spacecraft's dynamic list and\nmodes, and history. Server-rendered HTML with HTMX; server-sent events tell the page which\nfragment changed. Pages render from Redis, which is loaded from passplan-executive's API at\nstart-up and kept current from the topics.\n",
+    "description": "passplan-ui: the operator's screens (design.md §7.1). Active contacts with live task\nprogress, upcoming contacts and their forecast, each spacecraft's dynamic list and modes, and\nhistory. Server-rendered HTML with HTMX; server-sent events tell the page which fragment\nchanged. Pages render from Redis, which is loaded from passplan-executive's API at start-up\nand kept current from the topics. The operator's requests (increment 6) go to\npassplan-executive and passplan-administrator with the demo user and role.\n",
     "version": "0.1.0"
   },
   "paths": {

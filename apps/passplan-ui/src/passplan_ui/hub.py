@@ -4,7 +4,7 @@ Every open page holds one ``GET /events`` stream. When a fragment's data changes
 consumers call :meth:`Hub.send` with the fragment's event name; every stream gets
 ``event: <name>`` and the page's HTMX elements that listen for it reload that fragment.
 Event names: ``contacts-active``, ``contact-{contact_id}``, ``alerts``, ``header``,
-``clock``, ``upcoming``, ``spacecraft-{scid}``, ``forecast-{scid}``.
+``clock``, ``upcoming``, ``spacecraft-{scid}``, ``spacecraft-list``, ``forecast-{scid}``.
 """
 
 from __future__ import annotations

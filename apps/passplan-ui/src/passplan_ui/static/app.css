@@ -80,3 +80,22 @@ ol.dynamic-list .procedure { font-family: ui-monospace, Consolas, monospace; mar
 ol.dynamic-list .source, ol.dynamic-list .arguments { color: var(--muted); margin-left: 0.6rem; }
 form.filter { margin-bottom: 0.8rem; display: flex; gap: 1rem; align-items: center; }
 form.filter select, form.filter button { font-size: 1rem; }
+
+/* Operator requests (increment 6). */
+.user input, .user select, .user button { font-size: 1rem; }
+.user input { width: 9rem; }
+.action-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-bottom: 0.8rem; }
+.action-bar input { font-size: 1rem; flex: 0 1 28rem; }
+.action-status { flex: 1 1 20rem; }
+.action-done { margin: 0; color: var(--pass); }
+.action-error { margin: 0; color: #fff; background: var(--fail); padding: 0.2rem 0.6rem; border-radius: 4px; }
+.controls button, .row-controls button, .list-edit button { font-size: 0.95rem; margin-right: 0.3rem; }
+.contact-controls { margin-bottom: 0.4rem; }
+table.activities { margin-top: 0.6rem; }
+table.activities tr.attention { background: #fde7e5; }
+.prompt .controls { margin-left: 0.8rem; }
+.row-controls { margin-left: 0.8rem; }
+ol.dynamic-list li.expired { border-color: var(--warn); color: var(--muted); }
+.badge.expired { background: var(--warn); color: #fff; }
+form.selection, form.list-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-bottom: 0.6rem; }
+section.controls-panel { background: var(--panel); border: 2px solid var(--line); border-radius: 6px; padding: 0.6rem 1rem; }

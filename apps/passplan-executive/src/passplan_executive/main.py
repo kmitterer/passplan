@@ -19,6 +19,7 @@ from service_kit.redis_store import RedisStore, next_offsets
 
 from passplan_executive.api import faults_router, router
 from passplan_executive.forecaster import Forecaster
+from passplan_executive.operator_api import router as operator_router
 from passplan_executive.reconcile import http_lookup
 from passplan_executive.service import Executive
 
@@ -111,7 +112,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             auto_offset_reset="earliest",
         )
     )
-    routers = [router, faults_router] if _enabled("FAULTS_ENABLED") else [router]
+    routers = [router, operator_router]
+    if _enabled("FAULTS_ENABLED"):
+        routers.append(faults_router)
     app = build_app(runtime, title=SERVICE, description=__doc__ or "", routers=routers)
     app.state.executive = executive
     app.state.forecaster = forecaster

@@ -100,7 +100,7 @@ class TaskComplete(Payload):
     """``passplan.task.complete.v1``.
 
     ``failed_step`` only when a step failed (BD-78); ``executions`` counts the task's
-    executions (one per attempt, BD-56).
+    executions (one per attempt, BD-56; design.md §4.9).
     """
 
     scid: Id

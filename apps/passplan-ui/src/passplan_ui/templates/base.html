@@ -19,11 +19,13 @@
   </nav>
   <div class="clock" hx-get="/fragments/clock" hx-trigger="sse:clock" hx-swap="innerHTML">{% include "_clock.html" %}</div>
   <div class="counts" hx-get="/fragments/counts" hx-trigger="sse:header" hx-swap="innerHTML">{% include "_counts.html" %}</div>
-  <form id="demo-user" class="user" method="post" action="/user">
-    <label for="demo-user-select">User</label>
-    <select id="demo-user-select" name="user">
-      {% for name, role in users.items() %}
-      <option value="{{ name }}" data-role="{{ role }}"{% if name == user %} selected{% endif %}>{{ name }} ({{ role }})</option>
+  <form id="demo-user" class="user" method="post" action="/user" data-user="{{ user }}" data-role="{{ role }}">
+    <label for="demo-user-name">User</label>
+    <input id="demo-user-name" name="name" value="{{ user }}" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9 ._\-]{0,63}" size="10">
+    <label for="demo-user-role">Role</label>
+    <select id="demo-user-role" name="role">
+      {% for r in roles %}
+      <option value="{{ r }}"{% if r == role %} selected{% endif %}>{{ r }}</option>
       {% endfor %}
     </select>
     <input type="hidden" name="back" value="{{ path }}">
@@ -31,6 +33,11 @@
   </form>
 </header>
 <main>
+<section id="action-bar" class="action-bar">
+  <label for="action-reason">Reason</label>
+  <input id="action-reason" name="reason" maxlength="{{ reason_max }}" placeholder="optional, sent with every request">
+  <div id="action-status" class="action-status" aria-live="polite"></div>
+</section>
 {% block main %}{% endblock %}
 </main>
 <script src="/static/app.js"></script>

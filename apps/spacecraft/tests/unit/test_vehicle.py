@@ -264,3 +264,16 @@ class TestPersistence:
         vehicle.set_values({"battery_soc": 5, "safe_mode": True}, at(1))
         assert vehicle.values["battery_soc"] == 5
         assert vehicle.values["safe_mode"] is True
+
+
+def test_a_rejected_fault_command_has_no_effect_and_is_not_counted() -> None:
+    """``reject-command`` (design.md §6.7): rejected with the fault's reason."""
+    vehicle = transmitting()
+    before = vehicle.values["command_count"]
+    ack, frames = vehicle.receive(command("SET_HEATER", "c-2", state="on"), at(1), reject="busy")
+    assert (ack.result, ack.reason) == ("rejected", "busy")
+    assert [a.command_id for a in frames[-1].payload.acks] == ["c-2"]
+    vehicle.run_until(at(10))
+    assert vehicle.values["heater_state"] == "off"
+    assert vehicle.values["command_count"] == before
+    assert vehicle.effects == {}

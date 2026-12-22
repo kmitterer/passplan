@@ -1,0 +1,7 @@
+{% for s in spacecraft %}
+<tr id="spacecraft-row-{{ s.scid }}" data-scid="{{ s.scid }}" data-passplan-mode="{{ s.passplan_mode or '' }}" data-dynamic-list-mode="{{ s.dynamic_list_mode or '' }}" data-paused="{{ s.paused|b }}" data-schedule-version="{{ s.schedule_version|n }}">
+  <td><input type="checkbox" id="select-{{ s.scid }}" name="scid" value="{{ s.scid }}" form="selection" hx-preserve="true" aria-label="Select {{ s.scid }}"></td>
+  <td><a href="/spacecraft/{{ s.scid }}">{{ s.scid }}</a></td>
+  <td>{{ s.passplan_mode or "" }}</td><td>{{ s.dynamic_list_mode or "" }}</td><td>{{ s.schedule_version|n }}</td>
+</tr>
+{% endfor %}
