@@ -308,7 +308,11 @@ class Executive:
             )
 
     def _catalog_change(self, event: CloudEvent) -> tuple[str | None, str | None]:
-        """Apply one catalog event; the procedure or contact type that changed."""
+        """Apply one catalog event; the procedure or contact type that changed.
+
+        The latest event of a key wins, whatever its version: passplan-administrator is the
+        only producer and a key's events stay in order, so a file put back to an older
+        version (a revert) is followed too (D-31)."""
         if event.type in (events.PROCEDURE_UPDATE, events.PROCEDURE_RETIRE):
             return self._procedure_change(event), None
         if event.type in (events.TEMPLATE_UPDATE, events.TEMPLATE_RETIRE):
@@ -319,14 +323,11 @@ class Executive:
         catalog = self.catalog
         if event.type == events.PROCEDURE_UPDATE:
             update = event.data_as(ProcedureUpdate)
-            known = catalog.procedures.get(update.procedure_id)
-            if known is not None and known.version > update.version:
-                return None
             catalog.procedures[update.procedure_id] = Procedure.from_update(update)
             return update.procedure_id
         retire = event.data_as(ProcedureRetire)
         known = catalog.procedures.get(retire.procedure_id)
-        if known is None or known.version > retire.version:
+        if known is None:
             return None
         known.retired = True
         return retire.procedure_id
@@ -335,16 +336,13 @@ class Executive:
         catalog = self.catalog
         if event.type == events.TEMPLATE_UPDATE:
             document = event.data_as(TemplateUpdate)
-            template = catalog.templates.get(document.contact_type)
-            if template is not None and template.version > document.version:
-                return None
             catalog.templates[document.contact_type] = Template(
                 document.contact_type, document.version, document
             )
             return document.contact_type
         retire = event.data_as(TemplateRetire)
         template = catalog.templates.get(retire.contact_type)
-        if template is None or template.version > retire.version:
+        if template is None:
             return None
         template.retired = True
         return retire.contact_type

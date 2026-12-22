@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from contracts import (
     AlertRaise,
+    CloudEvent,
     ContactScheduleUpdate,
     DynamicListUpdate,
     Horizon,
@@ -26,10 +27,11 @@ from contracts import (
     TaskExecute,
     TaskFinish,
     TaskPrompt,
+    TemplateRetire,
     TemplateUpdate,
     events,
 )
-from passplan_executive import engine, forecast, operator_requests, store
+from passplan_executive import engine, forecast, operator_requests, service, store
 from passplan_executive.domain import (
     APPROVAL_LEAD,
     Catalog,
@@ -844,6 +846,33 @@ def test_a_catalog_change_leaves_the_active_contact_unchanged(
     assert later is not None
     assert later.invalid
     assert fx.forecast
+
+
+@pytest.mark.req("REQ-007")
+def test_the_latest_catalog_event_wins_even_with_an_older_version() -> None:
+    """A template or procedure file put back to an older version (a revert) is followed:
+    passplan-administrator is the only producer and a key's events stay in order (D-31)."""
+    executive = service.Executive(None, None, None)  # type: ignore[arg-type]
+
+    def apply(event_type: str, payload: Any) -> None:
+        event = CloudEvent.build(
+            type=event_type, source="passplan-administrator", time=T0, data=payload
+        )
+        executive._catalog_change(event)
+
+    changed = TemplateUpdate.model_validate({**NOMINAL, "version": 2, "description": "v2"})
+    apply(events.TEMPLATE_UPDATE, changed)
+    apply(events.TEMPLATE_UPDATE, TemplateUpdate.model_validate(NOMINAL))
+    template = executive.catalog.templates["nominal"]
+    assert (template.version, template.document.description) == (1, "Nominal contact")
+    newer = procedure_update("tx-off").model_copy(update={"version": 3})
+    apply(events.PROCEDURE_UPDATE, newer)
+    apply(events.PROCEDURE_UPDATE, procedure_update("tx-off"))
+    assert executive.catalog.procedures["tx-off"].version == 1
+    apply(
+        events.TEMPLATE_RETIRE, TemplateRetire(contact_type="nominal", version=1, revision="a" * 64)
+    )
+    assert executive.catalog.templates["nominal"].retired
 
 
 @pytest.mark.req("REQ-007")
