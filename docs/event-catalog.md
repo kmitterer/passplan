@@ -72,13 +72,13 @@ as-run results. Predictions never go on these topics (BD-76, §2.4).
 
 | Event | Trigger | Payload | Model item | Topic |
 |---|---|---|---|---|
-| `passplan.contact.reject.v1` | Overlaps the previous contact of the same spacecraft (BD-09) | scid, contact_execution_id, contact_id, overlapped_contact_id | `ContactReject` | `passplan.contact.v1` |
+| `passplan.contact.reject.v1` | Overlaps the previous contact of the same spacecraft (BD-09), or its contact type has no template | scid, contact_execution_id, contact_id, reason (`overlap` or `template-missing`), overlapped_contact_id (overlap only) | `ContactReject` | `passplan.contact.v1` |
 | `passplan.contact.start.v1` / `passplan.contact.stop.v1` | Contact start and stop offsets from the predicted AOS and LOS (BD-11, BD-42) | scid, contact_execution_id, contact_id | `ContactStart` / `ContactStop` | `passplan.contact.v1` |
 | `passplan.contact.hold.v1` / `passplan.contact.resume.v1` | Operator hold or resume accepted (BD-21) | scid, contact_execution_id, contact_id, actor | `ContactHoldNotice` / `ContactResumeNotice` | `passplan.contact.v1` |
 | `passplan.contact.complete.v1` | Graded or skipped at `contact.stop` (BD-12, BD-42) | scid, contact_execution_id, contact_id, result (pass, fail, skipped), reason, activities[activity_id, result, reason] for every template activity, including those that never started (BD-71) | `ContactComplete` | `passplan.contact.v1` |
 | `passplan.task.prompt.v1` | `command-control.task.prompt` received; responders answer over HTTP | scid, task_id, execution_id, prompt_id, failed_step (only if a step failed, BD-87), text | `TaskPromptNotice` | `passplan.task.v1` |
 | `passplan.task.stall.v1` / `passplan.task.recover.v1` | Watchdog (BD-43): no begin, progress or cancel confirmation for 30 s / the task goes on. If it completes instead, `task.complete` ends the stall | scid, task_id, execution_id, since; stall also waiting_for (begin, advance, finish, BD-89) | `TaskStall` / `TaskRecover` | `passplan.task.v1` |
-| `passplan.task.complete.v1` | Task finished | scid, task_id, activity_id, kind, contact_id, result, failed_step (only if a step failed, BD-78), reason, executions | `TaskComplete` | `passplan.task.v1` |
+| `passplan.task.complete.v1` | Task finished | scid, task_id, activity_id, kind, contact_id, result, failed_step (only if a step failed, BD-78), reason, executions (count of executions, BD-56) | `TaskComplete` | `passplan.task.v1` |
 | `passplan.approval.request.v1` | Hazardous task, at the approval lead time (REQ-023) | scid, contact_execution_id, contact_id, approval_id, activity_id, procedure_id, deadline | `ApprovalRequest` | `passplan.contact.v1` |
 
 ### 2.4 Requests, alerts and forecasts (published by passplan-executive)

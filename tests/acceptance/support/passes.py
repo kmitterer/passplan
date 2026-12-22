@@ -12,6 +12,10 @@ from support import admin, names, rf, simtime
 from support import executive as ex
 
 LEAD_S = 200.0  # the contact's AOS at least this far ahead when a test picks it
+# simulated: no other contact of the spacecraft until this long after the watched contact's
+# `contact.stop`; passplan-executive runs that next contact too, and its `tx-on` would bring
+# frames and leave the transmitter on before the checks end (as TC-11)
+NEXT_GAP_S = 180.0
 STORAGE_LIMIT = 95  # §6.2: health-check's `storage_used_pct < 95`
 TOPICS = (*ex.TOPICS, names.CC_TASK_TOPIC, names.CONTACT_STATUS_TOPIC, names.DYNAMIC_LIST_TOPIC)
 
@@ -21,10 +25,17 @@ def _quiet_before(c: rf.Contact, contacts: list[rf.Contact], now: datetime) -> b
     return not any(o.scid == c.scid and o.aos < c.aos and ex.stop_at(o) > now for o in contacts)
 
 
+def _quiet_after(c: rf.Contact, contacts: list[rf.Contact]) -> bool:
+    """No other contact of the spacecraft starting until NEXT_GAP_S after `c`'s stop."""
+    end = ex.stop_at(c) + timedelta(seconds=NEXT_GAP_S)
+    return not any(o.scid == c.scid and c.aos < o.aos < end for o in contacts)
+
+
 def pick_nominal(now: datetime, lead_s: float = LEAD_S) -> rf.Contact:
     """The next `nominal` contact, AOS at least `lead_s` ahead, of a spacecraft whose
-    transmitter is off and with no other contact of it before or running; one whose list is
-    empty if there is one among the next twelve (as TC-11)."""
+    transmitter is off, with no other contact of it before or running and none starting until
+    NEXT_GAP_S after its stop; one whose list is empty if there is one among the next twelve
+    (as TC-11)."""
     off = {s for s, v in rf.vehicles().items() if v.get("tx_state") == "off"}
     contacts = rf.real_contacts()
     found = [
@@ -34,6 +45,7 @@ def pick_nominal(now: datetime, lead_s: float = LEAD_S) -> rf.Contact:
         and c.scid in off
         and c.aos >= now + timedelta(seconds=lead_s)
         and _quiet_before(c, contacts, now)
+        and _quiet_after(c, contacts)
     ][:12]
     assert found, "no nominal contact ahead in Mission Planning's latest schedules"
     for c in found:
@@ -44,7 +56,7 @@ def pick_nominal(now: datetime, lead_s: float = LEAD_S) -> rf.Contact:
 
 def pick_pair(now: datetime, lead_s: float = LEAD_S) -> tuple[rf.Contact, rf.Contact]:
     """Two consecutive `nominal` contacts of one spacecraft (nothing of it between them),
-    the first picked as `pick_nominal` picks one."""
+    the first picked as `pick_nominal` picks one; each with NEXT_GAP_S of nothing after it."""
     off = {s for s, v in rf.vehicles().items() if v.get("tx_state") == "off"}
     contacts = rf.real_contacts()
     pairs: list[tuple[rf.Contact, rf.Contact]] = []
@@ -59,7 +71,12 @@ def pick_pair(now: datetime, lead_s: float = LEAD_S) -> tuple[rf.Contact, rf.Con
         after = sorted(
             (o for o in contacts if o.scid == c.scid and o.aos > c.aos), key=lambda o: o.aos
         )
-        if after and after[0].contact_type == "nominal":
+        if (
+            after
+            and after[0].contact_type == "nominal"
+            and _quiet_after(c, contacts)
+            and _quiet_after(after[0], contacts)
+        ):
             pairs.append((c, after[0]))
     assert pairs, "no spacecraft with two consecutive nominal contacts ahead"
     pairs.sort(key=lambda p: p[1].aos)

@@ -15,7 +15,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from support import admin, clock, config, content, faults, procs, rf, simtime
+from support import admin, clock, compose, config, content, faults, names, procs, rf, simtime
 from support import executive as ex
 from support import http as web
 from support import operator as op
@@ -175,6 +175,23 @@ def ex_templates(content_guard: None) -> Iterator[list[str]]:
     finally:
         for contact_type in written:
             content.remove_template(contact_type)
+
+
+@pytest.fixture
+def executive_stopped(stack_ready: None) -> Iterator[None]:
+    """passplan-executive stopped for the test and started again afterwards (destructive).
+
+    From increment 4 passplan-executive commands the scenario's spacecraft in every real
+    contact (the Nominal template); the emulator checks that send their own commands in a
+    real contact need that contact to themselves. Once started again it applies the contact
+    times that passed while it was down (design.md §4.8)."""
+    compose.stop(names.EXECUTIVE)
+    try:
+        yield
+    finally:
+        compose.start(names.EXECUTIVE)
+        statuses = web.wait_until_ready([names.EXECUTIVE], timeout=config.RECOVERY_S)
+        assert web.all_ready(statuses), f"passplan-executive not ready again: {statuses}"
 
 
 @pytest.fixture

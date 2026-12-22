@@ -668,8 +668,10 @@ every timeout.
     It uplinks {load_date, schedule_version, contact_count}.
 - `await ctx.wait_for(condition, timeout_s)`: one step. The condition uses the constraint
   grammar of §4.4 (`contracts.constraints`). It is checked against the execution's ground
-  values and the telemetry of frames **sampled at or after the step began**, so an old value
-  never verifies a step. A name with no such value doesn't hold. The step is verified as soon
+  values and the telemetry of frames **sampled at or after the start of the execution's
+  latest `send` step** (or of this step if none was sent), so a value from before the command
+  never verifies it, and the frame a command causes is not missed when the ack arrives late
+  (issue #24). A name with no such value doesn't hold. The step is verified as soon
   as the condition holds, and fails with `condition not met within <t> s` at the timeout, or
   `invalid condition` if it doesn't parse.
 - `await ctx.prompt(text)`: not a step. Publishes `task.prompt` and moves the execution to
@@ -853,7 +855,7 @@ by version with their SHA-256 in a comment, from the projects' official releases
 
 - **Layout.** Every page has a header with the simulated time and speed (ticking in the
   browser from the clock anchor, paused when the clock is), the demo user and role picker
-  (two fixed demo users, `operator` and `ops-lead`, kept in a cookie and sent as
+  (a free user name and a role, `operator` or `ops-lead`, kept in cookies and sent as
   `X-Demo-User` / `X-Demo-Role`), links to the four screens, and the count of open prompts
   and alerts.
 - **Active** (`/`, the default): one panel per active contact, all of them, no selection
@@ -869,8 +871,10 @@ by version with their SHA-256 in a comment, from the projects' official releases
   whole forecast panel is labelled **Predicted** and uses a dashed border; as-run results
   never appear in it (REQ-056).
 - **Spacecraft** (`/spacecraft/{scid}`): its dynamic list in order, PassplanMode,
-  DynamicListMode and active `schedule_version`. Read-only in increment 5; edits and mode
-  buttons come in increment 6.
+  DynamicListMode and the `schedule_version` the spacecraft reports (Mission Planning's
+  contact-schedule version is shown separately). From increment 6 it has list edits and
+  pause and mode buttons for a selection of spacecraft (§4.9). Buttons are never hidden:
+  a refused request shows the problem's status and `detail`.
 - **History** (`/history?scid=`): completed contacts newest first with grade; opening one
   shows every task's result and reason (REQ-052). passplan-executive keeps completed contacts
   for 7 simulated days and then deletes them.

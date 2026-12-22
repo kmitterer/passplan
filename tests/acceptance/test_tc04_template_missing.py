@@ -12,6 +12,9 @@ contacts: X of a type that has no template (never written), AOS 150 s ahead, and
 - the clock runs past X's LOS + 2 min: nothing is started for X, no `contact.start`,
   `contact.stop`, `contact.complete` or `task.execute`;
 - Y, in the same snapshot, is `scheduled`: the missing template rejects only its contact.
+
+- one `contact.reject` for X with `reason` `template-missing` and no
+  `overlapped_contact_id` (event-catalog.md §2.3, settled in #20).
 """
 
 from __future__ import annotations
@@ -67,7 +70,14 @@ def test_tc04_a_contact_without_template_is_rejected_and_nothing_starts(
 
         ex.run_until(ex.stop_at(x) + timedelta(seconds=10))
         for t, recs in ex.contact_events(seen, x.contact_id).items():
-            if recs:
+            if t == names.CONTACT_REJECT:
+                if len(recs) != 1:
+                    problems.append(f"{x.contact_id}: {len(recs)} {t}, expected one")
+                elif recs[0].data.get("reason") != "template-missing":
+                    problems.append(f"{t}: reason {recs[0].data.get('reason')!r}")
+                elif recs[0].data.get("overlapped_contact_id") is not None:
+                    problems.append(f"{t}: overlapped_contact_id for a missing template")
+            elif recs:
                 problems.append(f"{x.contact_id}: {len(recs)} {t}")
         if seen.executes():
             problems.append(f"task.execute: {[r.data for r in seen.executes()]}")
