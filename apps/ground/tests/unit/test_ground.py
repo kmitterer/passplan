@@ -259,6 +259,7 @@ class TestStation:
         assert again.types() == [events.SIGNAL_LOSE]
 
     async def test_gate_by_the_time_sent(self) -> None:
+        """One RF consumer serves both directions: each record goes by its topic (#26)."""
         clock, _ = clock_at(at(50))
         redis, recorder = FakeRedis(), Recorder()
         station = Station(clock, recorder, redis)  # type: ignore[arg-type]
@@ -267,11 +268,11 @@ class TestStation:
             schedule_event(schedule(1, contact("C-1", 100, 700))),
             record("mission-planning.contact-schedule.v1", 0),
         )
-        await station.handle_uplink(uplink(at(99)), record("command-control.uplink.v1", 1))
-        await station.handle_uplink(uplink(at(100)), record("command-control.uplink.v1", 2))
-        await station.handle_downlink(downlink(at(699)), record("spacecraft.space-downlink.v1", 7))
-        await station.handle_downlink(downlink(at(700)), record("spacecraft.space-downlink.v1", 8))
-        await station.handle_uplink(uplink(at(300), "102"), record("command-control.uplink.v1", 3))
+        await station.handle_rf(uplink(at(99)), record("command-control.uplink.v1", 1))
+        await station.handle_rf(uplink(at(100)), record("command-control.uplink.v1", 2))
+        await station.handle_rf(downlink(at(699)), record("spacecraft.space-downlink.v1", 7))
+        await station.handle_rf(downlink(at(700)), record("spacecraft.space-downlink.v1", 8))
+        await station.handle_rf(uplink(at(300), "102"), record("command-control.uplink.v1", 3))
 
         assert [(topic, event.type) for topic, _, event in recorder.sent] == [
             ("ground.space-uplink.v1", events.TELECOMMAND_FORWARD),

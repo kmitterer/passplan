@@ -51,5 +51,16 @@ routes, which design.md leaves open. `kafka.Ticker` stands in for a steady produ
 (telemetry, TC-15) and `kafka.Echo` delivers events twice (TC-48). The clock never runs
 above 30x (BD-99); the tests run at 10x unless they say otherwise.
 
+Since increment 5 the tests also read passplan-ui (port 8100) as a browser would: they fetch
+its pages and parse the HTML with the standard library, listen to its SSE stream (`/events`)
+and poll a page every 100 ms to time a change from the moment its event reaches the host
+(1 s, REQ-053). The element ids, data attributes, routes and SSE event names they rely on,
+which design.md §7.1 leaves open, are all in `support/ui.py`. `support/forecast.py` reads
+`passplan.forecast.v1` and checks forecasts kept apart from as-run events (REQ-056). New
+procedures in `support/executive.py` pause quietly (watchdog), prompt (with or without a
+failed step), fail at step 1, or run five steps. TC-43 (corrected) checks contacts completed
+earlier in the run; the 7-day retention is a builder unit test. The watchdog test that stops
+command-control is `destructive`.
+
 Overrides: `PASSPLAN_COMPOSE_FILE`, `PASSPLAN_COMPOSE_ENV_FILE`, `PASSPLAN_COMPOSE_PROJECT`,
 `PASSPLAN_HOST`, `PASSPLAN_KAFKA_BOOTSTRAP`, `PASSPLAN_CONTENT_DIR`, `PASSPLAN_LOADS_DIR`.

@@ -41,6 +41,13 @@ ALERT_TOPIC = "passplan.alert.v1"
 ALERT_RAISE = "passplan.alert.raise.v1"
 FORECAST_TOPIC = "passplan.forecast.v1"
 FORECAST_UPDATE = "passplan.forecast.update.v1"
+# Increment 5 (design.md §4.8): prompts and the watchdog, on passplan.task.v1.
+TASK_PROMPT_NOTICE = "passplan.task.prompt.v1"
+TASK_STALL = "passplan.task.stall.v1"
+TASK_RECOVER = "passplan.task.recover.v1"
+CONTACT_REQUEST_TOPIC = "passplan.contact-request.v1"
+OPERATOR_ACTION_TOPIC = "passplan.operator-action.v1"
+STALL_CAUSES = {"begin", "advance", "finish"}  # BD-89
 
 # Task events (design.md §6.3, event-catalog.md §2.2), keyed by SCID. The command-control
 # tests publish passplan-executive's requests themselves (support/cc.py).

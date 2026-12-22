@@ -865,7 +865,9 @@ bodies with an `at` time and the emulator's name; sim-clock's scenario runner po
   values. `GET /v1/scenario/faults` returns `{"faults": [{at, target, fault, state,
   posted_at}]}`; `POST` answers 201 with the entry; a bad entry is 422; entries can't be
   removed. `fault-posted` and `consumer-resumed` put their data in `details`;
-  `details.offsets` maps `"<topic>:<partition>"` to the next offset to read. sim-clock
+  `details.offsets` maps `"<topic>:<partition>"` to the next offset to read. Consumers
+  that re-read a compacted topic from the start by design (clock followers, the executive's
+  catalog) log `consumer-replayed` with the same `details` instead. sim-clock
   consumes no topic. The emulators' `{service}:offset:…` row in `redis-keys.md` means the
   emulators only.
 - **Footprint (TC-49).** The test reports each container's peak memory and image size
@@ -1002,7 +1004,11 @@ by version with their SHA-256 in a comment, from the projects' official releases
   0.25) and postgres 0.25 (it uses under 5% of a core until passplan-executive stores
   state; measure it again from increment 4). From increment 5 passplan-ui has 0.5 (at 0.25 its
   updates to `/` came later than 1 s with three contacts active) and kafka 0.75 (about 0.26
-  core in use at 30x).
+  core in use at 30x). Also from increment 5 ground has 0.5 (at 0.25 it was throttled in about
+  5% of CFS periods at 30x, about 100 ms each, which made telemetry stale and failed TC-11,
+  #26); sim-clock 0.1 and mission-planning 0.15 give up the difference (they use about 0.002
+  and 0.05 to 0.09 core). command-control, redis and passplan-administrator stay at 0.25; they
+  are still throttled at times at 30x (see the build log, D-24).
 - **Mounts:** `content/` read-only into passplan-administrator, mission-planning and
   sim-clock (scenarios); `data/loads/` read-write into mission-planning and read-only into
   command-control, at the same path (ADR 0010).
