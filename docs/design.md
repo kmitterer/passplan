@@ -145,7 +145,7 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
   use 1x to 30x (BD-94, BD-99).
 - **Pause:** the pause anchor carries the frozen time as `sim_epoch` and the moment of
   pausing as `wall_anchor`, so while paused every application shows exactly `sim_epoch`.
-- **A change takes effect 250 ms (real) after it is made** (#17). For every anchor after the
+- **A change takes effect 250 ms (real, ± 50 ms) after it is made** (#17). For every anchor after the
   first, sim-clock sets `wall_anchor` to now + 250 ms and `sim_epoch` to the simulated time
   at that moment by the current anchor. Each application keeps the current anchor until
   `wall_anchor` and then switches, so all switch at the same instant although the event
@@ -695,7 +695,9 @@ from the offsets saved in Redis (ADR 0008).
   a commit per tick, in order, waits for the acks and then saves, so a vehicle is saved only
   after its frames are acknowledged; at most 8 commits are outstanding, then ticks wait.
   This keeps frames on time with all twelve
-  vehicles transmitting (a frame period is 67 ms real at 30x) (#18).
+  vehicles transmitting: each frame is sent less than one frame period late (67 ms real at
+  30x) (#18). No acceptance test can set that load up until passplan-executive runs
+  contacts; the builder's measurement and unit tests cover it in increment 3.
 - **The stand-in for passplan-executive** in the acceptance tests is replaced in increment 4,
   when passplan-executive runs contacts itself. Tests that move the clock far must stay within
   the scenario's three days of visibilities.
