@@ -100,17 +100,32 @@ async def test_restores_anchor_from_store_and_republishes() -> None:
     assert service.clock.now() == START + timedelta(hours=1, minutes=30)
 
 
-async def test_speed_change_reanchors_at_current_time() -> None:
+async def test_speed_change_takes_effect_250_ms_later() -> None:
     store, publisher = MemoryStore(), MemoryPublisher()
     service, wall = make_service(store, publisher)
     await service.initialise()
     wall.advance(6)  # 60 s simulated at 10x
     new = await service.change(speed=60, paused=None)
-    assert new == Anchor(START + timedelta(seconds=60), wall.now(), 60, False, 2)
+    effective = wall.now() + timedelta(seconds=0.25)
+    assert new == Anchor(START + timedelta(seconds=62.5), effective, 60, False, 2)
     assert store.anchor == new
     assert publisher.sent[-1][2].data_as(ClockSet).clock_version == 2
+    assert service.clock.anchor.speed == 10  # type: ignore[union-attr]
+    wall.advance(0.25)
+    assert service.clock.anchor == new
     wall.advance(1)
-    assert service.clock.now() == START + timedelta(seconds=120)
+    assert service.clock.now() == START + timedelta(seconds=122.5)
+
+
+async def test_a_change_continues_from_a_pending_one() -> None:
+    store, publisher = MemoryStore(), MemoryPublisher()
+    service, wall = make_service(store, publisher)
+    await service.initialise()
+    first = await service.change(speed=60, paused=None)
+    wall.advance(0.1)
+    second = await service.change(speed=1, paused=None)
+    assert second.sim_epoch == first.sim_at(second.wall_anchor)
+    assert second.clock_version == 3
 
 
 async def test_pause_freezes_at_sim_epoch_and_resume_continues() -> None:
@@ -120,14 +135,32 @@ async def test_pause_freezes_at_sim_epoch_and_resume_continues() -> None:
     wall.advance(1)
     paused = await service.change(speed=None, paused=True)
     assert paused.paused
-    assert paused.sim_epoch == START + timedelta(seconds=10)
-    assert paused.wall_anchor == wall.now()
+    assert paused.sim_epoch == START + timedelta(seconds=12.5)
+    assert paused.wall_anchor == wall.now() + timedelta(seconds=0.25)
     wall.advance(100)
     assert service.clock.now() == paused.sim_epoch
     resumed = await service.change(speed=None, paused=False)
     assert resumed.clock_version == 3
-    wall.advance(1)
-    assert service.clock.now() == START + timedelta(seconds=20)
+    assert resumed.sim_epoch == paused.sim_epoch
+    wall.advance(1.25)
+    assert service.clock.now() == START + timedelta(seconds=22.5)
+
+
+async def test_restart_republishes_a_change_still_pending() -> None:
+    store, publisher = MemoryStore(), MemoryPublisher()
+    service, _ = make_service(store, publisher)
+    await service.initialise()
+    new = await service.change(speed=60, paused=None)
+    again = MemoryPublisher()
+    restarted, _ = make_service(store, again)
+    await restarted.initialise()
+    assert again.sent[0][2].data_as(ClockSet) == ClockSet(
+        sim_epoch=new.sim_epoch,
+        wall_anchor=new.wall_anchor,
+        speed=60,
+        paused=False,
+        clock_version=2,
+    )
 
 
 async def test_change_refused_when_redis_down() -> None:
@@ -198,10 +231,15 @@ class TestPutClock:
             assert body["speed"] == 60
             assert body["clock_version"] == 2
             assert body["paused"] is False
+            assert set(body) == {"sim_epoch", "wall_anchor", "speed", "paused", "clock_version"}
             paused = client.put("/v1/clock", json={"paused": True}).json()
             assert paused["paused"] is True
             assert paused["clock_version"] == 3
-            assert client.get("/v1/clock").json() == paused
+            assert client.get("/v1/clock").json()["clock_version"] == 1  # not yet in effect
+            time.sleep(0.3)
+            view = client.get("/v1/clock").json()
+            assert (view["clock_version"], view["paused"]) == (3, True)
+            assert view["sim_time"] == paused["sim_epoch"]
 
     @pytest.mark.parametrize(
         "body",
@@ -235,6 +273,8 @@ class TestPutClock:
             first = client.put("/v1/clock", json={"speed": 20}, headers=headers).json()
             second = client.put("/v1/clock", json={"speed": 20}, headers=headers).json()
             assert first == second
+            assert first["clock_version"] == 2
+            time.sleep(0.3)
             assert client.get("/v1/clock").json()["clock_version"] == 2
             reused = client.put("/v1/clock", json={"speed": 30}, headers=headers)
             assert reused.status_code == 422

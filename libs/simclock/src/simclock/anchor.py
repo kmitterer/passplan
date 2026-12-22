@@ -5,6 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
+CHANGE_DELAY_S = 0.25
+"""A clock change takes effect this many real seconds after it is made (design.md §3), so
+every application switches anchor at the same instant despite delivery delays (#17)."""
+
 
 @dataclass(frozen=True, slots=True)
 class Anchor:
@@ -52,15 +56,19 @@ class Anchor:
         *,
         speed: float | None = None,
         paused: bool | None = None,
+        delay_s: float = 0.0,
     ) -> Anchor:
-        """A new anchor at the current simulated time, with the next ``clock_version``.
+        """A new anchor that takes effect ``delay_s`` real seconds after ``wall_now``, with
+        the next ``clock_version``.
 
-        Time continues from where it is: only the rate (or the pause) changes.
+        Its ``sim_epoch`` is the simulated time at that moment by this anchor, so time
+        continues from where it is: only the rate (or the pause) changes.
         """
+        effective = wall_now + timedelta(seconds=delay_s)
         return replace(
             self,
-            sim_epoch=self.sim_at(wall_now),
-            wall_anchor=wall_now,
+            sim_epoch=self.sim_at(effective),
+            wall_anchor=effective,
             speed=self.speed if speed is None else speed,
             paused=self.paused if paused is None else paused,
             clock_version=self.clock_version + 1,

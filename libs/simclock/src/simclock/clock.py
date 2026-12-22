@@ -1,8 +1,13 @@
 """Simulated time and timers in simulated time (design.md §3).
 
-A timer becomes a real-time delay computed from the current anchor. Every waiting timer
-wakes when a new anchor arrives and computes its delay again, so a speed change or a pause
-takes effect at once. While paused, timers don't fire.
+An anchor takes effect at its ``wall_anchor``: one received earlier waits, pending, and the
+current anchor stays in effect until then; one received at or after it (late, the first
+one, or one read again after a restart) takes effect at once. ``now()``, ``anchor`` and the
+timers all follow the anchor in effect.
+
+A timer becomes a real-time delay computed from the anchor in effect, capped at the next
+pending switch. Every waiting timer wakes when an anchor arrives or takes effect and
+computes its delay again. While paused, timers don't fire.
 """
 
 from __future__ import annotations
@@ -30,6 +35,8 @@ class SimClock:
     def __init__(self, wall: WallClock | None = None, *, max_wait_s: float = 5.0) -> None:
         self._wall: WallClock = wall or SystemWallClock()
         self._anchor: Anchor | None = None
+        self._pending: list[Anchor] = []
+        """Anchors received before their ``wall_anchor``, in ``wall_anchor`` order."""
         self._changed = asyncio.Event()
         self._max_wait_s = max_wait_s
         self._listeners: list[Callable[[Anchor], None]] = []
@@ -41,8 +48,14 @@ class SimClock:
 
     @property
     def anchor(self) -> Anchor | None:
-        """The current anchor, or ``None`` until the first one arrives."""
-        return self._anchor
+        """The anchor in effect, or ``None`` until the first one arrives."""
+        return self._in_effect()
+
+    @property
+    def pending(self) -> Anchor | None:
+        """The latest anchor received that hasn't taken effect yet, if any."""
+        self._in_effect()
+        return self._pending[-1] if self._pending else None
 
     @property
     def known(self) -> bool:
@@ -50,28 +63,55 @@ class SimClock:
         return self._anchor is not None
 
     def set_anchor(self, anchor: Anchor) -> None:
-        """Apply a new anchor and re-arm every timer."""
-        self._anchor = anchor
-        changed, self._changed = self._changed, asyncio.Event()
-        changed.set()
+        """Receive an anchor: it takes effect at its ``wall_anchor``, at once if that has
+        passed or no anchor is in effect yet. Wakes every timer to re-arm."""
+        if self._anchor is None or anchor.wall_anchor <= self._wall.now():
+            self._anchor = anchor
+            self._pending = []
+        else:
+            # A newer change replaces pending ones that would take effect after it.
+            self._pending = [a for a in self._pending if a.wall_anchor < anchor.wall_anchor]
+            self._pending.append(anchor)
+        self._wake()
         for listener in list(self._listeners):
             listener(anchor)
 
     def on_anchor(self, listener: Callable[[Anchor], None]) -> None:
-        """Call ``listener`` with every new anchor."""
+        """Call ``listener`` with every anchor received (before it takes effect)."""
         self._listeners.append(listener)
 
     def now(self) -> datetime:
         """Current simulated time. Raises :class:`ClockNotSetError` before the first anchor."""
-        anchor = self._anchor
+        anchor = self._in_effect()
         if anchor is None:
             raise ClockNotSetError("no clock anchor yet")
         return anchor.sim_at(self._wall.now())
 
     def try_now(self) -> datetime | None:
         """Current simulated time, or ``None`` before the first anchor."""
-        anchor = self._anchor
+        anchor = self._in_effect()
         return None if anchor is None else anchor.sim_at(self._wall.now())
+
+    def _in_effect(self) -> Anchor | None:
+        """The anchor in effect now: pending anchors whose ``wall_anchor`` has come take
+        over, the latest last."""
+        if self._pending:
+            now = self._wall.now()
+            due = [a for a in self._pending if a.wall_anchor <= now]
+            if due:
+                self._anchor = due[-1]
+                self._pending = self._pending[len(due) :]
+        return self._anchor
+
+    def _until_switch(self) -> float | None:
+        """Real seconds until the next pending anchor takes effect, if any."""
+        if not self._pending:
+            return None
+        return max((self._pending[0].wall_anchor - self._wall.now()).total_seconds(), 0.0)
+
+    def _wake(self) -> None:
+        changed, self._changed = self._changed, asyncio.Event()
+        changed.set()
 
     async def wait_known(self) -> None:
         """Wait for the first anchor."""
@@ -82,16 +122,23 @@ class SimClock:
         """Wait until simulated time reaches ``target``. Returns at once if it has."""
         while True:
             changed = self._changed
-            anchor = self._anchor
+            anchor = self._in_effect()
+            switch = self._until_switch()
             if anchor is None or anchor.paused:
-                await changed.wait()
+                if switch is None:
+                    await changed.wait()
+                else:
+                    await self._wait_change_or(changed, switch)
                 continue
             delay = anchor.wall_delay(target, self._wall.now())
             if delay is None:  # pragma: no cover - paused is handled above
                 continue
             if delay <= 0:
                 return
-            await self._wait_change_or(changed, min(delay, self._max_wait_s))
+            wait = min(delay, self._max_wait_s)
+            if switch is not None:
+                wait = min(wait, switch)  # re-arm against the new anchor when it takes effect
+            await self._wait_change_or(changed, wait)
 
     async def sleep(self, sim_seconds: float) -> None:
         """Wait for ``sim_seconds`` of simulated time from now."""

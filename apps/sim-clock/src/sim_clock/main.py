@@ -9,13 +9,13 @@ import os
 from pathlib import Path
 from typing import Annotated
 
-from contracts import MAX_SPEED
+from contracts import MAX_SPEED, ClockSet
 from fastapi import APIRouter, FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field, model_validator
 from service_kit import ServiceRuntime, Settings, build_app, component, serve
 from service_kit.bodies import RequestBody
-from service_kit.clock import ClockView, clock_view
+from service_kit.clock import contract_from_anchor
 from service_kit.idempotency import KEY_MAX_LENGTH, IdempotencyCache, fingerprint
 from service_kit.kafka import EventProducer, KafkaProbe
 from service_kit.problem import Problem
@@ -45,12 +45,17 @@ router = APIRouter(tags=["clock"])
 
 @router.put(
     "/v1/clock",
-    response_model=ClockView,
+    response_model=ClockSet,
     responses={
         422: {"model": Problem, "description": "Speed out of range or empty request"},
         503: {"model": Problem, "description": "Redis or Kafka unavailable"},
     },
     summary="Change the speed, pause or resume",
+    description=(
+        "Returns the new anchor. It takes effect at its `wall_anchor`, 250 ms (real) after "
+        "the change, in every application at once; until then `GET /v1/clock` shows the "
+        "old one (design.md §3)."
+    ),
 )
 async def put_clock(
     change: ClockChange,
@@ -64,8 +69,8 @@ async def put_clock(
         replay = cache.get(idempotency_key, request_fingerprint)
         if replay is not None:
             return JSONResponse(replay[1], status_code=replay[0])
-    await service.change(speed=change.speed, paused=change.paused)
-    body = clock_view(service.clock).model_dump(mode="json")
+    anchor = await service.change(speed=change.speed, paused=change.paused)
+    body = contract_from_anchor(anchor).model_dump(mode="json")
     if idempotency_key is not None:
         cache.put(idempotency_key, request_fingerprint, 200, body)
     return JSONResponse(body)
