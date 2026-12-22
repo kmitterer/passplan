@@ -1,0 +1,87 @@
+"""passplan-executive's contact, task-result and alert payloads (event-catalog.md §2.3, §2.4)."""
+
+from __future__ import annotations
+
+import pytest
+from contracts import (
+    ActivityGrade,
+    AlertRaise,
+    ContactComplete,
+    ContactReject,
+    ContactStart,
+    TaskComplete,
+    events,
+)
+from pydantic import ValidationError
+
+REF = {"scid": "101", "contact_execution_id": "ce-1", "contact_id": "C-101-0001"}
+
+
+def test_reject_for_overlap_names_both_contacts() -> None:
+    reject = ContactReject(**REF, reason="overlap", overlapped_contact_id="C-101-0000")
+    assert reject.to_wire() == REF | {"reason": "overlap", "overlapped_contact_id": "C-101-0000"}
+
+
+def test_reject_for_missing_template_leaves_out_the_overlapped_contact() -> None:
+    wire = ContactReject(**REF, reason="template-missing").to_wire()
+    assert "overlapped_contact_id" not in wire
+
+
+def test_reject_refuses_an_unknown_reason() -> None:
+    with pytest.raises(ValidationError):
+        ContactReject(**REF, reason="other")  # type: ignore[arg-type]
+
+
+def test_start_carries_the_ids_only() -> None:
+    assert ContactStart(**REF).to_wire() == REF
+
+
+def test_complete_lists_every_activity() -> None:
+    complete = ContactComplete(
+        **REF,
+        result="fail",
+        reason="tx-off cancelled",
+        activities=[
+            ActivityGrade(activity_id="tx-on", result="pass"),
+            ActivityGrade(activity_id="tx-off", result="cancelled", reason="no longer fits"),
+        ],
+    )
+    wire = complete.to_wire()
+    assert wire["activities"][0] == {"activity_id": "tx-on", "result": "pass"}
+    assert ContactComplete.from_wire(wire | {"extra": 1}) == complete
+
+
+def test_complete_refuses_an_unknown_result() -> None:
+    with pytest.raises(ValidationError):
+        ContactComplete(**REF, result="cancelled", reason="", activities=[])  # type: ignore[arg-type]
+
+
+def test_task_complete_leaves_out_failed_step_unless_set() -> None:
+    done = TaskComplete(
+        scid="101",
+        task_id="t-1",
+        activity_id="tx-on",
+        kind="template",
+        contact_id="C-101-0001",
+        contact_execution_id="ce-1",
+        result="pass",
+        reason="completed 2 steps",
+        executions=["e-1"],
+    )
+    assert "failed_step" not in done.to_wire()
+
+
+def test_alert_refuses_an_unknown_code() -> None:
+    with pytest.raises(ValidationError):
+        AlertRaise(scid="101", alert_id="a", code="other", severity="warning", message="m")  # type: ignore[arg-type]
+
+
+def test_executive_outputs_are_registered() -> None:
+    for event_type, model in (
+        (events.CONTACT_REJECT, ContactReject),
+        (events.CONTACT_START, ContactStart),
+        (events.CONTACT_COMPLETE, ContactComplete),
+        (events.TASK_COMPLETE, TaskComplete),
+        (events.ALERT_RAISE, AlertRaise),
+    ):
+        assert events.PAYLOAD_MODELS[event_type] is model
