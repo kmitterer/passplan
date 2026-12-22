@@ -28,14 +28,22 @@ MP_ACTIVITY_ADD = "mission-planning.activity.add.v1"
 SCHEDULE_TOPIC = "mission-planning.contact-schedule.v1"
 SCHEDULE_UPDATE = "mission-planning.contact-schedule.update.v1"
 
-# passplan-executive, used only by the tests expected to fail until increments 4 and 6.
+# passplan-executive (event-catalog.md §2.2 to §2.4), keyed by SCID.
 TASK_TOPIC = "passplan.task.v1"
 TASK_EXECUTE = "passplan.task.execute.v1"
+TASK_COMPLETE = "passplan.task.complete.v1"
+CONTACT_TOPIC = "passplan.contact.v1"
+CONTACT_REJECT = "passplan.contact.reject.v1"
+CONTACT_START = "passplan.contact.start.v1"
+CONTACT_STOP = "passplan.contact.stop.v1"
+CONTACT_COMPLETE = "passplan.contact.complete.v1"
+ALERT_TOPIC = "passplan.alert.v1"
+ALERT_RAISE = "passplan.alert.raise.v1"
 FORECAST_TOPIC = "passplan.forecast.v1"
 FORECAST_UPDATE = "passplan.forecast.update.v1"
 
-# Task events (design.md §6.3, event-catalog.md §2.2), keyed by SCID. passplan-executive's
-# requests are published by the tests as a stand-in from increment 3 on.
+# Task events (design.md §6.3, event-catalog.md §2.2), keyed by SCID. The command-control
+# tests publish passplan-executive's requests themselves (support/cc.py).
 TASK_CANCEL = "passplan.task.cancel.v1"
 COMMAND_CONTROL = "command-control"
 CC_TASK_TOPIC = "command-control.task.v1"

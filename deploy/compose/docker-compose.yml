@@ -81,9 +81,13 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_PASSWORD: ${PASSPLAN_EXECUTIVE_DB_PASSWORD:?set in deploy/compose/.env}
+      COMMAND_CONTROL_URL: http://command-control:8080
+      FAULTS_ENABLED: "true"
     depends_on:
       <<: *infra-ready
       postgres:
+        condition: service_healthy
+      passplan-administrator:
         condition: service_healthy
     deploy:
       resources:

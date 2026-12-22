@@ -1,0 +1,342 @@
+"""passplan-executive's read routes (design.md §2.3, §4.8) and the TC-45 fault hook."""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from typing import Annotated, Any, Literal
+
+from contracts import Arguments
+from contracts.fields import ID_PATTERN, Timestamp
+from fastapi import APIRouter, Path, Query, Request
+from pydantic import BaseModel, Field
+from service_kit import actions
+from service_kit.bodies import RequestBody
+from service_kit.outbox import OutboxRelay
+from service_kit.problem import Problem, ProblemError
+
+from passplan_executive import machines as m
+from passplan_executive.domain import ContactExecution, Spacecraft
+from passplan_executive.service import Executive
+
+log = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/v1")
+faults_router = APIRouter(prefix="/v1")
+
+NOT_READY: dict[int | str, dict[str, Any]] = {
+    503: {"model": Problem, "description": "State not loaded yet"}
+}
+ContactState = Literal["scheduled", "active", "complete", "rejected", "cancelled"]
+
+
+class Window(BaseModel):
+    start: Timestamp
+    end: Timestamp
+
+
+class ContactItem(BaseModel):
+    """One contact execution; fields without a value are left out."""
+
+    scid: str
+    contact_id: str
+    contact_execution_id: str
+    contact_type: str
+    antenna: str
+    aos: Timestamp
+    los: Timestamp
+    start_at: Timestamp
+    stop_at: Timestamp
+    state: ContactState
+    """The model's state (ContactExecutionStates), plus ``rejected`` and ``cancelled``."""
+    result: Literal["pass", "fail"] | None = None
+    reason: str | None = None
+    cancelled_at: Timestamp | None = None
+    schedule_version: int
+
+
+class ContactList(BaseModel):
+    contacts: list[ContactItem]
+
+
+class ActivityView(BaseModel):
+    """A template activity, or a dynamic activity that ran in this contact."""
+
+    activity_id: str
+    kind: Literal["template", "dynamic"]
+    procedure_id: str
+    arguments: Arguments
+    earliest_start: Timestamp | None = None
+    expected_duration_s: float | None = None
+    state: Literal["planned", "executing", "complete"]
+    result: Literal["pass", "fail", "cancelled"] | None = None
+    reason: str | None = None
+
+
+class TaskView(BaseModel):
+    task_id: str
+    activity_id: str
+    kind: Literal["template", "dynamic"]
+    procedure_id: str
+    state: Literal["starting", "running", "cancelling", "complete"]
+    """The model's TaskStates (top level)."""
+    execution_id: str
+    executions: list[str]
+    step: int
+    step_count: int | None = None
+    result: Literal["pass", "fail", "cancelled"] | None = None
+    failed_step: int | None = None
+    reason: str | None = None
+    bound: Timestamp
+    started_at: Timestamp | None = None
+    finished_at: Timestamp | None = None
+
+
+class ContactDetail(ContactItem):
+    dynamic_window: Window | None = None
+    activities: list[ActivityView]
+    tasks: list[TaskView]
+    refusals: dict[str, str] = Field(
+        default_factory=dict,
+        description="Why each dynamic activity didn't start in this contact (latest reason)",
+    )
+
+
+class SpacecraftView(BaseModel):
+    scid: str
+    passplan_mode: str
+    dynamic_list_mode: str
+    paused: bool
+    schedule_version: int | None = None
+    list_version: int | None = None
+    commanding: str
+
+
+class SpacecraftList(BaseModel):
+    spacecraft: list[SpacecraftView]
+
+
+def _executive(request: Request) -> Executive:
+    executive: Executive = request.app.state.executive
+    if not executive.ready.is_set():
+        raise ProblemError(503, "not-ready", "passplan-executive is still loading its state")
+    return executive
+
+
+def _item(c: ContactExecution) -> dict[str, Any]:
+    return {
+        "scid": c.scid,
+        "contact_id": c.contact_id,
+        "contact_execution_id": c.contact_execution_id,
+        "contact_type": c.contact_type,
+        "antenna": c.antenna,
+        "aos": c.aos,
+        "los": c.los,
+        "start_at": c.start_at,
+        "stop_at": c.stop_at,
+        "state": c.phase,
+        "result": c.result,
+        "reason": c.reason,
+        "cancelled_at": c.cancelled_at,
+        "schedule_version": c.schedule_version,
+    }
+
+
+def _detail(c: ContactExecution, sc: Spacecraft, executive: Executive) -> ContactDetail:
+    activities: list[ActivityView] = [
+        ActivityView(
+            activity_id=a.activity_id,
+            kind="template",
+            procedure_id=a.procedure_id,
+            arguments=a.arguments,
+            earliest_start=a.earliest_start,
+            expected_duration_s=a.expected_duration_s,
+            state=m.top(a.state),
+            result=a.result,
+            reason=a.reason,
+        )
+        for a in c.activities
+    ]
+    for task in c.tasks:
+        if task.kind != "dynamic":
+            continue
+        listed = sc.dynamic_activity(task.activity_id)
+        procedure = executive.catalog.procedures.get(task.procedure_id)
+        activities.append(
+            ActivityView(
+                activity_id=task.activity_id,
+                kind="dynamic",
+                procedure_id=task.procedure_id,
+                arguments=listed.arguments if listed else {},
+                expected_duration_s=procedure.expected_duration_s if procedure else None,
+                state="complete" if task.complete else "executing",
+                result=task.result,
+                reason=task.reason,
+            )
+        )
+    tasks = []
+    for task in c.tasks:
+        execution = c.executions.get(task.current_execution_id)
+        tasks.append(
+            TaskView(
+                task_id=task.task_id,
+                activity_id=task.activity_id,
+                kind=task.kind,
+                procedure_id=task.procedure_id,
+                state=m.top(task.state),
+                execution_id=task.current_execution_id,
+                executions=list(task.executions),
+                step=execution.step if execution else 0,
+                step_count=execution.step_count if execution else None,
+                result=task.result,
+                failed_step=task.failed_step,
+                reason=task.reason,
+                bound=task.bound,
+                started_at=task.started_at,
+                finished_at=task.finished_at,
+            )
+        )
+    window = (
+        Window(start=c.window_start, end=c.window_end)
+        if c.window_start is not None and c.window_end is not None
+        else None
+    )
+    return ContactDetail(
+        **_item(c),
+        dynamic_window=window,
+        activities=activities,
+        tasks=tasks,
+        refusals=dict(c.refusals),
+    )
+
+
+VIEWS: dict[str, tuple[str, ...]] = {
+    "active": ("active",),
+    "upcoming": ("scheduled",),
+    "history": ("complete",),
+}
+
+
+@router.get(
+    "/contacts",
+    response_model=ContactList,
+    response_model_exclude_none=True,
+    responses=NOT_READY,
+    summary="Contact executions: active, upcoming (scheduled) or history (complete)",
+    tags=["contacts"],
+)
+async def list_contacts(
+    request: Request,
+    view: Annotated[
+        Literal["active", "upcoming", "history"] | None,
+        Query(description="Leave out for every contact execution, rejected and cancelled too"),
+    ] = None,
+    scid: Annotated[str | None, Query(pattern=ID_PATTERN)] = None,
+    from_: Annotated[
+        datetime | None, Query(alias="from", description="AOS at or after (simulated)")
+    ] = None,
+    to: Annotated[datetime | None, Query(description="AOS before (simulated)")] = None,
+) -> dict[str, Any]:
+    executive = _executive(request)
+    phases = VIEWS.get(view) if view else None
+    fleet = [executive.fleet[scid]] if scid in executive.fleet else []
+    if scid is None:
+        fleet = list(executive.fleet.values())
+    found = [
+        c
+        for sc in fleet
+        for c in sc.contacts.values()
+        if (phases is None or c.phase in phases)
+        and (from_ is None or c.aos >= from_)
+        and (to is None or c.aos < to)
+    ]
+    newest_first = view == "history"
+    found.sort(key=lambda c: (c.aos, c.scid, c.contact_id), reverse=newest_first)
+    return {"contacts": [_item(c) for c in found]}
+
+
+@router.get(
+    "/contacts/{contact_id}",
+    response_model=ContactDetail,
+    response_model_exclude_none=True,
+    responses={404: {"model": Problem, "description": "Unknown contact"}, **NOT_READY},
+    summary="One contact execution with its activities and tasks",
+    tags=["contacts"],
+)
+async def get_contact(
+    request: Request,
+    contact_id: Annotated[str, Path(pattern=ID_PATTERN)],
+) -> ContactDetail:
+    executive = _executive(request)
+    for sc in executive.fleet.values():
+        contact = sc.by_contact_id(contact_id)
+        if contact is not None:
+            return _detail(contact, sc, executive)
+    raise ProblemError(404, "contact-not-found", f"No contact {contact_id}")
+
+
+@router.get(
+    "/spacecraft",
+    response_model=SpacecraftList,
+    response_model_exclude_none=True,
+    responses=NOT_READY,
+    summary="Every spacecraft's modes and active schedule version",
+    tags=["spacecraft"],
+)
+async def list_spacecraft(request: Request) -> SpacecraftList:
+    executive = _executive(request)
+    return SpacecraftList(
+        spacecraft=[
+            SpacecraftView(
+                scid=sc.scid,
+                passplan_mode=sc.passplan_mode,
+                dynamic_list_mode=sc.dynamic_list_mode,
+                paused=False,
+                schedule_version=sc.schedule_version,
+                list_version=sc.list_version,
+                commanding=sc.commanding,
+            )
+            for sc in sorted(executive.fleet.values(), key=lambda s: s.scid)
+        ]
+    )
+
+
+class Fault(RequestBody):
+    """A fault for TC-45: ``hold-outbox`` or ``release-outbox``."""
+
+    kind: Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class FaultResult(BaseModel):
+    kind: str
+    outbox_held: bool
+
+
+@faults_router.post(
+    "/faults",
+    response_model=FaultResult,
+    responses={422: {"model": Problem, "description": "Another kind"}},
+    summary="Hold or release the outbox relay (only with FAULTS_ENABLED=true)",
+    tags=["faults"],
+)
+async def inject_fault(request: Request, fault: Fault) -> FaultResult:
+    relay: OutboxRelay = request.app.state.relay
+    if fault.kind == "hold-outbox":
+        relay.hold()
+        action = actions.OUTBOX_HELD
+    elif fault.kind == "release-outbox":
+        relay.release()
+        action = actions.OUTBOX_RELEASED
+    else:
+        raise ProblemError(
+            422, "fault-kind-unsupported", "Only hold-outbox and release-outbox are supported"
+        )
+    log.warning(
+        "Fault injected",
+        extra={
+            "event.action": actions.FAULT_INJECTED,
+            "event.outcome": "success",
+            "details": {"kind": fault.kind, "effect": action},
+        },
+    )
+    return FaultResult(kind=fault.kind, outbox_held=relay.held)

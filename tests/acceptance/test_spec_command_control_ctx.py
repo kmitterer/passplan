@@ -15,7 +15,7 @@
   are simulated: they follow speed changes and stop while the clock is paused.
 
 `wait_for` against telemetry (old frames never verify a step) needs a spacecraft that has
-transmitted, so it is checked in test_spec_spacecraft.py and test_spec_nominal_contact.py.
+transmitted, so it is checked in test_spec_spacecraft.py and test_tc11_nominal_contact.py.
 """
 
 from __future__ import annotations

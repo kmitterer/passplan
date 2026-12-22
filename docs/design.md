@@ -246,7 +246,7 @@ executions that use it (REQ-007). 1,000 contacts must build within 5 s (REQ-008)
   value older than 10 s (simulated) counts as false.
 - **Time fit** (REQ-022): `now + expected_duration_s` must be no later than the task's bound.
 - **Approval** (REQ-023): a hazardous activity needs a granted approval.
-- **Expired load** (REQ-027): an `spc-load` whose day has started is never started.
+- **Expired load** (REQ-027): an `spc-load` whose day has ended is never started; during its day a late load is allowed (BD-54).
 
 ### 4.5 Approvals and alerts
 
@@ -266,7 +266,7 @@ executions that use it (REQ-007). 1,000 contacts must build within 5 s (REQ-008)
 | `contact-held-up` | warning | A contact's spacecraft tasks wait for an earlier contact's task to confirm its cancel (BD-90, REQ-028) |
 | `approval-missing` | warning | A hazardous activity reached its deadline without a grant |
 
-### 4.6 Persistence (ADR 0006) — *tables detailed before increment 4*
+### 4.6 Persistence (ADR 0006)
 
 PostgreSQL database `passplan_executive`, migrations with Alembic. Each state change and its
 events are written in **one transaction** with `outbox` rows; a relay publishes them and
@@ -278,6 +278,111 @@ dynamic list copies, outbox, inbox.
 On startup passplan-executive loads its state from PostgreSQL and Redis, continues each
 topic from its saved position (REQ-705), applies contact times that passed while it was down,
 and asks command-control about running executions with `GET /v1/executions/{id}` (REQ-062).
+
+**Tables** (increment 4; the builder may add columns and indexes, and prompts and approvals
+get their tables in increment 6). Times are `timestamptz` in simulated time; documents are
+`jsonb`; IDs are text.
+
+| Table | Key | Main columns |
+|---|---|---|
+| `contact_execution` | `contact_execution_id` (UUID); unique (`scid`, `contact_id`) | scid, contact_id, schedule_version, contact_type, antenna, aos, los, start_at (AOS − 2 min), stop_at (LOS + 2 min), state (model names), result, reason, held |
+| `activity` | `activity_id` | contact_execution_id, kind (`template`/`dynamic`), procedure_id, arguments, position, earliest_start, expected_duration_s, bound, constraints, hazardous, state, result, reason |
+| `task` | `task_id` | activity_id, scid, state, current_execution_id, result, failed_step, reason |
+| `task_execution` | `execution_id` | task_id, state, step, step_count, result, message, last_progress_at (real and simulated), started_at, finished_at |
+| `spacecraft` | `scid` | passplan_mode, dynamic_list_mode, paused, schedule_version, telemetry (name → value and `sampled_at`) |
+| `procedure`, `template` | ID / contact type | document, retired |
+| `dynamic_list` | `scid` | version, activities (ordered) |
+| `outbox` | `id` (bigserial) | event_id, topic, key, type, data, created_at, sent_at |
+| `inbox` | `event_id` | topic, handled_at |
+
+The outbox relay publishes unsent rows in `id` order and marks them sent. Without a pending
+row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
+[redis-keys.md §3](redis-keys.md); PostgreSQL stays the source of truth.
+
+### 4.8 What increment 4 covers
+
+- **In:** §4.2 in full; §4.3 except the watchdog and prompts; §4.4 scope, constraints and
+  time fit; alerts `contact-rejected`, `template-missing` and `activity-invalid`; outbox,
+  inbox and the Redis cache; startup that reloads state and reconciles with
+  `GET /v1/executions/{id}`; the read routes `GET /v1/contacts`, `GET /v1/contacts/{id}` and
+  `GET /v1/spacecraft`; `passplan.activity.complete`.
+- **Increment 5** (TC-41 needs them): forecasts (REQ-055, REQ-056, `GET
+  /v1/spacecraft/{scid}/forecast`, `passplan.forecast.update`); publishing
+  `passplan.task.prompt` for a `command-control.task.prompt`; the watchdog (`task.stall`,
+  `task.recover`).
+- **Increment 6:** prompt responses and retry, hold, manual mode, pause, approvals, roles,
+  `spc-load` checks, contact requests, operator-action records and every operator
+  `POST`/`PUT` route. Until increment 5 a `command-control.task.prompt` is logged and the
+  task waits for its bound.
+- **Settled with the verifier (phase 1):**
+  - `GET /v1/contacts?view=&scid=&from=&to=` returns `{"contacts": [...]}`; each item has
+    `scid`, `contact_id`, `contact_execution_id`, `contact_type`, `antenna`, `aos`, `los`,
+    `start_at`, `stop_at`, `state` (the model's state names, plus `rejected` and
+    `cancelled`), `result`, `reason`. `GET /v1/contacts/{contact_id}` adds `dynamic_window`
+    `{start, end}`, `activities` (`activity_id`, `kind`, `procedure_id`, `arguments`,
+    `earliest_start`, `expected_duration_s`, `state`, `result`, `reason`) and `tasks`.
+    `upcoming` is every `scheduled` contact, `from`/`to` filter on AOS.
+  - Schedules for any valid SCID are accepted; a new spacecraft starts in the automated
+    modes.
+  - A contact left out of a new schedule stays readable with state `cancelled`, `reason`
+    `schedule-replaced` and `cancelled_at`; it leaves `upcoming` (REQ-060's time, actor and
+    reason, without an event, BD-82).
+  - Time fit uses REQ-022's margin of 5 s: `now + expected_duration_s + 5 s ≤ bound`.
+  - LOS-phase template activities start no earlier than the end of the dynamic window.
+  - Of two overlapping contacts the later AOS is rejected (BD-09).
+  - Telemetry age is measured from the report's `sampled_at`.
+  - The outbox hold is not saved: a restarted passplan-executive publishes its pending rows.
+  - `tx-on` has no constraint (no telemetry is fresh before the transmitter is on);
+    `health-check` carries `battery_soc >= 20` instead.
+- **Settled with the builder:** procedures and templates are not stored in PostgreSQL;
+  passplan-executive reads their compacted topics from the start on every start-up and is
+  ready once it has caught up (the `procedure` and `template` tables above are dropped).
+  Telemetry is kept in Redis and memory, not PostgreSQL. A missing value counts as false.
+  Until increment 6 a hazardous activity is refused with `approval-missing`. A rejected or
+  cancelled contact that comes back in a later schedule gets a new contact execution. A
+  contact passes when every template activity and every task passed and at least one task
+  ran (or the template is empty). Contact times that passed while passplan-executive was down
+  are applied at the first evaluation. Without `view`, `GET /v1/contacts` lists every contact;
+  `history` lists complete ones, newest first.
+- **Fault hook for TC-45:** `POST /v1/faults` with `{"kind": "hold-outbox"}` stops the outbox
+  relay from publishing (rows still commit), and `{"kind": "release-outbox"}` starts it again;
+  422 for another kind. The route exists only when `FAULTS_ENABLED=true`, which the Compose
+  demo sets. The test holds the outbox, makes a change, kills the container, starts it, and
+  checks each event is published exactly once.
+- The stand-in for passplan-executive in the acceptance tests is removed; the Nominal contact
+  is run by passplan-executive (TC-11).
+
+### 4.9 Operator requests (increment 6)
+
+- Every operator `POST`/`PUT` of §2.3 answers **200** with the resulting state of what it
+  changed (the contact, task, prompt, approval or the spacecraft list), **403** problem for a
+  role that may not do it (REQ-054), **404** for an unknown ID, and **409** problem when the
+  request is refused by a rule, with `detail` giving the reason code (for example
+  `held`, `does-not-fit`, `constraint-false`, `approval-missing`, `cancel-pending`,
+  `not-running`, `another-contact-commanding`, `expired-load`). Codes are listed in
+  `docs/logging.md`. A refused request changes nothing.
+- Each accepted request publishes one `passplan.operator-action.record` per spacecraft
+  (REQ-063); a refused one is logged only.
+- An `Idempotency-Key` makes a repeated request return the first answer.
+
+- **Settled with the verifier (increment 6, phase 1):** request bodies, read shapes, reason
+  codes, record fields, fault semantics and UI names are those in
+  `tests/acceptance/support/operator.py`, `support/faults.py` and `support/ui.py`
+  (`ASSUMED`). In short: respond `{"response": "retry"|"cancel", "reason"?}`; mode
+  `{"scids", "mode": "manual"|"automated", "reason"?}`; pause and resume `{"scids",
+  "reason"?}`; others `{"reason"?}`. A 409's `detail` starts with its code. Records carry
+  `scid`, `action`, `actor` (`X-Demo-User`), `reason`, and `selection_id` for a selection.
+  An operator start is evaluated by the pre-start checks in any mode; `expired-load` wins
+  over `held`, and `another-contact-commanding` over the rest. A dynamic activity started by
+  an operator must still be inside the dynamic window. `contact-held-up` may come at once.
+  `contact.request` is sent once per at-risk load, `window_start` about the request time and
+  `window_end` the load's day start. An expired load is left out of the forecast entirely.
+  `approval.request` goes at `contact.start` − 15 min with `deadline` the earliest start.
+  `contact.complete` lists activities cancelled during a hold, and a skipped contact's, as
+  `cancelled` (reason `paused` for skipped). `task.complete.executions` is a count. Several
+  pending faults may apply to one execution; `fail-step` doesn't perform the step;
+  `ignore-cancel` lets the script run to its natural end and report its real result; a
+  `prompt` fault applies to the next execution only.
 
 ### 4.7 Scaling
 
@@ -474,9 +579,9 @@ faults: []                     # increment 7
 | Procedure | Scope | Expected (s) | Hazardous | Constraints | Used by | Steps (`STEPS`) | Typical run (s) |
 |---|---|---|---|---|---|---|---|
 | `gep-check` | ground | 10 | no | | templates | `GEP_CHECK`; `gep_ready == true` (8 s) | 5 |
-| `tx-on` | spacecraft | 20 | no | `battery_soc >= 20` | nominal, blind-acquisition | `TX_ON`; `tx_state == 'on'` (10 s) | 7 |
+| `tx-on` | spacecraft | 20 | no | none (no fresh telemetry before the transmitter is on) | nominal, blind-acquisition | `TX_ON`; `tx_state == 'on'` (10 s) | 7 |
 | `no-operation` | spacecraft | 10 | no | | templates | `NOOP` | 0 to 2 |
-| `health-check` | spacecraft | 20 | no | | templates | `battery_soc >= 10`; `safe_mode == false`; `temperature_c < 50`; `storage_used_pct < 95` (8 s each) | 2 to 8 |
+| `health-check` | spacecraft | 20 | no | `battery_soc >= 20` | templates | `battery_soc >= 10`; `safe_mode == false`; `temperature_c < 50`; `storage_used_pct < 95` (8 s each) | 2 to 8 |
 | `tx-off` | spacecraft | 15 | no | | nominal, blind-acquisition | `TX_OFF`; `tx_state == 'off'` (10 s) | 3 |
 | `archive-telemetry` | ground | 20 | no | | templates | `ARCHIVE_TELEMETRY`; `archive_done == true` (15 s) | 10 |
 | `spc-load` | spacecraft | 60 | no | `battery_soc >= 30` | daily load (dynamic) | `LOAD_SPC`; `schedule_version == <argument>` (45 s) | 30 |
@@ -563,8 +668,10 @@ every timeout.
     It uplinks {load_date, schedule_version, contact_count}.
 - `await ctx.wait_for(condition, timeout_s)`: one step. The condition uses the constraint
   grammar of §4.4 (`contracts.constraints`). It is checked against the execution's ground
-  values and the telemetry of frames **sampled at or after the step began**, so an old value
-  never verifies a step. A name with no such value doesn't hold. The step is verified as soon
+  values and the telemetry of frames **sampled at or after the start of the execution's
+  latest `send` step** (or of this step if none was sent), so a value from before the command
+  never verifies it, and the frame a command causes is not missed when the ack arrives late
+  (issue #24). A name with no such value doesn't hold. The step is verified as soon
   as the condition holds, and fails with `condition not met within <t> s` at the timeout, or
   `invalid condition` if it doesn't parse.
 - `await ctx.prompt(text)`: not a step. Publishes `task.prompt` and moves the execution to
@@ -702,9 +809,33 @@ from the offsets saved in Redis (ADR 0008).
   when passplan-executive runs contacts itself. Tests that move the clock far must stay within
   the scenario's three days of visibilities.
 
+### 6.7 Faults (increment 6 on demand, increment 7 from the scenario)
+
+Every emulator's `POST /v1/faults` takes `{"kind": ..., ...}` and answers 202 with
+`{fault_id, kind}`; an unknown kind or a missing or bad field is 422; `{"kind": "clear"}`
+removes the pending faults of that emulator. Faults are kept in memory only (a restart
+clears them) and each applies once unless it has `count`.
+
+| Emulator | Kind | Fields | Effect |
+|---|---|---|---|
+| command-control | `fail-step` | scid, procedure_id, step | The next execution of that procedure for that spacecraft fails at `step` with `injected failure at step <k>` |
+| command-control | `prompt` | scid, procedure_id, step, text | At `step` the execution prompts with `text` instead of going on (and never returns, like `ctx.prompt`) |
+| command-control | `stall` | scid, procedure_id, phase (`begin`, `advance`, `finish`), seconds | `task.begin`, the next `task.advance`, or `task.finish` is held back `seconds` (simulated) |
+| command-control | `overrun` | scid, procedure_id, seconds | The execution runs `seconds` (simulated) longer before it finishes |
+| command-control | `ignore-cancel` | scid, procedure_id | The execution never confirms a cancel: it publishes no `task.finish` after `task.cancel` |
+| ground | `no-link` | scid, contact_id | The link never comes up for that contact: no `signal.acquire`, RF dropped |
+| ground | `drop-early` | scid, contact_id, seconds_before_los | The link goes down that long before LOS: `signal.lose` then |
+| ground | `late-aos` | scid, contact_id, seconds | The link comes up that long after AOS |
+| spacecraft | `reject-command` | scid, command, reason | The next command of that name is rejected with `reason` |
+| spacecraft | `set-telemetry` | scid, values{} | As in §6.4 |
+
+Faults that name a procedure apply to that procedure's next execution for that spacecraft
+(after the fault is accepted). The scenario's `faults:` list (increment 7) holds the same
+bodies with an `at` time and the emulator's name; sim-clock's scenario runner posts them.
+
 ---
 
-## 7. passplan-ui (ADR 0011) — *details before increment 5*
+## 7. passplan-ui (ADR 0011)
 
 FastAPI, Jinja2 templates and HTMX (vendored in the repository), one CSS file and a few lines
 of JavaScript for countdowns, which run in the browser from LOS and the clock anchor. It
@@ -715,6 +846,58 @@ doesn't have, and sends the operator's requests to them.
 Four screens: **active contacts** (all, without selection, with prompts, approvals and
 alerts), **upcoming contacts** (forecast on opening one, marked as predicted), **one
 spacecraft's dynamic list** (edit, modes), and **history**.
+
+### 7.1 Screens and updates (increment 5)
+
+Keep it plain: server-rendered tables, no client framework, readable on a laptop screen and
+a projector. HTMX and its SSE extension are vendored under `apps/passplan-ui/static/`, pinned
+by version with their SHA-256 in a comment, from the projects' official releases.
+
+- **Layout.** Every page has a header with the simulated time and speed (ticking in the
+  browser from the clock anchor, paused when the clock is), the demo user and role picker
+  (a free user name and a role, `operator` or `ops-lead`, kept in cookies and sent as
+  `X-Demo-User` / `X-Demo-Role`), links to the four screens, and the count of open prompts
+  and alerts.
+- **Active** (`/`, the default): one panel per active contact, all of them, no selection
+  (REQ-051). Each shows SCID, contact ID, antenna, contact window, scheduled AOS and LOS,
+  ground AOS and LOS when known, a countdown to LOS, held, and a table of tasks: activity,
+  procedure, kind (template or dynamic), state, step k of N, result, reason, stalled. The
+  running task is highlighted. An open prompt shows its text. Below: the latest alerts.
+- **Upcoming** (`/upcoming?scid=&from=&to=`, default the next 24 h): contacts by AOS, with
+  antenna, AOS, LOS, contact type, and rejected ones with their reason. Opening one
+  (`/upcoming/{contact_id}`) loads its forecast then, never before (TC-42): template
+  activities with predicted start and end, and the dynamic activities projected into the
+  dynamic window, in a visibly different style (italic, tinted, labelled "dynamic"). The
+  whole forecast panel is labelled **Predicted** and uses a dashed border; as-run results
+  never appear in it (REQ-056).
+- **Spacecraft** (`/spacecraft/{scid}`): its dynamic list in order, PassplanMode,
+  DynamicListMode and the `schedule_version` the spacecraft reports (Mission Planning's
+  contact-schedule version is shown separately). From increment 6 it has list edits and
+  pause and mode buttons for a selection of spacecraft (§4.9). Buttons are never hidden:
+  a refused request shows the problem's status and `detail`.
+- **History** (`/history?scid=`): completed contacts newest first with grade; opening one
+  shows every task's result and reason (REQ-052). passplan-executive keeps completed contacts
+  for 7 simulated days and then deletes them.
+- **Live updates** (REQ-053, within 1 s real): passplan-ui's consumers update Redis
+  ([redis-keys.md §4](redis-keys.md)) and send an SSE event named after the fragment that
+  changed (`contact-{contact_id}`, `contacts-active`, `alerts`, `clock`). The page's HTMX
+  elements reload that fragment on the event. A browser that reconnects reloads the page.
+- **Loading.** On start, and on a cache miss, passplan-ui reads passplan-executive's API and
+  then follows events. Pages render from Redis.
+- **Settled with the verifier (increment 5, phase 1):** routes, element ids, `data-`
+  attributes and SSE event names are those in `tests/acceptance/support/ui.py` (`ASSUMED`):
+  task changes go on `contact-{contact_id}`; a contact leaves `/` on `contact.complete`;
+  booleans are `"true"`/`"false"`; times are RFC 3339 with milliseconds. passplan-executive's
+  `GET /v1/contacts/{id}` adds `los_remaining_s`. Forecasts: a template activity starts at
+  max(earliest start, previous projected end) and ends `expected_duration_s` later; dynamic
+  activities follow in list order inside the dynamic window; an activity that won't fit has a
+  `reason` instead of times; `computed_at` is simulated time; `GET
+  /v1/spacecraft/{scid}/forecast` returns the latest forecast event's body. The watchdog doesn't
+  run while a task is prompting; `since` is the last progress (or `task.execute`); a stalled
+  task that completes or is cancelled gets no `recover`. Prompts are published only for the
+  task's current execution. `view=history` lists complete contacts, newest first.
+- **Tests** check the HTML over HTTP and the SSE stream; no browser is needed. Elements carry
+  stable `id` and `data-` attributes (state, kind, predicted) for this.
 
 ---
 
@@ -804,7 +987,8 @@ spacecraft's dynamic list** (edit, modes), and **history**.
 Kustomize base plus `dev` and `prod` overlays under `deploy/k8s/`: Deployment (replicas 1,
 `Recreate`) with probes, resources and securityContext; Service; ConfigMap; Secret reference;
 PodDisruptionBudget; NetworkPolicy (default deny); ServiceAccount without RBAC; standard
-labels. Checked on a local kind cluster (TC-61). The emulators are Compose-only.
+labels. The emulators are Compose-only. **Deferred to v2** (owner, 2026-12-22, BD-100):
+the manifests and the kind check (TC-61) are not part of v1.
 
 ---
 
@@ -869,17 +1053,15 @@ cases and all earlier ones passing ([ways-of-working.md](ways-of-working.md)).
 | 2 | **Reference data and planning input.** passplan-administrator: content, catalog events, dynamic lists. mission-planning: scenario, visibilities, schedules, `activity.add`, load files. Demo content. OpenAPI documents exported to `api/` | TC-08 and TC-09 for passplan-administrator's part; TC-06 for the catalog side |
 | 3 | **Emulated execution.** command-control's procedure runner, spacecraft, ground and the RF path (§6.3 to §6.5); the demo procedures and Nominal template | No TC of its own: spec tests of §6.3 to §6.5 driven by `task.execute` directly (begin, advance, prompt, finish, cancel), and one Nominal contact run by a stand-in for passplan-executive |
 | 4 | **passplan-executive core.** Contact building, overlap rejection, contact window, template and dynamic tasks, bounds, grading, outbox, inbox, Redis cache | TC-01 to TC-05, TC-10, TC-11 to TC-17, TC-21, TC-45, TC-48 |
-| 5 | **UI.** The four screens with live updates and the operator's requests | TC-41, TC-42, TC-43 |
-| 6 | **The rest of the behavior.** Prompts and retry, watchdog, hold, manual mode, pause, approvals and roles, `spc-load` and contact requests, alerts, forecasts, operator-action records | TC-06, TC-07, TC-18 to TC-20, TC-22 to TC-40 |
-| 7 | **Hardening.** Restarts and Redis, scenarios and faults, clock-speed changes, memory, Kubernetes on kind | TC-44, TC-46, TC-47, TC-49, TC-51, TC-52, TC-56, TC-59, TC-61, TC-62 |
+| 5 | **UI and forecasts.** The four screens with live updates, read-only; forecasts, prompt publication and the watchdog in passplan-executive (§4.8, §7.1) | TC-07, TC-41, TC-42, TC-43 |
+| 6 | **The rest of the behavior.** command-control's "never begins" and "never confirms a cancel" faults; prompt responses and retry, hold, manual mode, pause, approvals and roles, `spc-load` and contact requests, the remaining alerts, operator-action records, and their UI buttons | TC-06, TC-18 to TC-20, TC-22 to TC-40 |
+| 7 | **Hardening.** Restarts and Redis, scenarios and faults, clock-speed changes, memory | TC-44, TC-46, TC-47, TC-49, TC-51, TC-52, TC-56, TC-59, TC-62 |
 
-TC-57, TC-58 and TC-60 are deferred (BD-93, BD-94).
+TC-57, TC-58 and TC-60 are deferred (BD-93, BD-94), and TC-61 with Kubernetes (BD-100).
 
 ---
 
 ## 14. Open items
 
-- passplan-executive's tables (§4.6) and the UI (§7) are detailed before the increment that
-  needs them. Emulator faults (§6) are detailed before increment 7.
-- Verification cases in `model/verification.sysml` are added for each requirement as its
-  test lands.
+- `model/verification.sysml` has one verification case per active test case; keep it in
+  step with `docs/test-cases.md`.

@@ -5,8 +5,11 @@ contact is unchanged.
 
 Increment 2 has the catalog side (design.md §13): passplan-administrator publishes the
 change and the retirement within 5 s (real) of the file change, and its API reflects them in
-the same time. passplan-executive's part needs increments 4 and 6, so that test is marked
-`xfail(strict=True)`: it must fail until then, and passing early is reported as a failure.
+the same time. Increment 4 has passplan-executive's checks (design.md §4.2, §4.8): upcoming
+contacts rebuilt, activities naming the retired procedure marked invalid with an
+`activity-invalid` alert, the active contact left as it is. The re-forecast needs
+increment 6 (forecasts, design.md §4.8), so that test is marked `xfail(strict=True)`: it
+must fail until then, and passing early is reported as a failure.
 
 How the 5 s is measured: from the moment the change is complete on disk (one atomic rename
 into the mounted `content/` folder, support/content.py) to the moment the event reaches a
@@ -22,12 +25,14 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
+from datetime import timedelta
 from typing import Any
 
 import pytest
 import yaml
 
-from support import admin, checks, content, kafka, lists, names, simtime
+from support import admin, checks, content, kafka, lists, names, rf, simtime
+from support import executive as ex
 from support import http as web
 
 pytestmark = [pytest.mark.tc("TC-06")]
@@ -205,14 +210,148 @@ def test_tc06_retired_procedure_is_published_and_withdrawn_within_5s(
 
 
 # ---------------------------------------------------------------------------------------------
-# passplan-executive's part: increments 4 and 6.
+# passplan-executive's part, increment 4: checked again and marked invalid.
+# ---------------------------------------------------------------------------------------------
+
+REBUILT_WITHIN_S = 5.0  # TC-06, real, from the change on disk
+MOVED_ARCHIVE_S = -20  # archive-telemetry from LOS to LOS - 20 s in version 2
+
+
+def _earliest(detail: dict[str, Any] | None, activity_id: str) -> Any:
+    for a in (detail or {}).get("activities") or []:
+        if a.get("activity_id") == activity_id:
+            return a.get("earliest_start")
+    return None
+
+
+@pytest.mark.req("REQ-007")
+def test_tc06_executive_rebuilds_upcoming_marks_invalid_and_keeps_active_contact(
+    stack_ready: None,
+    at_10x: None,
+    ex_templates: list[str],
+    standins: list[rf.StandIn],
+    list_cleanup: list[tuple[str, str]],
+    report: list[str],
+) -> None:
+    """Stand-in: a spacecraft of the tests' own (support/rf.py) with contact A, active, and
+    contact B, an hour ahead, both of a template of the tests' own (support/executive.py):
+    `gep-check` at AOS - 30 s, `r1` at AOS + 30 s using a procedure of the test's own, and
+    `archive-telemetry` at LOS. The spacecraft's list holds `dr`, using the same procedure.
+
+    Once A is active (before its dynamic window), version 2 of the template moves
+    `archive-telemetry` to LOS - 20 s and the procedure is retired (its folder removed),
+    both at once. Within 5 s (real) of that:
+    - B shows `archive-telemetry` at its LOS - 20 s (rebuilt, REQ-007);
+    - `activity-invalid` alerts name B's `r1` and the listed `dr` (design.md §4.5);
+    - A still shows `archive-telemetry` at its LOS (an active contact isn't rebuilt).
+    Then A runs to its end: `dr` never starts, and A's `archive-telemetry` starts at LOS."""
+    pid = content.new_id("ex-retire")
+    content.write_procedure(
+        pid, content.procedure_meta(pid, scope="spacecraft", expected_duration_s=10)
+    )
+    try:
+        deadline = time.monotonic() + ex.PUBLISHED_WITHIN_S
+        while admin.get(f"/v1/procedures/{pid}").status_code != 200:
+            assert time.monotonic() < deadline, f"procedure {pid} not served"
+            time.sleep(0.5)
+        time.sleep(ex.SETTLE_REAL_S)
+        t = ex.add_template(
+            ex_templates,
+            "tc06",
+            [
+                ex.Act("gep-check", "gep-check", "aos", -30),
+                ex.Act("r1", pid, "aos", 30),
+                ex.Act("archive-telemetry", "archive-telemetry", "los", 0),
+            ],
+        )
+        s = rf.StandIn("tc06")
+        standins.append(s)
+        dr = ex.add_dynamic(s.scid, pid, {}, list_cleanup)
+        ex.wait_listed(s.scid, [dr])
+        a = ex.soon(s, t, 240)
+        b_aos = simtime.now() + timedelta(hours=1)
+        b = s.contact(b_aos, b_aos + timedelta(minutes=8), contact_type=t.contact_type)
+        problems: list[str] = []
+        with kafka.Tap(*ex.TOPICS) as tap:
+            seen = ex.Seen(tap, s.scid)
+            s.publish([a, b])
+            assert seen.wait(names.CONTACT_START, simtime.real_s(60), contact_id=a.contact_id), (
+                f"no contact.start for {a.contact_id}"
+            )
+            v2 = ex.Template(
+                t.contact_type,
+                [
+                    *[x for x in t.acts if x.activity_id != "archive-telemetry"],
+                    ex.Act("archive-telemetry", "archive-telemetry", "los", MOVED_ARCHIVE_S),
+                ],
+                t.window,
+                version=2,
+            )
+            content.write_template(v2.contact_type, v2.body())
+            content.remove_procedure(pid)
+            changed = time.monotonic()
+
+            want_b = simtime.fmt(v2.act("archive-telemetry").at(b))
+
+            def rebuilt(x: dict | None) -> bool:
+                got = _earliest(x, "archive-telemetry")
+                return got is not None and simtime.parse(str(got)) == simtime.parse(want_b)
+
+            ok, body_b = ex.wait_contact(b.contact_id, rebuilt, REBUILT_WITHIN_S)
+            if ok:
+                report.append(f"TC-06 B rebuilt after {time.monotonic() - changed:.2f} s real")
+            else:
+                problems.append(
+                    f"B: archive-telemetry at {_earliest(body_b, 'archive-telemetry')!r} 5 s "
+                    f"after the change, expected {want_b}"
+                )
+            for what, pred in (
+                (
+                    "B's r1",
+                    lambda r: (
+                        ex.refs(r).get("activity_id") == "r1"
+                        and ex.refs(r).get("contact_id") == b.contact_id
+                    ),
+                ),
+                ("the listed dr", lambda r: ex.refs(r).get("activity_id") == dr),
+            ):
+                left = max(changed + REBUILT_WITHIN_S - time.monotonic(), 0.0)
+                found = tap.first(
+                    lambda r, pred=pred: (
+                        r.key == s.scid
+                        and r.type == names.ALERT_RAISE
+                        and r.data.get("code") == "activity-invalid"
+                        and pred(r)
+                    ),
+                    left,
+                )
+                if found is None:
+                    problems.append(f"no activity-invalid alert for {what} within 5 s")
+            body_a = ex.contact(a.contact_id)
+            got_a = _earliest(body_a, "archive-telemetry")
+            if got_a is None or simtime.parse(str(got_a)) != a.los:
+                problems.append(f"A (active): archive-telemetry now at {got_a!r}, expected LOS")
+            ex.run_past(a)
+            ce_id, p = ex.lifecycle_problems(seen, a)
+            problems += p
+            if ce_id:
+                if seen.execute_of(ce_id, dr):
+                    problems.append("dr (retired procedure) was started")
+                arch = seen.execute_of(ce_id, "archive-telemetry")
+                problems += ex.near(arch[0] if arch else None, a.los, "A: archive-telemetry")
+    finally:
+        content.remove_procedure(pid)
+    assert not problems, "\n".join(problems)
+
+
+# ---------------------------------------------------------------------------------------------
+# passplan-executive's part, increment 6: the re-forecast.
 #
-# The shapes of passplan-executive's answers (contact list items, contact detail, forecast) are
-# detailed before increment 4 (design.md §4, §14). This test follows event-catalog.md §2.4
+# This test follows event-catalog.md §2.4
 # (`passplan.forecast.update.v1`: contacts[contact_id, activities[activity_id, kind,
 # projected_start, projected_end, or why it won't fit]]) and design.md §2.3's routes, and must
-# be reviewed against those details when they are written. In increment 2 it fails at its
-# first request (no upcoming contacts from passplan-executive), before it changes anything.
+# be reviewed against those details when they are written. Until increment 6 it fails at the
+# forecast route, before it changes anything.
 # It changes the tracked `content/templates/nominal.yaml` (tx-off from LOS - 30 s to LOS - 40 s)
 # and always puts the original bytes back (support/content.py backups).
 # ---------------------------------------------------------------------------------------------
@@ -250,7 +389,7 @@ def _template_part(detail: dict[str, Any]) -> list[dict[str, Any]]:
 @pytest.mark.req("REQ-007")
 @pytest.mark.xfail(
     strict=True,
-    reason="increment 4/6: passplan-executive re-validates and re-forecasts (design.md §13)",
+    reason="increment 6: passplan-executive's forecasts (design.md §4.8)",
 )
 def test_tc06_executive_revalidates_upcoming_and_keeps_active_contact(
     content_guard: None,
@@ -264,6 +403,14 @@ def test_tc06_executive_revalidates_upcoming_and_keeps_active_contact(
     scid, target_id = str(target["scid"]), target["contact_id"]
     active_id = active[0]["contact_id"]
     active_before = _template_part(_contact_detail(active_id))
+    # Before anything is changed: without forecasts (increment 6) the test would change the
+    # demo's nominal template for nothing, and passplan-executive would rebuild every
+    # upcoming contact twice.
+    with web.client(EXECUTIVE) as c:
+        forecast = c.get(f"/v1/spacecraft/{scid}/forecast")
+    assert forecast.status_code == 200, (
+        f"GET /v1/spacecraft/{scid}/forecast: HTTP {forecast.status_code}"
+    )
 
     pid = content.new_id("proc")
     added: str | None = None

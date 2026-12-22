@@ -134,6 +134,7 @@ This is the consolidated record. Each decision `BD-nn` names the questions it co
 | BD-97 | **Procedures run inside the command-control emulator,** which may mock much of it in v1: the Python procedures run, but what they command and measure is simulated. | User, 2026-12-21 |
 | BD-98 | **The contact executor runs inside passplan-executive.** It decides what starts and when, and grades the contact. The procedures run in command-control (BD-97). There are no separate workers in v1. Closes O-3. | User, 2026-12-21 |
 | BD-99 | **Clock speeds of 1x to 30x.** 30x is the maximum used and tested; it was 60x. At 60x the emulated RF path, the telemetry and the clock needed Kafka delays of a few tens of milliseconds at most, which costs CPU on a laptop. Amends BD-94. | User, 2026-12-22 |
+| BD-100 | **Kubernetes is v2.** passplan v1 runs under Docker Compose only; the Kubernetes manifests and the kind check (TC-61) move to v2. | User, 2026-12-22 |
 
 ## Assumptions added while consolidating
 
