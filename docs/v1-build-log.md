@@ -24,7 +24,11 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | D-6 | 4 | Read-route shapes, `upcoming`, unknown SCIDs, cancelled contacts kept readable, 5 s time-fit margin, LOS phase after the window, outbox hold not saved | design.md §4.8 |
 | D-7 | 4 | The demo `tx-on` loses its `battery_soc >= 20` constraint, which moves to `health-check`: before the transmitter is on, no telemetry is fresh, so `tx-on` could never start | content, design.md §6.2 |
 | D-8 | 4 | Accepted builder deviations: catalog read from compacted topics instead of PostgreSQL; telemetry in Redis; hazardous activities refused until increment 6; grading rule; contacts that come back get a new execution | design.md §4.8 |
+| D-9 | 5 | UI names (routes, ids, data attributes, SSE events) fixed as the verifier proposed; forecast projection rules; watchdog details | design.md §7.1 |
+| D-10 | 6 | command-control's "never begins" and "never confirms a cancel" faults come in increment 6, because TC-22 and TC-25 need them | design.md §13 |
 
 ## Test case corrections
 
-None yet.
+| TC | Change | Why |
+|---|---|---|
+| TC-43 | "A contact that completed 6 days ago" became "contacts that completed earlier in the run"; the 7-day retention moved to a unit test of the purge rule | Six simulated days take 4.8 h real at 30x, the scenario has 3 days of visibilities, and the clock can't jump |
