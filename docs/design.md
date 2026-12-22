@@ -95,7 +95,7 @@ and `GET /v1/clock`.
 | **passplan-executive** (operator API) | `GET /v1/contacts?view=active\|upcoming\|history&scid=&from=&to=`; `GET /v1/contacts/{contact_id}` (activities, tasks, prompts, approvals); `GET /v1/spacecraft` (modes, pause, active `schedule_version`); `GET /v1/spacecraft/{scid}/forecast`; `POST /v1/contacts/{contact_id}/hold` and `/resume`; `POST /v1/contacts/{contact_id}/activities/{activity_id}/start` and `/cancel`; `POST /v1/prompts/{prompt_id}/respond` (`retry` or `cancel`); `POST /v1/approvals/{approval_id}/grant` and `/deny`; `POST /v1/selections/pause` and `/resume`; `PUT /v1/selections/dynamic-list-mode` |
 | **passplan-administrator** | `GET /v1/procedures`, `GET /v1/procedures/{procedure_id}`, `GET /v1/procedures/{procedure_id}/script`; `GET /v1/templates`, `GET /v1/templates/{contact_type}`; `GET /v1/spacecraft/{scid}/dynamic-list`; `POST /v1/spacecraft/{scid}/dynamic-list/activities` (add, with optional position); `DELETE /v1/spacecraft/{scid}/dynamic-list/activities/{activity_id}`; `POST /v1/spacecraft/{scid}/dynamic-list/activities/{activity_id}/move` |
 | **passplan-ui** | The HTML pages and their HTMX fragments (§7); `GET /events` (server-sent events to the browser) |
-| **sim-clock** | `PUT /v1/clock` (`speed` 0 < s ≤ 60, `paused`); `POST /v1/scenario/start` |
+| **sim-clock** | `PUT /v1/clock` (`speed` 0 < s ≤ 30, `paused`); `POST /v1/scenario/start` |
 | **command-control** | `GET /v1/executions/{execution_id}` (used when passplan-executive restarts, REQ-062); `POST /v1/faults` |
 | **mission-planning**, **ground**, **spacecraft** | `POST /v1/faults` (on-demand fault injection, REQ-704) |
 
@@ -141,8 +141,8 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
 - The `simclock` library gives `now()` and **timers in simulated time**. A timer becomes a
   wall-clock delay, and every timer is re-armed when a new anchor arrives. Nothing in the
   applications calls `datetime.now()` for simulated time; a lint rule enforces it.
-- **Speed:** `PUT /v1/clock` accepts 0 < s ≤ 60 and refuses anything else with 422. Tests
-  use 1x to 60x (BD-94).
+- **Speed:** `PUT /v1/clock` accepts 0 < s ≤ 30 and refuses anything else with 422. Tests
+  use 1x to 30x (BD-94, BD-99).
 - **Pause:** the pause anchor carries the frozen time as `sim_epoch` and the moment of
   pausing as `wall_anchor`, so while paused every application shows exactly `sim_epoch`.
 - **A change takes effect 250 ms (real) after it is made** (#17). For every anchor after the
@@ -150,7 +150,7 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
   at that moment by the current anchor. Each application keeps the current anchor until
   `wall_anchor` and then switches, so all switch at the same instant although the event
   reaches them up to tens of milliseconds apart. Without this, an anchor arriving 80 ms late
-  at 60x moves a timer by almost 5 s simulated. `PUT /v1/clock` returns the new anchor;
+  at 30x moves a timer by more than 2 s simulated. `PUT /v1/clock` returns the new anchor;
   `GET /v1/clock` shows the old speed until it takes effect. A `PUT` that asks for the speed and pause
   state already in the latest anchor changes nothing: it returns that anchor and publishes
   nothing.
@@ -671,8 +671,8 @@ from the offsets saved in Redis (ADR 0008).
   repeated `THRUSTER_BURN` lowers the battery once, when the last burn completes.
 - **A late acquire** carries the time ground learned of the contact; a normal one carries the
   AOS. `signal.lose` likewise carries the LOS, or the time the contact was dropped.
-- **Clock skew at 60x:** every container takes wall time from the same Docker VM clock, and
-  TC-50 measured spreads under 1 ms, so the 2 s tolerance holds at 60x. A failure there is a
+- **Clock skew at 30x:** every container takes wall time from the same Docker VM clock, and
+  TC-50 measured spreads under 1 ms, so the 2 s tolerance holds at 30x. A failure there is a
   finding.
 - **Script exceptions** include `BaseException` subclasses other than command-control's
   own cancel: `SystemExit`, `KeyboardInterrupt` and the like finish the execution as
@@ -686,13 +686,13 @@ from the offsets saved in Redis (ADR 0008).
 - **A message that isn't a CloudEvent** is logged at `warn` with `event-ignored` and
   skipped, in every application; `event-rejected` is for a CloudEvent whose payload doesn't
   validate (#13).
-- **Latency at 60x** (#16, #17): at 60x, 30 s simulated is 0.5 s real, and an anchor that
+- **Latency** (#16, #17, found at 60x before BD-99): at 60x, 30 s simulated is 0.5 s real, and an anchor that
   arrives 35 ms late moves a timer by 2 s simulated. Consumers therefore wait at most 20 ms
   real for new events (`fetch_max_wait_ms`), producers send at once, and the RF round trip
   must stay under 300 ms real. This is a latency fix, not a looser tolerance.
-- **spacecraft at 60x** sends a tick's frames without waiting for each in turn and saves
+- **spacecraft** sends a tick's frames without waiting for each in turn and saves
   every changed vehicle in one Redis pipeline, so frames stay on time with all twelve
-  vehicles transmitting (a frame period is 33 ms real at 60x).
+  vehicles transmitting (a frame period is 67 ms real at 30x) (#18).
 - **The stand-in for passplan-executive** in the acceptance tests is replaced in increment 4,
   when passplan-executive runs contacts itself. Tests that move the clock far must stay within
   the scenario's three days of visibilities.

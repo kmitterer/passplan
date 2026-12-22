@@ -66,7 +66,7 @@ A new field is added here first. IDs are strings in every application, including
   from the UI, not the log.
 - Log an error once, where it is handled.
 - Successful `/healthz`, `/readyz` and `/metrics` requests aren't logged.
-- Each step's progress is `debug`. At 60x it would drown everything else.
+- Each step's progress is `debug`. At 30x it would drown everything else.
 - `ctx.log()` text in a procedure goes to the execution's record (design §6.3), never to the
   log, so argument values stay out of it.
 - A message that isn't a CloudEvent is logged at `warn` with `event-ignored`; a CloudEvent
