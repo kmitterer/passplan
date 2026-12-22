@@ -58,7 +58,7 @@ class ActivityHandler:
         try:
             payload = event.data_as(model)
         except ValidationError:
-            _ignored(event, topic, "invalid-payload")
+            _rejected(event, topic)
             return
         await self._database.migrated.wait()
         await self._clock.wait_known()
@@ -111,6 +111,18 @@ async def _retry_transient(operation: Callable[[], Awaitable[bool]]) -> bool:
                 },
             )
             await asyncio.sleep(next(delays))
+
+
+def _rejected(event: CloudEvent, topic: str) -> None:
+    """A CloudEvent whose payload doesn't validate (design.md §6.6)."""
+    log.warning(
+        "Event rejected",
+        extra={
+            "event.action": actions.EVENT_REJECTED,
+            "event.reason": "invalid-payload",
+            "labels": {"topic": topic, "cloudevent_id": event.id, "cloudevent_type": event.type},
+        },
+    )
 
 
 def _ignored(event: CloudEvent, topic: str, reason: str) -> None:

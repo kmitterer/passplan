@@ -40,7 +40,7 @@ FRAME: dict[str, Any] = {
     "scid": "101",
     "frame_seq": 7,
     "values": {"tx_state": "on", "battery_soc": 80, "storage_used_pct": 40.5, "safe_mode": False},
-    "acks": [{"command_id": "c-1", "result": "rejected", "reason": "unknown command"}],
+    "acks": [{"command_id": "c-1", "result": "rejected", "reason": "unknown-command"}],
 }
 REPORT: dict[str, Any] = {
     "scid": "101",

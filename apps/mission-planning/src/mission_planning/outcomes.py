@@ -64,9 +64,9 @@ class OutcomeHandler:
             )
         except ValidationError:
             log.warning(
-                "Event ignored",
+                "Event rejected",
                 extra={
-                    "event.action": actions.EVENT_IGNORED,
+                    "event.action": actions.EVENT_REJECTED,
                     "event.reason": "invalid-payload",
                     "labels": {"cloudevent_id": event.id, "cloudevent_type": event.type},
                 },

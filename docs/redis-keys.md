@@ -83,7 +83,7 @@ restarted, except where stated.
 | Pattern | Type | TTL | Written by | If lost |
 |---|---|---|---|---|
 | `command-control:execution:{execution_id}` | hash: task, SCID, procedure, arguments, step k of N, state, result, prompt, log; one JSON value per field | None while it runs; 24 h once finished (design.md §6.3) | procedure runner | Execution can't be reported; the watchdog flags it; a repeated `task.execute` with its ID would run again |
-| `command-control:executions:active` | set: execution IDs not yet complete | None | procedure runner | As above |
+| `command-control:executions:active` | set: execution IDs whose `task.finish` isn't published yet | None | procedure runner | As above |
 | `command-control:spacecraft:{scid}:state` | hash: `sampled_at` and `values` (JSON) of the latest frame | None | telemetry decoder | Rebuilt from the next telemetry |
 | `mission-planning:spacecraft:{scid}:schedule` | string (JSON): latest schedule, its version and the daily-cycle step that published it | None | scheduler | Rebuilt from the visibility files; the cycle starts again |
 | `mission-planning:spacecraft:{scid}:activities` | set: activity IDs it issued (BD-83) | None | scheduler | Restart the scenario |
@@ -97,8 +97,11 @@ restarted, except where stated.
 
 A Python procedure can't resume halfway through. When command-control restarts, it
 publishes `task.finish` with result fail and message "interrupted by restart" (design.md
-§6.3) for every execution in `executions:active`. That also confirms any cancel
-passplan-executive is waiting for.
+§6.3) for every execution in `executions:active` that isn't complete. That also confirms any
+cancel passplan-executive is waiting for. An execution's final state is saved before its
+`task.finish` is published, and its ID leaves `executions:active` only after that, so a
+complete one still in the set had its finish saved but perhaps not published: the restart
+publishes it as recorded (at least once).
 
 Each emulator saves the offset of every partition it consumes (`{service}:offset:...`) in the
 same `MULTI`/`EXEC` as the state the event changed (ground's gates save it after forwarding), and starts after it: command-control for

@@ -15,8 +15,8 @@ from contracts.payload import Payload
 CLOCK_KEY = "clock"
 """Kafka key of every clock event, so the compacted topic keeps only the latest anchor."""
 
-MAX_SPEED = 60.0
-"""The highest supported speed (BD-94)."""
+MAX_SPEED = 30.0
+"""The highest supported speed (BD-99)."""
 
 
 class ClockSet(Payload):

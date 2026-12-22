@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from contracts import Telecommand
-from spacecraft.vehicle import UNKNOWN_COMMAND, WRONG_PARAMS, Vehicle, check_command
+from spacecraft.vehicle import BAD_PARAMS, UNKNOWN_COMMAND, Vehicle, check_command
 
 T0 = datetime(2027, 1, 4, 0, 10, tzinfo=UTC)
 
@@ -41,24 +41,24 @@ class TestCommandTable:
             ("THRUSTER_BURN", {}, None),
             ("SET_HEATER", {"state": "on"}, None),
             ("SET_HEATER", {"state": "off"}, None),
-            ("SET_HEATER", {"state": "warm"}, WRONG_PARAMS),
-            ("SET_HEATER", {}, WRONG_PARAMS),
-            ("NOOP", {"x": 1}, WRONG_PARAMS),
+            ("SET_HEATER", {"state": "warm"}, BAD_PARAMS),
+            ("SET_HEATER", {}, BAD_PARAMS),
+            ("NOOP", {"x": 1}, BAD_PARAMS),
             (
                 "LOAD_SPC",
                 {"load_date": "2027-01-05", "schedule_version": 2, "contact_count": 7},
                 None,
             ),
-            ("LOAD_SPC", {"load_date": "2027-01-05", "schedule_version": 2}, WRONG_PARAMS),
+            ("LOAD_SPC", {"load_date": "2027-01-05", "schedule_version": 2}, BAD_PARAMS),
             (
                 "LOAD_SPC",
                 {"load_date": "tomorrow", "schedule_version": 2, "contact_count": 7},
-                WRONG_PARAMS,
+                BAD_PARAMS,
             ),
             (
                 "LOAD_SPC",
                 {"load_date": "2027-01-05", "schedule_version": True, "contact_count": 7},
-                WRONG_PARAMS,
+                BAD_PARAMS,
             ),
             ("SELF_DESTRUCT", {}, UNKNOWN_COMMAND),
         ],
@@ -181,20 +181,38 @@ class TestStorage:
         vehicle.run_until(at(1_000_000))
         assert vehicle.values["storage_used_pct"] == 100.0
 
-    def test_dump_falls_1_per_second_to_0_while_transmitting(self) -> None:
+    def test_dump_falls_1_per_second_and_ends_at_0_with_a_frame(self) -> None:
         vehicle = transmitting()
         vehicle.receive(command("DUMP"), T0)
         vehicle.run_until(at(10))
         assert vehicle.values["storage_used_pct"] == pytest.approx(30.0, abs=0.05)
-        vehicle.run_until(at(100))
-        assert vehicle.values["storage_used_pct"] == 0.0
-        assert vehicle.frame_values()["storage_used_pct"] == 0
+        storage = float(vehicle.values["storage_used_pct"])
+        empty = at(10 + storage)
+        assert vehicle.next_due() is not None
+        frames = vehicle.run_until(empty)
+        assert frames[-1].time == empty
+        assert frames[-1].payload.values["storage_used_pct"] == 0
+        assert not vehicle.dumping
+        # The dump is over: storage grows again.
+        vehicle.run_until(empty + timedelta(seconds=1000))
+        assert vehicle.values["storage_used_pct"] == pytest.approx(0.5)
 
-    def test_dump_pauses_while_the_transmitter_is_off(self) -> None:
-        vehicle = Vehicle(scid="101", as_of=T0)
+    def test_dump_end_between_two_calls_counts_growth_from_the_end(self) -> None:
+        vehicle = transmitting()
+        vehicle.values["storage_used_pct"] = 5.0
         vehicle.receive(command("DUMP"), T0)
-        vehicle.run_until(at(100))
-        assert vehicle.values["storage_used_pct"] == 40.0
+        frames = vehicle.run_until(at(2005))
+        assert at(5) in [f.time for f in frames]
+        assert vehicle.values["storage_used_pct"] == pytest.approx(1.0)
+
+    def test_dump_received_while_off_ends_at_once(self) -> None:
+        vehicle = Vehicle(scid="101", as_of=T0)
+        ack, _ = vehicle.receive(command("DUMP"), T0)
+        assert ack.result == "accepted"
+        assert not vehicle.dumping
+        vehicle.receive(command("TX_ON", "c-on"), at(1))
+        vehicle.run_until(at(1000))
+        assert vehicle.values["storage_used_pct"] == pytest.approx(40.5)
 
     def test_tx_off_ends_the_dump(self) -> None:
         vehicle = transmitting()
@@ -202,8 +220,17 @@ class TestStorage:
         vehicle.receive(command("TX_OFF", "c-off"), at(7))
         vehicle.run_until(at(10))
         assert vehicle.values["storage_used_pct"] == pytest.approx(30.0, abs=0.05)
-        vehicle.run_until(at(2010))
+        assert not vehicle.dumping
+        vehicle.receive(command("TX_ON", "c-on"), at(10))
+        vehicle.run_until(at(2010))  # the transmitter is on again; no dump
         assert vehicle.values["storage_used_pct"] == pytest.approx(31.0, abs=0.05)
+
+    def test_a_repeated_dump_restarts_nothing_but_keeps_draining(self) -> None:
+        vehicle = transmitting()
+        vehicle.receive(command("DUMP", "c-1"), T0)
+        vehicle.receive(command("DUMP", "c-2"), at(20))
+        vehicle.run_until(at(30))
+        assert vehicle.values["storage_used_pct"] == pytest.approx(10.0, abs=0.05)
 
 
 class TestPersistence:

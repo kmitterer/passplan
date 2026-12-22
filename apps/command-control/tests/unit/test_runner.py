@@ -287,12 +287,23 @@ async def test_uncaught_step_failure_carries_failed_step_and_message() -> None:
         ("raise ValueError('secret argument 42')", "ValueError"),
         ("1 / 0", "ZeroDivisionError"),
         ("raise asyncio.CancelledError", "CancelledError"),
+        ("raise SystemExit(3)", "SystemExit"),
+        ("raise KeyboardInterrupt", "KeyboardInterrupt"),
+        ("raise GeneratorExit", "GeneratorExit"),
+        ("class Odd(BaseException):\n    pass\nraise Odd", "Odd"),
+        ("import sys\nsys.exit()", "SystemExit"),
+        (
+            "try:\n    await ctx.wait_for('x == 1', 1)\n"
+            "except ctx.StepFailed:\n    raise SystemExit",
+            "SystemExit",
+        ),
     ],
 )
 async def test_any_other_exception_is_a_script_error(body: str, name: str) -> None:
     source = b"import asyncio\n" + script(body)
     h = await started({"p": source})
     await h.execute("p")
+    await h.run_for(1.25)
     await until(lambda: bool(h.finishes()))
     finish = h.finish()
     assert (finish.result, finish.message, finish.failed_step) == (
@@ -300,6 +311,14 @@ async def test_any_other_exception_is_a_script_error(body: str, name: str) -> No
         f"script error: {name}",
         None,
     )
+    assert h.runner.executions == {}
+    # The service carries on: the next execution runs.
+    h.scripts["q"] = script("await ctx.send('NOOP')")
+    await h.execute("q", "e-2")
+    await until(lambda: len(h.uplinked()) == 1)
+    h.ack()
+    await settle()
+    assert [f.result for f in h.finishes()] == ["fail", "pass"]
     await h.stop()
 
 
@@ -339,6 +358,8 @@ async def test_fetch_failures(error: Exception, message: str) -> None:
         b"STEPS = (\n",
         b"\xff\xfe",
         b"raise SystemExit\n",
+        b"raise KeyboardInterrupt\n",
+        b"class Odd(BaseException): pass\nraise Odd\n",
     ],
 )
 async def test_invalid_scripts(source: bytes) -> None:
@@ -357,10 +378,10 @@ async def test_rejected_command() -> None:
     h = await started({"p": script("await ctx.send('FOO_BAR')")})
     await h.execute("p")
     await until(lambda: len(h.uplinked()) == 1)
-    h.ack("rejected", "unknown command")
+    h.ack("rejected", "unknown-command")
     await settle()
     finish = h.finish()
-    assert (finish.failed_step, finish.message) == (1, "command rejected: unknown command")
+    assert (finish.failed_step, finish.message) == (1, "command rejected: unknown-command")
     await h.stop()
 
 
@@ -944,4 +965,73 @@ async def test_many_executions_at_once_for_one_spacecraft() -> None:
     await settle()
     assert sorted(f.execution_id for f in h.finishes()) == [f"e-{n}" for n in range(5)]
     assert {f.result for f in h.finishes()} == {"pass"}
+    await h.stop()
+
+
+# ---------------------------------------------------------------------- final state first (#10)
+
+
+async def test_the_final_state_is_saved_before_task_finish_is_published() -> None:
+    h = await started({"p": script("ctx.log('a')\nctx.log('b')\nawait ctx.send('NOOP')")})
+    seen: list[tuple[str, dict[str, Any], bool]] = []
+    publish = h.recorder.publish
+
+    async def checking(topic: str, key: str, event: CloudEvent) -> None:
+        if event.type == events.TASK_FINISH:
+            stored = h.redis.hashes[CommandControl.execution("e-1")]
+            seen.append(
+                (
+                    json.loads(stored["state"]),
+                    await h.record(),
+                    "e-1" in h.redis.sets.get(CommandControl.EXECUTIONS_ACTIVE, set()),
+                )
+            )
+        await publish(topic, key, event)
+
+    h.recorder.publish = checking  # type: ignore[method-assign]
+    await h.execute("p")
+    await until(lambda: len(h.uplinked()) == 1)
+    h.ack()
+    await settle()
+    ((stored_state, view, active),) = seen
+    assert stored_state == "complete"
+    assert (view["state"], view["result"]) == ("complete", "pass")
+    assert active  # until published
+    assert not h.redis.sets.get(CommandControl.EXECUTIONS_ACTIVE)
+    assert h.runner.executions == {}
+    record = await h.record()
+    assert [entry["text"] for entry in record["log"]] == ["a", "b"]
+    assert h.redis.ttls[CommandControl.execution("e-1")] == KEEP_FINISHED_S
+    await h.stop()
+
+
+async def test_a_restart_publishes_a_saved_but_unpublished_finish() -> None:
+    h = Harness({})
+    key = CommandControl.execution("e-7")
+    fields = {
+        "execution_id": "e-7",
+        "task_id": "t-7",
+        "scid": SCID,
+        "procedure_id": "p",
+        "state": "complete",
+        "step": 1,
+        "step_count": 2,
+        "result": "fail",
+        "failed_step": 2,
+        "message": "condition not met within 10 s",
+        "requested_at": "2027-01-04T00:09:00.000Z",
+        "finished_at": "2027-01-04T00:09:30.000Z",
+        "traceparent": None,
+    }
+    h.redis.hashes[key] = {name: json.dumps(value) for name, value in fields.items()}
+    h.redis.sets[CommandControl.EXECUTIONS_ACTIVE] = {"e-7"}
+    await h.start()
+    finish = h.finish()
+    assert (finish.result, finish.step, finish.failed_step, finish.message) == (
+        "fail",
+        1,
+        2,
+        "condition not met within 10 s",
+    )
+    assert not h.redis.sets[CommandControl.EXECUTIONS_ACTIVE]
     await h.stop()

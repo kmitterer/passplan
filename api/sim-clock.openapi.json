@@ -100,6 +100,7 @@
           "clock"
         ],
         "summary": "Change the speed, pause or resume",
+        "description": "Returns the new anchor. It takes effect at its `wall_anchor`, 250 ms (real) after the change, in every application at once; until then `GET /v1/clock` shows the old one (design.md §3).",
         "operationId": "put_clock_v1_clock_put",
         "parameters": [
           {
@@ -136,7 +137,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ClockView"
+                  "$ref": "#/components/schemas/ClockSet"
                 }
               }
             }
@@ -173,7 +174,7 @@
             "anyOf": [
               {
                 "type": "number",
-                "maximum": 60.0,
+                "maximum": 30.0,
                 "exclusiveMinimum": 0.0
               },
               {
@@ -181,7 +182,7 @@
               }
             ],
             "title": "Speed",
-            "description": "0 < speed <= 60"
+            "description": "0 < speed <= 30"
           },
           "paused": {
             "anyOf": [
@@ -199,6 +200,44 @@
         "type": "object",
         "title": "ClockChange",
         "description": "A speed change, a pause or a resume. At least one field; unknown fields are refused."
+      },
+      "ClockSet": {
+        "properties": {
+          "sim_epoch": {
+            "type": "string",
+            "title": "Sim Epoch"
+          },
+          "wall_anchor": {
+            "type": "string",
+            "title": "Wall Anchor"
+          },
+          "speed": {
+            "type": "number",
+            "maximum": 30.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Speed"
+          },
+          "paused": {
+            "type": "boolean",
+            "title": "Paused"
+          },
+          "clock_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Clock Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sim_epoch",
+          "wall_anchor",
+          "speed",
+          "paused",
+          "clock_version"
+        ],
+        "title": "ClockSet",
+        "description": "A clock anchor. ``sim_epoch`` is simulated; ``wall_anchor`` is real time."
       },
       "ClockView": {
         "properties": {

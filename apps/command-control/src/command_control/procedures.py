@@ -103,7 +103,7 @@ def load_script(source: bytes, procedure_id: str) -> Script:
     try:
         code = compile(source, f"<procedure {procedure_id}>", "exec")
         exec(code, namespace)
-    except (Exception, SystemExit) as exc:
+    except BaseException as exc:  # a script's SystemExit mustn't stop the service
         raise ScriptInvalidError(type(exc).__name__) from exc
     steps = namespace.get("STEPS")
     run = namespace.get("run")

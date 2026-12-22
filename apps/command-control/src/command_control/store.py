@@ -3,7 +3,8 @@
 ``command-control:execution:{execution_id}`` is a hash with one JSON value per field: the
 fields of ``GET /v1/executions/{id}`` plus ``traceparent``. It has no TTL while the
 execution runs and 24 h (real) once it is complete. ``command-control:executions:active``
-holds the IDs not yet complete, which a restart finishes as ``interrupted by restart``.
+holds the IDs whose ``task.finish`` isn't published yet: a restart finishes those not complete
+as ``interrupted by restart`` and publishes the others' recorded finish.
 """
 
 from __future__ import annotations
@@ -23,17 +24,17 @@ class ExecutionStore:
         self._redis = redis
 
     async def save(self, execution_id: str, fields: dict[str, Any]) -> None:
-        """Write the record; ``fields["state"] == "complete"`` starts its 24 h."""
+        """Write the record; ``fields["state"] == "complete"`` starts its 24 h. The ID stays
+        in the active set until :meth:`published`."""
         key = CommandControl.execution(execution_id)
         mapping: dict[Any, Any] = {name: json.dumps(value) for name, value in fields.items()}
         async with self._redis.pipeline(transaction=True) as pipe:
             pipe.hset(key, mapping=mapping)
             if fields.get("state") == "complete":
                 pipe.expire(key, KEEP_FINISHED_S)
-                pipe.srem(CommandControl.EXECUTIONS_ACTIVE, execution_id)
             else:
                 pipe.persist(key)
-                pipe.sadd(CommandControl.EXECUTIONS_ACTIVE, execution_id)
+            pipe.sadd(CommandControl.EXECUTIONS_ACTIVE, execution_id)
             await pipe.execute()
 
     async def load(self, execution_id: str) -> dict[str, Any] | None:
@@ -49,7 +50,8 @@ class ExecutionStore:
         members: set[Any] = await self._redis.smembers(CommandControl.EXECUTIONS_ACTIVE)
         return sorted(members)
 
-    async def forget_active(self, execution_id: str) -> None:
+    async def published(self, execution_id: str) -> None:
+        """``task.finish`` is out: a restart has nothing left to do for it."""
         await self._redis.srem(CommandControl.EXECUTIONS_ACTIVE, execution_id)
 
 

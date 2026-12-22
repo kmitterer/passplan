@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import random
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 from contracts import ClockSet, CloudEvent, events
-from service_kit import redis_keys
+from service_kit import kafka, redis_keys
 from service_kit.backoff import backoff_delays, retry_with_backoff
 from service_kit.clock import clock_follower
 from service_kit.settings import Settings
@@ -123,7 +124,7 @@ class TestRedisKeys:
 async def test_clock_follower_applies_anchors_in_order() -> None:
     clock = SimClock(ManualWallClock(datetime(2026, 12, 21, tzinfo=UTC)))
     follower = clock_follower(clock, "127.0.0.1:1", "ground")
-    for version, speed in ((1, 10.0), (2, 60.0)):
+    for version, speed in ((1, 10.0), (2, 30.0)):
         payload = ClockSet(
             sim_epoch=datetime(2027, 1, 4, tzinfo=UTC),
             wall_anchor=datetime(2026, 12, 21, tzinfo=UTC),
@@ -139,7 +140,7 @@ async def test_clock_follower_applies_anchors_in_order() -> None:
         )
         await follower._handle(record)
     assert clock.anchor is not None
-    assert (clock.anchor.speed, clock.anchor.clock_version) == (60.0, 2)
+    assert (clock.anchor.speed, clock.anchor.clock_version) == (30.0, 2)
 
 
 async def test_consumer_ignores_bad_messages() -> None:
@@ -149,3 +150,103 @@ async def test_consumer_ignores_bad_messages() -> None:
         record = SimpleNamespace(topic="sim-clock.clock.v1", partition=0, offset=1, value=value)
         await follower._handle(record)
     assert clock.anchor is None
+
+
+async def test_consumers_and_producers_use_the_latency_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Consumers wait at most 20 ms for new events; producers send at once (design §6.6)."""
+    seen: dict[str, dict[str, object]] = {}
+
+    class Fake:
+        def __init__(self, kind: str, *topics: str, **kwargs: object) -> None:
+            seen[kind] = kwargs
+
+        async def start(self) -> None:
+            raise ConnectionError("no broker")
+
+        async def stop(self) -> None:
+            pass
+
+    monkeypatch.setattr(kafka, "AIOKafkaConsumer", lambda *a, **k: Fake("consumer", *a, **k))
+    monkeypatch.setattr(kafka, "AIOKafkaProducer", lambda *a, **k: Fake("producer", *a, **k))
+
+    async def no_retry(name: str, start: object) -> None:
+        await start()  # type: ignore[operator]
+
+    monkeypatch.setattr(kafka, "retry_until_started", no_retry)
+    consumer = kafka.EventConsumer("c", "127.0.0.1:1", "app", ["t"], lambda e, r: None)  # type: ignore[arg-type, return-value]
+    with pytest.raises(ConnectionError):
+        await consumer._run()
+    producer = kafka.EventProducer("127.0.0.1:1", "app")
+    with pytest.raises(ConnectionError):
+        await producer._connect()
+    assert seen["consumer"]["fetch_max_wait_ms"] == 20
+    assert seen["producer"]["linger_ms"] == 0
+
+
+class QueueingProducer:
+    """Queues sends; the test resolves the acknowledgements."""
+
+    def __init__(self) -> None:
+        self.queued: list[tuple[str, bytes, asyncio.Future[object]]] = []
+
+    async def send(self, topic: str, value: bytes, key: bytes) -> asyncio.Future[object]:
+        future: asyncio.Future[object] = asyncio.get_running_loop().create_future()
+        self.queued.append((key.decode(), value, future))
+        return future
+
+
+def frame_event(n: int) -> CloudEvent:
+    at = datetime(2027, 1, 4, tzinfo=UTC)
+    return CloudEvent.build(
+        type=events.CLOCK_SET,
+        source="sim-clock",
+        time=at,
+        subject="clock",
+        data=ClockSet(sim_epoch=at, wall_anchor=at, speed=1, paused=False, clock_version=n),
+    )
+
+
+async def test_publish_many_queues_in_order_then_waits_for_every_ack() -> None:
+    producer = kafka.EventProducer("127.0.0.1:1", "app")
+    fake = QueueingProducer()
+    producer._producer = fake  # type: ignore[assignment]
+    messages = [
+        ("t", "101", frame_event(1)),
+        ("t", "102", frame_event(2)),
+        ("t", "101", frame_event(3)),
+    ]
+    publishing = asyncio.ensure_future(producer.publish_many(messages))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    # All three are queued before any acknowledgement, in order.
+    assert [
+        (key, CloudEvent.from_bytes(value).data["clock_version"]) for key, value, _ in fake.queued
+    ] == [
+        ("101", 1),
+        ("102", 2),
+        ("101", 3),
+    ]
+    assert not publishing.done()
+    for _, _, future in fake.queued[:2]:
+        future.set_result(None)
+    await asyncio.sleep(0)
+    assert not publishing.done()
+    fake.queued[2][2].set_result(None)
+    await publishing
+
+
+async def test_publish_many_raises_the_first_failure_after_all_acks() -> None:
+    producer = kafka.EventProducer("127.0.0.1:1", "app")
+    fake = QueueingProducer()
+    producer._producer = fake  # type: ignore[assignment]
+    publishing = asyncio.ensure_future(
+        producer.publish_many([("t", "101", frame_event(1)), ("t", "102", frame_event(2))])
+    )
+    for _ in range(5):
+        await asyncio.sleep(0)
+    fake.queued[0][2].set_exception(ConnectionError("broker gone"))
+    fake.queued[1][2].set_result(None)
+    with pytest.raises(ConnectionError, match="broker gone"):
+        await publishing

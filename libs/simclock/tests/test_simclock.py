@@ -4,7 +4,14 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from simclock import Anchor, ClockNotSetError, ManualWallClock, SimClock
+from simclock import (
+    CHANGE_DELAY_S,
+    Anchor,
+    ClockNotSetError,
+    ManualWallClock,
+    SimClock,
+    SimTimer,
+)
 
 pytestmark = pytest.mark.req("REQ-702")
 
@@ -23,6 +30,13 @@ async def settle() -> None:
 
 
 class TestAnchor:
+    def test_reanchor_with_a_delay_continues_from_the_effective_moment(self) -> None:
+        a = anchor(10)
+        new = a.reanchor(WALL0 + timedelta(seconds=1), speed=30, delay_s=CHANGE_DELAY_S)
+        assert new.wall_anchor == WALL0 + timedelta(seconds=1.25)
+        assert new.sim_epoch == SIM0 + timedelta(seconds=12.5)
+        assert (new.speed, new.clock_version) == (30, 2)
+
     def test_sim_time_runs_at_speed(self) -> None:
         a = anchor(10)
         assert a.sim_at(WALL0) == SIM0
@@ -46,10 +60,10 @@ class TestAnchor:
     def test_reanchor_keeps_time_continuous(self) -> None:
         a = anchor(10)
         wall = WALL0 + timedelta(seconds=6)
-        b = a.reanchor(wall, speed=60)
+        b = a.reanchor(wall, speed=30)
         assert b.sim_epoch == SIM0 + timedelta(seconds=60)
         assert b.wall_anchor == wall
-        assert (b.speed, b.paused, b.clock_version) == (60, False, 2)
+        assert (b.speed, b.paused, b.clock_version) == (30, False, 2)
         assert b.sim_at(wall) == a.sim_at(wall)
 
     def test_pause_then_resume_continues_from_pause_point(self) -> None:
@@ -194,6 +208,146 @@ class TestSimClock:
         clock.on_anchor(lambda a: seen.append(a.clock_version))
         clock.set_anchor(anchor(version=4))
         assert seen == [4]
+
+
+def done(timer: SimTimer) -> bool:
+    return timer.done
+
+
+def pending(clock: SimClock) -> Anchor | None:
+    """``clock.pending``, read through a call so mypy doesn't narrow it between reads."""
+    return clock.pending
+
+
+class TestDeferredChange:
+    """A change takes effect at its wall_anchor, 250 ms after it is made (design.md §3)."""
+
+    @staticmethod
+    def change(clock: SimClock, wall: ManualWallClock, **kwargs: object) -> Anchor:
+        current = clock.pending or clock.anchor
+        assert current is not None
+        return current.reanchor(wall.now(), delay_s=CHANGE_DELAY_S, **kwargs)  # type: ignore[arg-type]
+
+    async def test_received_early_it_waits_for_its_wall_anchor(self) -> None:
+        wall = ManualWallClock(WALL0)
+        clock = SimClock(wall, max_wait_s=100)
+        clock.set_anchor(anchor(1))
+        wall.advance(10)
+        new = self.change(clock, wall, speed=30)
+        wall.advance(0.05)  # delivered 50 ms after the change
+        clock.set_anchor(new)
+        assert clock.anchor == anchor(1)  # GET /v1/clock shows the old speed
+        assert pending(clock) == new
+        wall.advance(0.1)
+        assert clock.now() == SIM0 + timedelta(seconds=10.15)
+        wall.advance(0.1)  # the switch instant
+        assert clock.now() == SIM0 + timedelta(seconds=10.25)
+        assert clock.anchor == new
+        assert pending(clock) is None
+        wall.advance(1)
+        assert clock.now() == SIM0 + timedelta(seconds=40.25)
+
+    async def test_received_late_it_takes_effect_at_once(self) -> None:
+        wall = ManualWallClock(WALL0)
+        clock = SimClock(wall, max_wait_s=100)
+        clock.set_anchor(anchor(1))
+        wall.advance(10)
+        new = self.change(clock, wall, speed=30)
+        wall.advance(0.3)  # 50 ms after its wall_anchor
+        clock.set_anchor(new)
+        assert clock.anchor == new
+        assert pending(clock) is None
+        assert clock.now() == SIM0 + timedelta(seconds=10.25 + 0.05 * 30)
+
+    async def test_every_follower_switches_at_the_same_instant(self) -> None:
+        wall = ManualWallClock(WALL0)
+        early, late = SimClock(wall), SimClock(wall)
+        for follower in (early, late):
+            follower.set_anchor(anchor(60))
+        new = self.change(early, wall, speed=1)
+        wall.advance(0.01)
+        early.set_anchor(new)
+        wall.advance(0.08)
+        late.set_anchor(new)
+        for step in (0.1, 0.06, 0.5):
+            wall.advance(step)
+            assert early.now() == late.now()
+
+    async def test_pause_and_resume_take_effect_at_their_wall_anchor(self) -> None:
+        wall = ManualWallClock(WALL0)
+        clock = SimClock(wall, max_wait_s=100)
+        clock.set_anchor(anchor(10))
+        timer = clock.call_at(SIM0 + timedelta(seconds=20), lambda: None)
+        await settle()
+        wall.advance(1)
+        paused = self.change(clock, wall, paused=True)
+        clock.set_anchor(paused)
+        await settle()
+        assert not clock.anchor.paused  # type: ignore[union-attr]
+        wall.advance(0.25)
+        await settle()
+        assert clock.anchor == paused
+        assert clock.now() == SIM0 + timedelta(seconds=12.5)
+        wall.advance(3600)
+        await settle()
+        assert not timer.done
+        assert clock.now() == SIM0 + timedelta(seconds=12.5)
+        resumed = self.change(clock, wall, paused=False)
+        clock.set_anchor(resumed)
+        wall.advance(0.2)
+        await settle()
+        assert clock.now() == SIM0 + timedelta(seconds=12.5)  # still paused
+        wall.advance(0.05)
+        await settle()
+        assert clock.anchor == resumed
+        wall.advance(0.749)  # 7.49 s simulated after resuming: not yet
+        await settle()
+        assert not done(timer)
+        wall.advance(0.001)
+        await settle()
+        assert done(timer)
+        assert clock.now() == SIM0 + timedelta(seconds=20)
+
+    async def test_a_timer_spanning_the_switch_fires_at_its_simulated_time(self) -> None:
+        wall = ManualWallClock(WALL0)
+        clock = SimClock(wall, max_wait_s=100)
+        clock.set_anchor(anchor(1))
+        fired: list[datetime] = []
+        target = SIM0 + timedelta(seconds=60.25)
+        clock.call_at(target, lambda: fired.append(clock.now()))
+        await settle()
+        wall.advance(30)
+        clock.set_anchor(self.change(clock, wall, speed=30))
+        await settle()
+        wall.advance(0.25)  # 30.25 s simulated: the switch, not due
+        await settle()
+        assert fired == []
+        wall.advance(0.999)  # 29.97 s simulated at 30x: not yet
+        await settle()
+        assert fired == []
+        wall.advance(0.001)
+        await settle()
+        assert fired == [target]
+
+    async def test_a_newer_change_replaces_a_later_pending_one(self) -> None:
+        wall = ManualWallClock(WALL0)
+        clock = SimClock(wall)
+        clock.set_anchor(anchor(10))
+        first = self.change(clock, wall, speed=20)
+        clock.set_anchor(first)
+        wall.advance(0.1)
+        second = self.change(clock, wall, speed=30)
+        clock.set_anchor(second)
+        assert pending(clock) == second
+        wall.advance(0.2)  # first's moment: it takes effect
+        assert clock.anchor == first
+        wall.advance(0.1)
+        assert clock.anchor == second
+        assert (
+            clock.now()
+            == second.sim_at(wall.now())
+            == first.sim_at(second.wall_anchor) + (timedelta(seconds=0.05 * 30))
+        )
 
 
 class TestWaitEvent:
