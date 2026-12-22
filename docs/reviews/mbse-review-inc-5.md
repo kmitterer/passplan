@@ -12,7 +12,8 @@
   (6 files, OK). That run checks syntax and name resolution only: none of the findings below
   would fail it.
 - **Status (2026-12-22):** A, B and J are fixed (§7). The fixes that change no behavior are
-  applied (§8). Findings that need the owner's decision or a code change are listed in §8.
+  applied (§8). The owner decided the rest (BD-101 to BD-110, §9); the work is tracked in
+  issues #28 to #37.
 
 ## 1. Verdict
 
@@ -492,3 +493,22 @@ changed. The model validates, `coverage-check` passes and 563 unit tests pass.
 
 **Not done:** the missing sequences for UC-03, UC-07, UC-11 and restart reconciliation. They
 are new work, not fixes, and UC-07 depends on L.
+
+## 9. Owner's decisions on the open findings
+
+Decided 2026-12-22 and recorded in `docs/behavior-decisions.md`. The working list is
+`docs/inc-8-backlog.md`.
+
+| Finding | Decision | Issue | Milestone |
+|---|---|---|---|
+| D (contact identity) | BD-106: contact IDs `c-<16 hex>`, identity rule as a requirement | #28 | inc-8 |
+| D (overlap re-check) | Check overlap rejections again on every schedule change | #29 | inc-8 |
+| D (history) | BD-105: a contact that comes back replaces its old execution. This corrects §3.1 D: replacing doesn't break REQ-052 (complete contacts only) or REQ-060 (the events are already published) | #29 | inc-8 |
+| B (code) | `machines.py` gets the new guards | #30 | inc-8 |
+| L | BD-101: approvals per contact | #32 | inc-6 |
+| M | BD-102: command-control's cancel guarantee as a requirement; manual release is a v2 risk | #33 | inc-6 |
+| R, S | BD-103: `activity.remove` gets its own topic; narrower outcome port | #34 | inc-6 |
+| E | BD-104: the model catches up with command-control; `ctx.prompt` stays | #35 | inc-8 |
+| Q | BD-107: uploaded vs active | #36 | inc-8 |
+| N, T, REQ-9xx | BD-108 to BD-110 | #37 | inc-8 |
+| Missing sequences | UC-03, UC-07, UC-11, restart | #31 | inc-8 |

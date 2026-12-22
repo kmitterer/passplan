@@ -5,48 +5,45 @@ closes technical debt. This list is for scoping the increment once increment 7 i
 is not a commitment. Items are tracked as GitHub issues in the
 [`inc-8` milestone](https://github.com/kmitterer/passplan/milestone/1).
 
-The status values are:
-- **filed:** it has an issue;
-- **to file:** agreed as debt, no issue yet;
-- **decision:** needs the owner's decision before it can be scoped.
+Some of the review's findings are needed earlier, in increment 6 (operator actions). They are
+in the [`inc-6` milestone](https://github.com/kmitterer/passplan/milestone/2) and listed at the
+end, so nothing falls between the two.
 
 "Source" names the finding in [the increment 5 MBSE review](reviews/mbse-review-inc-5.md).
+"Decision" is the entry in [behavior-decisions.md](behavior-decisions.md). All the review's
+decisions were made on 2026-12-22.
 
 ## Contacts and schedules
 
-| Item | Source | Status | Issue |
+| Item | Source | Decision | Issue |
 |---|---|---|---|
-| Contact IDs are list positions, not identities: use `c-<16 hex>` and state the identity rule in a new requirement | D | filed | [#28](https://github.com/kmitterer/passplan/issues/28) |
-| A contact rejected for an overlap is never checked again when the contact it overlapped leaves the schedule | D | filed | [#29](https://github.com/kmitterer/passplan/issues/29) |
-| Replacing a cancelled or rejected contact execution deletes the old record: keep history or replace? | D | decision | |
+| Contact IDs are list positions, not identities: use `c-<16 hex>` and state the identity rule in a new requirement | D | BD-106 | [#28](https://github.com/kmitterer/passplan/issues/28) |
+| A contact rejected for an overlap is never checked again when the contact it overlapped leaves the schedule. Also write the replace rule for a contact that comes back into the model | D | BD-105 | [#29](https://github.com/kmitterer/passplan/issues/29) |
 
 ## Code realigned with the model
 
-| Item | Source | Status | Issue |
+| Item | Source | Decision | Issue |
 |---|---|---|---|
-| `machines.py` tables lack the pause, hold and manual-mode guards added to `behavior.sysml` (may close in increment 6) | B | filed | [#30](https://github.com/kmitterer/passplan/issues/30) |
-| `TaskExecutionStates` transitions missing from the model; adding them changes both apps' tables | E | decision | |
+| `machines.py` tables lack the pause, hold and manual-mode guards added to `behavior.sysml` (may close in increment 6) | B | | [#30](https://github.com/kmitterer/passplan/issues/30) |
+| `TaskExecutionStates` lacks command-control's other paths: prompt without a failed step, early end, exception, restart | E | BD-104 | [#35](https://github.com/kmitterer/passplan/issues/35) |
 
-## Interfaces and topics
+## Behavior
 
-| Item | Source | Status | Issue |
+| Item | Source | Decision | Issue |
 |---|---|---|---|
-| `passplan.activity.v1` has two producers; split `activity.remove` onto its own topic | R | decision | |
-| Narrower execution-feed port for mission-planning and passplan-administrator | S (after R) | decision | |
-| Event names shared by a request and its notice | T | decision | |
-
-## Behavior gaps
-
-| Item | Source | Status | Issue |
-|---|---|---|---|
-| Commanding liveness when command-control never confirms a cancel | M | decision | |
-| How long an approval for a hazardous dynamic activity lasts, and what a deny does | L | decision | |
-| Which source sets the active SPC load (telemetry or the upload task) | Q | decision | |
+| SPC load: separate uploaded (task passed) from active (telemetry) | Q | BD-107 | [#36](https://github.com/kmitterer/passplan/issues/36) |
 
 ## Requirements and documentation
 
-| Item | Source | Status | Issue |
+| Item | Source | Decision | Issue |
 |---|---|---|---|
-| REQ-705 and ADR 0008 vs the catalog re-read at start-up and telemetry in Redis | N | decision | |
-| REQ-901 to REQ-905 cover only passplan-executive; extend to every application | §5 | decision | |
-| Missing sequences: UC-03 (SPC load at risk), UC-07 (approvals, after L), UC-11 (missed or short contact), restart reconciliation | §4, §5 | filed | [#31](https://github.com/kmitterer/passplan/issues/31) |
+| REQ-705 and ADR 0008 exceptions; request/notice event names; REQ-901 to REQ-905 apply to every application | N, T, §5 | BD-108, BD-109, BD-110 | [#37](https://github.com/kmitterer/passplan/issues/37) |
+| Missing sequences: UC-03 (SPC load at risk), UC-07 (approvals), UC-11 (missed or short contact), restart reconciliation | §4, §5 | | [#31](https://github.com/kmitterer/passplan/issues/31) |
+
+## Needed earlier: increment 6
+
+| Item | Source | Decision | Issue |
+|---|---|---|---|
+| Approvals for hazardous dynamic activities are per contact | L | BD-101 | [#32](https://github.com/kmitterer/passplan/issues/32) |
+| command-control's cancel guarantee as a requirement; a manual release of commanding is a v2 risk | M | BD-102 | [#33](https://github.com/kmitterer/passplan/issues/33) |
+| Move `activity.remove` to `passplan-administrator.activity.v1` and narrow the outcome port (increment 8 at the latest) | R, S | BD-103 | [#34](https://github.com/kmitterer/passplan/issues/34) |
