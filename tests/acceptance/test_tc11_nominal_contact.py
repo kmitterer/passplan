@@ -49,7 +49,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from support import admin, cc, kafka, lists, names, procs, rf, simtime
+from support import admin, cc, content, kafka, lists, names, planning, procs, rf, simtime
 from support import executive as ex
 
 pytestmark = [
@@ -102,6 +102,7 @@ HEATER = [{"state": "on"}, {"state": "off"}]
 # simulated: the checks after contact.stop take about a minute at 10x; the next contact's
 # tx-on comes at its AOS + 30 s
 NEXT_GAP_S = 180
+DAILY_MARGIN = timedelta(minutes=2)  # mission-planning's daily `spc-load` takes a moment to list
 
 
 def _pick(now: datetime) -> rf.Contact:
@@ -109,9 +110,21 @@ def _pick(now: datetime) -> rf.Contact:
     transmitter is off, with no other contact of it before or running, and none starting
     until NEXT_GAP_S after its `contact.stop` (passplan-executive runs that next contact too:
     its `tx-on` would bring frames and leave the transmitter on before the checks end); one
-    whose list is empty if there is one among the next twelve."""
+    whose list is empty if there is one among the next twelve. Not one whose time, from now
+    to its `contact.stop`, spans mission-planning's daily cycle (`daily_at` of the scenario,
+    design.md §6.1): the `spc-load` it adds to the list would appear mid-contact."""
     off = {s for s, v in rf.vehicles().items() if v.get("tx_state") == "off"}
     contacts = rf.real_contacts()
+    daily = planning.daily_time(content.scenario())
+
+    def spans_daily_cycle(c: rf.Contact) -> bool:
+        end = ex.stop_at(c) + DAILY_MARGIN
+        day = planning.day_start(now)
+        while day + daily <= end:
+            if day + daily >= now - DAILY_MARGIN:
+                return True
+            day += timedelta(days=1)
+        return False
 
     def ok(c: rf.Contact) -> bool:
         return (
@@ -125,6 +138,7 @@ def _pick(now: datetime) -> rf.Contact:
                 o.scid == c.scid and c.aos < o.aos < ex.stop_at(c) + timedelta(seconds=NEXT_GAP_S)
                 for o in contacts
             )
+            and not spans_daily_cycle(c)
         )
 
     found = [c for c in contacts if ok(c)][:12]
