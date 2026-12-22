@@ -3,6 +3,6 @@ version: 1
 description: Check the spacecraft's health telemetry
 scope: spacecraft
 arguments: []
-constraints: []
+constraints: ["battery_soc >= 20"]
 expected_duration_s: 20
 hazardous: false
