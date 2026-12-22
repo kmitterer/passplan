@@ -3,8 +3,8 @@ package PassPlanStructure {
          * exchange and their interfaces. Kafka (events) and HTTP are the transport
          * and are not modeled as parts; each port def notes which one it uses.
          * Port defs are written from the provider's point of view; consumers use
-         * the conjugate (~). Terms follow the CONOPS glossary (rev. 7). Which events
-         * share a Kafka topic is being re-derived from the behavior model. */
+         * the conjugate (~). Terms follow the CONOPS glossary (rev. 7). Topics are
+         * allocated in docs/event-catalog.md section 3. */
 
     private import ScalarValues::*;
 
@@ -93,6 +93,17 @@ package PassPlanStructure {
         doc /* An activity an Operator removed from a dynamic
              * list, with its unique ID, the actor and the reason (BD-73). */
     }
+    item def ActivityOutcome :> ContactExecutionStatus {
+        doc /* What became of a dynamic activity, reported by passplan-executive to the
+             * applications that list or plan it: its task passed (BD-72). One of the
+             * contact execution and task state changes, the only one they read
+             * (BD-103). */
+    }
+    item def ContactOutcome :> ContactExecutionStatus {
+        doc /* The grade of a contact execution, reported by passplan-executive to
+             * Mission Planning, with the result of every template activity (BD-12,
+             * BD-71). One of the contact execution and task state changes (BD-103). */
+    }
     item def PassplanView {
         doc /* Read model for the UI: the passplan (upcoming contact executions with
              * forecast tasks, active ones live, complete ones as executed). The UI
@@ -130,6 +141,15 @@ package PassPlanStructure {
     item def Telemetry {
         doc /* Telemetry frame from a spacecraft: SOH and command verification. */
     }
+    item def Alert {
+        doc /* Something an operator should know of that passplan handled or can't
+             * handle, with a code from a fixed list, a severity and the IDs concerned
+             * (design.md section 4.5). */
+    }
+    item def ClockControl {
+        doc /* A change of the simulated clock's speed or pause, or the start of a
+             * scenario, asked for by the Demo Operator (design.md section 3). */
+    }
     item def FaultInjection {
         doc /* A scripted fault for the demo: procedure failure, prompt or stall, command
              * rejection, missed contact, early LOS. */
@@ -156,7 +176,9 @@ package PassPlanStructure {
     }
     port def ActivityRemovalFeed {
         doc /* Events. passplan-administrator reports each activity an Operator
-             * removes from a dynamic list (BD-73). */
+             * removes from a dynamic list (BD-73), on a topic of its own,
+             * passplan-administrator.activity.v1, so that every topic has one
+             * producer (BD-103). */
         out item activityRemoval : ActivityRemoval;
     }
     port def ContactRequestIntake {
@@ -209,10 +231,19 @@ package PassPlanStructure {
     port def ContactExecutionFeed {
         doc /* Events. passplan-executive publishes contact.start/contact.stop, every contact
              * execution and task state change (including prompts), and every operator
-             * action. */
+             * action. The UI follows all of it; Mission Planning and
+             * passplan-administrator use the narrower ActivityOutcomeFeed (BD-103). */
         out item windowSignal : ContactWindowSignal;
         out item status : ContactExecutionStatus;
         out item operatorActionRecord : OperatorActionRecord;
+    }
+    port def ActivityOutcomeFeed {
+        doc /* Events. The part of passplan-executive's as-run events that Mission Planning
+             * and passplan-administrator read: activity.complete (on passplan.activity.v1)
+             * and contact.complete (on passplan.contact.v1). No task events and no
+             * other contact events (BD-72, BD-103). */
+        out item activityOutcome : ActivityOutcome;
+        out item contactOutcome : ContactOutcome;
     }
     port def ForecastFeed {
         doc /* Events. passplan-executive publishes forecasts, on a topic of their own so
@@ -227,6 +258,14 @@ package PassPlanStructure {
         doc /* Emulated RF link: telecommands in, telemetry out (Kafka in the demo). */
         in item tc : Telecommand;
         out item tm : Telemetry;
+    }
+    port def AlertFeed {
+        doc /* Events. passplan-executive raises alerts on passplan.alert.v1. */
+        out item alert : Alert;
+    }
+    port def ClockControlApi {
+        doc /* HTTP. sim-clock's PUT /v1/clock and POST /v1/scenario/start. */
+        in item control : ClockControl;
     }
     port def FaultControl {
         doc /* HTTP. Demo-only fault injection on an emulator. */
@@ -246,7 +285,7 @@ package PassPlanStructure {
              * orchestrator (system under demonstration). Builds contact
              * executions from contacts, contact templates and dynamic lists, maintains
              * the passplan, and orchestrates task executions through command-control.
-             * Includes the contact executor (where it runs is open item O-3). */
+             * Includes the contact executor, one per spacecraft (BD-98). */
         port contactSchedule : ~ContactScheduleFeed;
         port dynamicLists : ~DynamicListFeed;
         port contactRequests : ~ContactRequestIntake;
@@ -256,7 +295,9 @@ package PassPlanStructure {
         port contactStatus : ~ContactStatusFeed;
         port operatorApi : OperatorApi;
         port executionEvents : ContactExecutionFeed;
+        port activityOutcomes : ActivityOutcomeFeed;
         port forecasts : ForecastFeed;
+        port alerts : AlertFeed;
         port clock : ~ClockFeed;
         port ops : OpsPort;
     }
@@ -278,6 +319,7 @@ package PassPlanStructure {
         port taskProgress : ~TaskProgressFeed;
         port spacecraftState : ~SpacecraftStateFeed;
         port contactStatus : ~ContactStatusFeed;
+        port alerts : ~AlertFeed;
         port clock : ~ClockFeed;
     }
 
@@ -295,7 +337,7 @@ package PassPlanStructure {
         port activityRemovals : ActivityRemovalFeed;
         port dynamicLists : DynamicListFeed;
         port dynamicListApi : DynamicListApi;
-        port executionEvents : ~ContactExecutionFeed;
+        port activityOutcomes : ~ActivityOutcomeFeed;
         port clock : ~ClockFeed;
     }
 
@@ -313,14 +355,16 @@ package PassPlanStructure {
         port contactRequests : ContactRequestIntake;
         port catalog : ~CatalogService;
         port spacecraftState : ~SpacecraftStateFeed;
-        port executionEvents : ~ContactExecutionFeed;
+        port activityOutcomes : ~ActivityOutcomeFeed;
+        port faults : FaultControl;
         port clock : ~ClockFeed;
     }
 
     part def CommandControlEmulator {
         doc /* Emulator: executes tasks by running their procedures (commands and
              * telemetry checks) for a target SCID, reports step progress, prompts and
-             * results per task execution, accepts cancels,
+             * results per task execution, accepts cancels and guarantees that a
+             * cancelled execution finishes (REQ-064, BD-102),
              * decodes telemetry, publishes spacecraft state. */
         port taskExecution : TaskExecutionService;
         port taskProgress : TaskProgressFeed;
@@ -352,8 +396,12 @@ package PassPlanStructure {
     }
 
     part def SimClock {
-        doc /* Shared simulated time with adjustable speed and pause. */
+        doc /* Shared simulated time with adjustable speed and pause, and the scenario
+             * runner, which injects the scenario's faults through the emulators' fault
+             * APIs at their simulated times (design.md section 3). */
         port clock : ClockFeed;
+        port control : ClockControlApi;
+        port scenarioFaults : ~FaultControl;
     }
 
     // ------------------------------------------------------------------
@@ -370,7 +418,8 @@ package PassPlanStructure {
              * prompts. */
     }
     part def DemoOperator {
-        doc /* Runs the demo: scenario, clock speed, fault injection. */
+        doc /* Runs the demo: scenario, clock speed, fault injection, through
+             * sim-clock's ClockControlApi and the emulators' FaultControl ports. */
     }
 
     // ------------------------------------------------------------------
@@ -409,8 +458,8 @@ package PassPlanStructure {
         connect commandControl.spacecraftState to passplanExecutive.spacecraftState;
         connect commandControl.spacecraftState to missionPlanning.spacecraftState;
         connect ground.contactStatus to passplanExecutive.contactStatus;
-        connect passplanExecutive.executionEvents to missionPlanning.executionEvents;
-        connect passplanExecutive.executionEvents to passplanAdministrator.executionEvents;
+        connect passplanExecutive.activityOutcomes to missionPlanning.activityOutcomes;
+        connect passplanExecutive.activityOutcomes to passplanAdministrator.activityOutcomes;
 
         // Emulated RF path
         connect ground.groundLink to commandControl.rf;
@@ -426,6 +475,7 @@ package PassPlanStructure {
         connect commandControl.taskProgress to ui.taskProgress;
         connect commandControl.spacecraftState to ui.spacecraftState;
         connect ground.contactStatus to ui.contactStatus;
+        connect passplanExecutive.alerts to ui.alerts;
 
         // Simulated time
         connect simClock.clock to passplanExecutive.clock;
@@ -435,6 +485,12 @@ package PassPlanStructure {
         connect simClock.clock to commandControl.clock;
         connect simClock.clock to spacecraft.clock;
         connect simClock.clock to ground.clock;
+
+        // Scripted faults (scenario runner)
+        connect simClock.scenarioFaults to missionPlanning.faults;
+        connect simClock.scenarioFaults to commandControl.faults;
+        connect simClock.scenarioFaults to spacecraft.faults;
+        connect simClock.scenarioFaults to ground.faults;
     }
 
     // ------------------------------------------------------------------

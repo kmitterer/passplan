@@ -1,12 +1,16 @@
 package PassPlanRequirements {
     doc /* Requirements for passplan and the demo. Every requirement has a stable
          * short name REQ-nnn, never reused; tests that verify it carry the same ID.
-         *   REQ-0xx  passplan-executive functional requirements, traced to CONOPS CAP-nn
+         *   REQ-0xx  passplan-executive functional requirements, traced to CONOPS CAP-nn,
+         *            and the interface requirements on command-control they rely on
+         *            (CommandControlRequirement, BD-102)
          *   REQ-1xx  passplan-administrator functional requirements
          *   REQ-7xx  demo environment requirements
          *   REQ-9xx  platform (Kubernetes readiness) requirements
          * Default values quoted here are configurable unless stated otherwise.
-         * Times are simulated time. Terms follow the CONOPS glossary (rev. 7);
+         * Times are simulated time unless marked wall clock: processing-latency
+         * limits (REQ-007, REQ-008, REQ-053, REQ-055, REQ-064) are wall clock, so that they
+         * hold at every clock speed (design.md section 3). Terms follow the CONOPS glossary (rev. 7);
          * decisions are in docs/behavior-decisions.md.
          * Retired IDs (not to be reused): REQ-034 (skip "after" dependants;
          * superseded by BD-16 and BD-27); REQ-020 (mode check) and REQ-046 (Contingency
@@ -32,6 +36,14 @@ package PassPlanRequirements {
     requirement def DemoRequirement {
         doc /* Base for requirements whose subject is the whole demo deployment. */
         subject demo : DemoSystem;
+    }
+
+    requirement def CommandControlRequirement {
+        doc /* Base for interface requirements whose subject is command-control: what
+             * passplan-executive relies on command-control to do (BD-102). They are
+             * numbered with passplan-executive's requirements, whose behavior they
+             * support. */
+        subject commandControl : CommandControlEmulator;
     }
 
     // ---------------- Ingest and contact execution building (CAP-01, CAP-02, CAP-12) ----------------
@@ -81,7 +93,7 @@ package PassPlanRequirements {
 
     requirement <'REQ-007'> trackCatalog : ServiceRequirement {
         doc /* passplan-executive shall keep a read-only copy of the procedure and template catalog from
-             * passplan-administrator and, within 5 s of a catalog change (including
+             * passplan-administrator and, within 5 s (wall clock) of a catalog change (including
              * retirement), re-validate (and for templates re-forecast) the upcoming
              * contact executions and dynamic lists that use the changed item. */
         @ConopsTrace { refs = "CAP-12"; }
@@ -89,7 +101,7 @@ package PassPlanRequirements {
 
     requirement <'REQ-008'> buildPerformance : ServiceRequirement {
         doc /* passplan-executive shall build or rebuild all contact executions for a schedule
-             * of up to 1000 contacts within 5 s of receiving it. */
+             * of up to 1000 contacts within 5 s (wall clock) of receiving it. */
         @ConopsTrace { refs = "CAP-02"; }
     }
 
@@ -141,11 +153,21 @@ package PassPlanRequirements {
     }
 
     requirement <'REQ-023'> requireApproval : ServiceRequirement {
-        doc /* passplan-executive shall request Ops Lead approval for each hazardous task at
-             * least the approval lead time (default 15 min) before the contact.start of
-             * the contact where it may run (for dynamic activities, the spacecraft's next
-             * contact), or at once if that is sooner, and shall start it only with an
-             * approval granted. */
+        doc /* passplan-executive shall request Ops Lead approval for each hazardous activity
+             * per contact, at the approval lead time (default 15 min) before the
+             * contact.start of the contact where it may run, or at once if the contact
+             * execution is built later, and shall start its task only with an approval
+             * granted for that contact. A grant covers that contact only and lapses at
+             * its contact.stop; a retry of the same task needs no new approval (BD-85,
+             * BD-101). Without a grant by the deadline it shall raise an alert.
+             * For a template activity the deadline is its earliest start; without a
+             * grant by then, or on a deny, the activity shall complete as cancelled,
+             * even while its contact execution is held or its spacecraft paused.
+             * For a dynamic activity a request goes for each contact of its spacecraft,
+             * for each hazardous activity on the list at that contact's request time
+             * (one listed later waits for the next contact), and the deadline is that
+             * contact's contact.start. Without a grant by then, or on a deny, the
+             * activity shall stay on the list and not start in that contact (BD-101). */
         @ConopsTrace { refs = "CAP-04"; }
     }
 
@@ -225,7 +247,9 @@ package PassPlanRequirements {
              * template activities timed from AOS, the dynamic activities, then the
              * template activities timed from LOS (BD-48). In the AOS and LOS phases
              * passplan-executive shall start template activities in template order, each at its
-             * earliest start or when the previous task completes, whichever is later.
+             * earliest start or when the previous task completes, whichever is later;
+             * a template activity timed from LOS starts no earlier than the end of the
+             * dynamic window.
              * A task whose earliest start has passed shall start late if it passes
              * REQ-022; otherwise it shall complete as cancelled (reason "no longer
              * fits") without starting. A failed
@@ -283,6 +307,20 @@ package PassPlanRequirements {
              * complete as cancelled with reason "bound reached" once the cancel is
              * confirmed or contact.stop arrives (REQ-032). This also applies to
              * a task that is prompting or has not yet begun. */
+        @ConopsTrace { refs = ("CAP-05", "CAP-06"); }
+    }
+
+    requirement <'REQ-064'> cancelEndsExecution : CommandControlRequirement {
+        doc /* command-control shall finish every task execution it is sent task.cancel
+             * for and that has not yet finished, whether requested, running or
+             * prompting, by publishing task.finish with result cancelled within 2 s
+             * (wall clock) of receiving the cancel, even if the procedure script does
+             * not stop. After a restart it shall finish every task execution that was
+             * not complete as fail. passplan-executive releases a spacecraft for the
+             * next task only on task.finish (SpacecraftCommanding, REQ-028), so this is
+             * what keeps a cancel (REQ-039, REQ-042, REQ-044) from holding up later
+             * contacts. The demo fault ignore-cancel breaks this on purpose, to test
+             * passplan-executive (design.md section 6.7) (BD-102). */
         @ConopsTrace { refs = ("CAP-05", "CAP-06"); }
     }
 
@@ -412,7 +450,7 @@ package PassPlanRequirements {
         doc /* passplan-executive shall maintain the passplan: for each future contact execution,
              * and for what is left of an active one, forecast start and end times for its template activities (from earliest
              * starts and expected_duration_s) and for the dynamic activities projected
-             * into its dynamic window (BD-39, BD-40), recomputed within 5 s of a change
+             * into its dynamic window (BD-39, BD-40), recomputed within 5 s (wall clock) of a change
              * to the contact schedule, a template, a dynamic list or a task result; for
              * past ones, the actual times and results. The forecast is provisional and
              * shall be presented as subject to change. It is computed in the background
@@ -450,7 +488,7 @@ package PassPlanRequirements {
              * spacecraft's DynamicListMode and PassplanMode, and shall reconcile task executions that were in progress
              * with command-control by execution ID. It
              * shall restore them from its database, without reading again events it has
-             * already handled (ADR 0008). */
+             * already handled (ADR 0006). */
         @ConopsTrace { refs = "CAP-11"; }
     }
 

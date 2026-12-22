@@ -1,4 +1,4 @@
-# passplan event catalog and topic allocation (proposal)
+# passplan event catalog and topic allocation
 
 > **Status: approved for the build (2026-12-21).** Derived from `model/behavior.sysml` and
 > `model/structure.sysml` (BD-01 to BD-98). Every decision in §5 is settled and applied to
@@ -25,9 +25,12 @@
   every event for one spacecraft in order on one partition: for example, a
   `task.execute` always comes before its `task.cancel`.
 - **One producer per topic.** That gives clean ACLs and an obvious owner. For
-  `passplan` topics the producer is one of its two applications, except
-  `passplan.activity.v1`: passplan-executive issues `activity.complete` and
-  passplan-administrator `activity.remove` (BD-73).
+  `passplan` topics the producer is one of its two applications. The one exception,
+  `passplan.activity.v1` with `activity.complete` from passplan-executive and
+  `activity.remove` from passplan-administrator, was removed by BD-103:
+  `activity.remove` now has its own topic, `passplan-administrator.activity.v1`. Its
+  producer role names the application, so its type is
+  `passplan-administrator.activity.remove.v1` (BD-46; lead decision D-29).
 - **Retention:** 12 h unless stated otherwise. Snapshot topics are compacted.
 
 ## 2. Event catalog
@@ -39,7 +42,7 @@
 | `mission-planning.contact-schedule.update.v1` | mission-planning | passplan-executive, ground, passplan-ui | Daily schedule (BD-36), or a replan | scid, schedule_version, horizon, contacts[contact_id, antenna, aos, los, contact_type] | `ContactScheduleUpdate` | `mission-planning.contact-schedule.v1` |
 | `mission-planning.activity.add.v1` | mission-planning | passplan-administrator | One activity to put at the end of a list, such as the daily `spc-load` (BD-36, BD-53) | scid, activity_id (idempotency key), procedure_id, arguments{}; the envelope's `time` is when it was added | `ActivityAdd` | `mission-planning.activity.v1` |
 | `passplan.activity.complete.v1` | passplan-executive | passplan-administrator, mission-planning | A dynamic activity's task passed (BD-72); sent once per activity | scid, activity_id, procedure_id, contact_id, task_id | `ActivityComplete` | `passplan.activity.v1` |
-| `passplan.activity.remove.v1` | passplan-administrator | mission-planning | An operator removed an activity from a dynamic list (BD-73) | scid, activity_id, procedure_id, actor, reason | `ActivityRemove` | `passplan.activity.v1` |
+| `passplan-administrator.activity.remove.v1` | passplan-administrator | mission-planning | An operator removed an activity from a dynamic list (BD-73) | scid, activity_id, procedure_id, actor, reason | `ActivityRemove` | `passplan-administrator.activity.v1` (BD-103) |
 | `passplan.dynamic-list.update.v1` | passplan-administrator | passplan-executive, passplan-ui | The list changed: an activity added by Mission Planning, an operator edit, or a completed activity dropped (BD-51) | scid, list_version, activities[activity_id, procedure_id, arguments{}, added_at (BD-54), source] in list order, which is the priority (BD-53), change{kind, activity_id}, changed_by, reason (design §5.2) | `DynamicListUpdate` | `passplan.dynamic-list.v1` |
 | `passplan.procedure.update.v1` / `passplan.procedure.retire.v1` | passplan-administrator | passplan-executive, mission-planning, command-control | Procedure added, changed or retired (retire is followed by a tombstone) | update: procedure_id, version, revision, description, scope, arguments[], constraints[], expected_duration_s, hazardous; retire: procedure_id, version, revision (design §5.2) | `ProcedureUpdate`; retire: `ProcedureCatalogChange` | `passplan.procedure.v1` |
 | `passplan.template.update.v1` / `passplan.template.retire.v1` | passplan-administrator | passplan-executive, mission-planning | Template added, changed or retired | update: contact_type, version, revision, description, activities[activity_id, procedure_id, arguments{}, earliest_start], dynamic_window; retire: contact_type, version, revision (design §5.2) | `TemplateUpdate`; retire: `TemplateCatalogChange` | `passplan.template.v1` |
@@ -54,18 +57,20 @@ passplan-executive's other task events are in §2.3.
 
 | Event | Producer | Consumers | Trigger | Payload | Model item | Topic |
 |---|---|---|---|---|---|---|
-| `passplan.task.execute.v1` | passplan-executive | command-control, passplan-ui | A template activity is due, a dynamic activity is selected, or an operator starts one | scid, task_id, execution_id (idempotency key), procedure_id, arguments{}, activity_id, kind (template or dynamic, BD-79), contact_execution_id | `TaskExecute` | `passplan.task.v1` |
+| `passplan.task.execute.v1` | passplan-executive | command-control, passplan-ui | A template activity is due, a dynamic activity is selected, an operator starts one, or a retry starts a new execution of the same task once the old one has finished (BD-56) | scid, task_id, execution_id (idempotency key), procedure_id, arguments{}, activity_id, kind (template or dynamic, BD-79), contact_execution_id | `TaskExecute` | `passplan.task.v1` |
 | `passplan.task.cancel.v1` | passplan-executive | command-control, passplan-ui | Operator cancel, prompt response (retry or cancel), or forced cancel at the task's bound (BD-18) | scid, task_id, execution_id, reason | `TaskCancel` | `passplan.task.v1` |
 | `command-control.task.begin.v1` | command-control | passplan-executive, passplan-ui | Script loaded; execution starts | scid, task_id, execution_id, step_count | `TaskBegin` | `command-control.task.v1` |
-| `command-control.task.advance.v1` | command-control | passplan-executive, passplan-ui | A step was verified | ..., step (k of N) | `TaskAdvance` | `command-control.task.v1` |
+| `command-control.task.advance.v1` | command-control | passplan-executive, passplan-ui | A step was verified | ..., step (k of N), step_count | `TaskAdvance` | `command-control.task.v1` |
 | `command-control.task.prompt.v1` | command-control | passplan-executive | The procedure asks for direction | ..., prompt_id, failed_step (only if a step failed, BD-87), text | `TaskPrompt` | `command-control.task.v1` |
-| `command-control.task.finish.v1` | command-control | passplan-executive | Execution ended | ..., result (pass, fail, cancelled), failed_step (only if a step failed, BD-78), message | `TaskFinish` | `command-control.task.v1` |
+| `command-control.task.finish.v1` | command-control | passplan-executive | Execution ended | ..., result (pass, fail, cancelled), step (last verified step, 0 if none), failed_step (only if a step failed, BD-78), message | `TaskFinish` | `command-control.task.v1` |
 
 ### 2.3 Contact execution and task state (published by passplan-executive)
 
 The v1 consumer is passplan-ui (BD-74, REQ-053). Later versions can add consumers, such
 as an archive (BD-84) or external automation (BD-80), without changing the events.
-mission-planning also consumes `contact.complete` and `contact.reject`.
+mission-planning also consumes `contact.complete`, and with passplan-administrator
+`activity.complete`, through the narrower `ActivityOutcomeFeed` of the model; neither reads
+any other event of these topics (BD-103).
 Contact events carry Mission Planning's `contact_id`, so the UI can match them to the
 contacts it lists from the schedule (BD-75). These are
 as-run results. Predictions never go on these topics (BD-76, §2.4).
@@ -79,7 +84,7 @@ as-run results. Predictions never go on these topics (BD-76, §2.4).
 | `passplan.task.prompt.v1` | `command-control.task.prompt` received; responders answer over HTTP | scid, task_id, execution_id, prompt_id, failed_step (only if a step failed, BD-87), text | `TaskPromptNotice` | `passplan.task.v1` |
 | `passplan.task.stall.v1` / `passplan.task.recover.v1` | Watchdog (BD-43): no begin, progress or cancel confirmation for 30 s / the task goes on. If it completes instead, `task.complete` ends the stall | scid, task_id, execution_id, since; stall also waiting_for (begin, advance, finish, BD-89) | `TaskStall` / `TaskRecover` | `passplan.task.v1` |
 | `passplan.task.complete.v1` | Task finished | scid, task_id, activity_id, kind, contact_id, result, failed_step (only if a step failed, BD-78), reason, executions (count of executions, BD-56) | `TaskComplete` | `passplan.task.v1` |
-| `passplan.approval.request.v1` | Hazardous task, at the approval lead time (REQ-023) | scid, contact_execution_id, contact_id, approval_id, activity_id, procedure_id, deadline | `ApprovalRequest` | `passplan.contact.v1` |
+| `passplan.approval.request.v1` | Hazardous activity, once per contact, at the approval lead time before that contact's `contact.start` (REQ-023, BD-101) | scid, contact_execution_id, contact_id, approval_id, activity_id, procedure_id, deadline (template: the activity's earliest start; dynamic: the contact's `contact.start`) | `ApprovalRequest` | `passplan.contact.v1` |
 
 ### 2.4 Requests, alerts and forecasts (published by passplan-executive)
 
@@ -103,7 +108,7 @@ never shares a type with the state change it causes (`contact.hold` on
 | `activity.start` | Operator | `ActivityStartCommand` | `task.execute` |
 | `activity.cancel` | Operator | `CancelCommand` | For a task: `task.cancel`, then `task.complete` once its execution's `task.finish` arrives (BD-57): cancelled, or pass if the execution passed first (BD-60). For a planned template activity: none; its result is in `contact.complete` (BD-71) |
 | `prompt.respond` | Operator | `PromptRespond` | `task.cancel`; once the cancelled execution's `task.finish` arrives, `task.execute` (retry, BD-56) or `task.complete` (cancel, BD-57). A retry that fails the pre-start checks is refused (BD-85) |
-| `approval.grant` / `approval.deny` | Ops Lead | `ApprovalDecision` | none; a denied activity is cancelled (design §4.5) |
+| `approval.grant` / `approval.deny` | Ops Lead | `ApprovalDecision` | none; a denied template activity is cancelled, a denied dynamic activity stays on the list but doesn't start in that contact (design §4.5, BD-101) |
 | `passplan.pause` / `passplan.resume` | Ops Lead | `PassplanPause` / `PassplanResume` | none (record only) |
 | `dynamic-list-mode.set` | Operator | `DynamicListModeSet` | none (record only) |
 
@@ -117,7 +122,7 @@ by SCID, all sharing a `selection_id`. The `global` key goes away (BD-44).
 ### 2.6 Internal, never published
 
 `contact.cancel` (derived from a newer schedule, BD-82), `activity.due`, `activity.select`,
-`activity.delist`, and the command-control internals
+`activity.delist`, `approval.deadline` (BD-101), and the command-control internals
 `ScriptLoad`, `ScriptFail`, `StepVerify` and `StepFail`.
 
 ### 2.7 What passplan-ui consumes
@@ -143,7 +148,7 @@ The last column names a diagram in `docs/sequences.md` that shows the events.
 | Execution begun and step progress (k of N) | `command-control.task.begin`, `advance` | NominalContact |
 | Dynamic list of each spacecraft | `passplan.dynamic-list.update` | AddActivity, NominalContact |
 | PassplanMode, DynamicListMode, and who did what | `passplan.operator-action.record` | ManualDynamicList, PauseAndResume |
-| Approvals to give, alerts | `passplan.approval.request`, `passplan.alert.raise` | none |
+| Approvals to give, alerts | `passplan.approval.request`, `passplan.alert.raise` | OverlapRejection (alert) |
 | Active `schedule_version`, ground AOS and LOS | `command-control.spacecraft-state.report`, `ground.signal.acquire`, `lose` | none |
 | Simulated time and countdowns | `sim-clock.clock.set` | none |
 
@@ -170,7 +175,8 @@ Every name gains its producer's role (BD-46). The last column lists other change
 |---|---|---|---|---|---|
 | `mission-planning.contact-schedule.v1` | mission-planning | passplan-executive, ground, passplan-ui | SCID | compacted | none |
 | `mission-planning.activity.v1` | mission-planning | passplan-administrator | SCID | **7 d** | **new**: replaces `dynamic-list.v1`. Not compacted, because every addition counts (BD-53) |
-| `passplan.activity.v1` | passplan-executive (`complete`), passplan-administrator (`remove`) | passplan-administrator, mission-planning | SCID | **7 d** | **new**: what became of each dynamic activity (BD-72, BD-73) |
+| `passplan.activity.v1` | passplan-executive | passplan-administrator, mission-planning | SCID | **7 d** | **new**: dynamic activities that passplan-executive completed (BD-72); `activity.remove` moved out (BD-103) |
+| `passplan-administrator.activity.v1` | passplan-administrator | mission-planning | SCID | **7 d** | **new** (BD-103): activities an operator removed (BD-73); 3 partitions like every topic |
 | `passplan.dynamic-list.v1` | passplan-administrator | passplan-executive, passplan-ui | SCID | compacted | **new**: passplan-executive's only source of dynamic lists (BD-51) |
 | `passplan.procedure.v1` | passplan-administrator | passplan-executive, mission-planning, command-control | procedure ID | compacted | was `procedure-catalog.v1` (BD-62) |
 | `passplan.template.v1` | passplan-administrator | passplan-executive, mission-planning | contact type | compacted | was `template-catalog.v1` (BD-62); key was template name (BD-03: one template per type) |
@@ -211,9 +217,10 @@ The emulated RF topics (`command-control.uplink.v1`, `ground.space-uplink.v1`, `
 - **passplan-administrator and Mission Planning read no task events.** Only
   passplan-executive knows which task ran which activity, so it reports a completed
   dynamic activity to both, by activity ID (BD-72).
-- **One topic for what became of an activity.** `activity.complete` and
-  `activity.remove` share `passplan.activity.v1`, so Mission Planning reads one topic.
-  Their two issuers aren't ordered with each other: if an operator removes an
+- **One topic per producer for what became of an activity** (BD-103).
+  `activity.complete` is on `passplan.activity.v1` and `activity.remove` on
+  `passplan-administrator.activity.v1`; Mission Planning reads both. They aren't ordered
+  with each other, which they weren't on one topic either: if an operator removes an
   activity whose task is running, a `complete` can follow the `remove`, and the pass
   still counts.
 - **Mission Planning ignores activity IDs it didn't issue** (BD-83). Both events are sent
@@ -222,7 +229,8 @@ The emulated RF topics (`command-control.uplink.v1`, `ground.space-uplink.v1`, `
   than the daily cycle can't lose one, or leave a completed activity, such as a
   load, on the list.
 - **Predictions and results never share a topic** (BD-76). A consumer of
-  `passplan.contact.v1`, `passplan.task.v1` or `passplan.activity.v1` can treat every event
+  `passplan.contact.v1`, `passplan.task.v1`, `passplan.activity.v1` or
+  `passplan-administrator.activity.v1` can treat every event
   as something that happened. If simulations are added, their results get a topic of
   their own too.
 - **SCID keys everywhere** except reference data. Ordering matters per
@@ -251,3 +259,4 @@ The emulated RF topics (`command-control.uplink.v1`, `ground.space-uplink.v1`, `
 | E-17 | **Approved (BD-74), and applied here and in behavior.sysml.** passplan-ui reads step progress straight from `command-control.task.v1`. The alternative, passplan-executive republishing each step, would keep the UI off command-control's topic but double the step events | behavior.sysml (applied), §2.7 |
 | E-18 | **Approved (BD-75), and applied here and in behavior.sysml.** Drop `passplan.contact.schedule.v1` and `passplan.contact.forecast.v1`: the UI lists contacts from Mission Planning's schedule and loads a contact's forecast on request. A forecast event on a topic of its own came back with BD-76 (E-19) | behavior.sysml (applied), §2.3, §2.7 |
 | E-19 | **Approved (BD-76), and applied here and in behavior.sysml.** The forecast event is named `passplan.forecast.update.v1`, on its own topic, `passplan.forecast.v1` | behavior.sysml (applied), §2.4, §3 |
+| E-20 | **Approved (BD-103), and applied here, in design §2.2 and in structure.sysml.** `activity.remove` moves to its own topic, `passplan-administrator.activity.v1` (key SCID, 7 d), with type `passplan-administrator.activity.remove.v1` (lead decision D-29), so every topic has one producer. Mission Planning and passplan-administrator use the model's `ActivityOutcomeFeed` (`activity.complete`, `contact.complete`) instead of `ContactExecutionFeed` | §1, §2.1, §2.3, §3, §4; structure.sysml |

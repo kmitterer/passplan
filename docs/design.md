@@ -67,6 +67,14 @@ Every topic has **3 partitions** in the demo, enough to show keyed ordering. The
 `kafka-init` container creates them all, with their retention and compaction, before any
 application starts. Applications never create topics.
 
+**One producer per topic** (BD-103). passplan-executive's `activity.complete` is on
+`passplan.activity.v1`; passplan-administrator's `activity.remove` has a topic of its own,
+**`passplan-administrator.activity.v1`**: producer passplan-administrator, consumer
+mission-planning, key SCID, 3 partitions, retention 7 days, like `passplan.activity.v1`.
+mission-planning reads both; passplan-administrator reads only `passplan.activity.v1`. In
+the model, both read passplan-executive's `ActivityOutcomeFeed` (`activity.complete` and
+`contact.complete`) instead of all of `ContactExecutionFeed`.
+
 The emulated RF path is internal to the emulators: `command-control.uplink.v1`,
 `ground.space-uplink.v1`, `spacecraft.space-downlink.v1` and `ground.downlink.v1`, 12 h.
 ground forwards uplink only while a link is up, and downlink only while it is up and the
@@ -164,7 +172,19 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
   and Docker VM clocks, so a skew common to all applications is reported, not failed.
 - **Timeouts that protect the software are real time;** timeouts that are part of the
   operations concept (the 30 s watchdog, the 10 s telemetry staleness limit, the 2 min
-  contact offsets) are simulated, as the CONOPS defines them.
+  contact offsets) are simulated, as the CONOPS defines them. Processing-latency limits
+  (REQ-007, REQ-008, REQ-053, REQ-055) are real time.
+- **Real-time headroom at 30x.** A simulated timeout of *t* s leaves *t* / 30 s of real time
+  at the maximum speed, and every real delay on the path it guards (Kafka hops, CPU
+  throttling, Redis and PostgreSQL writes) eats into it. The tightest is the telemetry
+  staleness limit:
+  - 10 s simulated is 333 ms real at 30x;
+  - a frame comes every 2 s simulated, which is 67 ms real (§6.4);
+  - so the path spacecraft → ground → command-control → passplan-executive has a budget of
+    (10 s − 2 s) / 30 ≈ **265 ms real**, end to end, including any CFS throttling (§10.1).
+  The 30 s watchdog and the 30 s command verification each leave 1 s real; command
+  acknowledgements stay under 300 ms real (§6.4). A change to CPU limits, consumer polling
+  or the outbox relay is checked against these budgets, for example with TC-62.
 - The **scenario** (`content/scenarios/<name>.yaml`, chosen by `SCENARIO`) fixes the start
   time, the spacecraft, antennas, visibilities, the initial speed and the faults with their
   simulated times. sim-clock's scenario runner calls the emulators' fault APIs at those times.
@@ -195,7 +215,9 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
 The **state machines in `behavior.sysml`** (contact execution, template activity, dynamic
 activity, task, task execution, PassplanMode, DynamicListMode, SpacecraftCommanding) become
 table-driven code: one table per machine, one unit test per transition, refused transitions
-included. Names of states and events are those of the model.
+included. Names of states and events are those of the model. The task execution machine
+belongs to command-control, which runs it (§6.3); passplan-executive keeps a copy of each
+execution's state, driven by command-control's events.
 
 ### 4.2 Building contact executions (REQ-001 to REQ-009)
 
@@ -211,7 +233,8 @@ contact executions of that spacecraft (BD-08):
 - a contact type with no template is rejected with an alert (REQ-004).
 
 A catalog change (template or procedure) rebuilds the upcoming, not active, contact
-executions that use it (REQ-007). 1,000 contacts must build within 5 s (REQ-008).
+executions that use it within 5 s (real, REQ-007). 1,000 contacts must build within 5 s
+(real, REQ-008).
 
 ### 4.3 Executing contacts (REQ-020 to REQ-047)
 
@@ -245,15 +268,33 @@ executions that use it (REQ-007). 1,000 contacts must build within 5 s (REQ-008)
   `true`/`false` or a quoted string. They are parsed by a small grammar, never `eval`. A
   value older than 10 s (simulated) counts as false.
 - **Time fit** (REQ-022): `now + expected_duration_s` must be no later than the task's bound.
-- **Approval** (REQ-023): a hazardous activity needs a granted approval.
+- **Approval** (REQ-023): a hazardous activity needs an approval granted for the contact it
+  would run in (BD-101, §4.5).
 - **Expired load** (REQ-027): an `spc-load` whose day has ended is never started; during its day a late load is allowed (BD-54).
 
 ### 4.5 Approvals and alerts
 
-- **Approvals.** For a hazardous activity, passplan-executive publishes `approval.request`
-  15 min (simulated) before `contact.start`, or at once if the contact is built later. The
-  deadline is the activity's earliest start. Without a grant by then, the activity is
-  cancelled with reason `approval-missing`. A deny cancels it with `approval-denied`.
+- **Approvals** are per contact (REQ-023, BD-101). For a hazardous activity,
+  passplan-executive publishes one `approval.request` per activity and contact, 15 min
+  (simulated, the approval lead time) before that contact's `contact.start`, or at once if
+  the contact execution is built later. Without a grant by the deadline the alert
+  `approval-missing` is raised. A grant or deny after the deadline, or a second decision, is
+  refused (409 `approval-closed`).
+  - **Template activity:** the deadline is the activity's earliest start. Without a grant by
+    then, the activity is cancelled with reason `approval-missing`; a deny cancels it at once
+    with `approval-denied`. The deadline is absolute (lead decision D-27): both cancel the
+    activity even while its contact is held or its spacecraft paused, unlike the other
+    pre-start checks, which wait for the hold or pause to end (model:
+    `TemplateActivityStates`, transitions `approvalMissing` and `approvalDenied`).
+  - **Dynamic activity:** a request goes for each contact of the spacecraft, at that
+    contact's request time, for every hazardous activity on the list then (valid and not
+    expired). An activity listed later is not requested for that contact; it waits for the
+    next one. The deadline is the contact's `contact.start` (D-26). Without a grant by then,
+    or after a deny, the activity stays on the list and is neither selected nor started by
+    an operator in that contact (guard `approved` of `DynamicActivityStates`); a deny raises
+    no alert, its `operator-action.record` is the record. A grant covers that contact only
+    and lapses at its `contact.stop` if the activity didn't run there; the next contact
+    gets a new request. A retry of the same task needs no new approval (BD-85).
 - **Alerts** (`passplan.alert.raise`) have a code from this list, a severity (`info`,
   `warning`, `critical`) and the IDs concerned:
 
@@ -317,8 +358,8 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
 - **Settled with the verifier (phase 1):**
   - `GET /v1/contacts?view=&scid=&from=&to=` returns `{"contacts": [...]}`; each item has
     `scid`, `contact_id`, `contact_execution_id`, `contact_type`, `antenna`, `aos`, `los`,
-    `start_at`, `stop_at`, `state` (the model's state names, plus `rejected` and
-    `cancelled`), `result`, `reason`. `GET /v1/contacts/{contact_id}` adds `dynamic_window`
+    `start_at`, `stop_at`, `state` (the model's state names, `rejected` and
+    `cancelled` included), `result`, `reason`. `GET /v1/contacts/{contact_id}` adds `dynamic_window`
     `{start, end}`, `activities` (`activity_id`, `kind`, `procedure_id`, `arguments`,
     `earliest_start`, `expected_duration_s`, `state`, `result`, `reason`) and `tasks`.
     `upcoming` is every `scheduled` contact, `from`/`to` filter on AOS.
@@ -358,7 +399,7 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
   changed (the contact, task, prompt, approval or the spacecraft list), **403** problem for a
   role that may not do it (REQ-054), **404** for an unknown ID, and **409** problem when the
   request is refused by a rule, with `detail` giving the reason code (for example
-  `held`, `does-not-fit`, `constraint-false`, `approval-missing`, `cancel-pending`,
+  `held`, `does-not-fit`, `constraint-false`, `approval-missing`, `approval-closed`, `cancel-pending`,
   `not-running`, `another-contact-commanding`, `expired-load`). Codes are listed in
   `docs/logging.md`. A refused request changes nothing.
 - Each accepted request publishes one `passplan.operator-action.record` per spacecraft
@@ -377,7 +418,9 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
   an operator must still be inside the dynamic window. `contact-held-up` may come at once.
   `contact.request` is sent once per at-risk load, `window_start` about the request time and
   `window_end` the load's day start. An expired load is left out of the forecast entirely.
-  `approval.request` goes at `contact.start` − 15 min with `deadline` the earliest start.
+  `approval.request` goes at `contact.start` − 15 min with `deadline` the earliest start
+  for a template activity, and the contact's `contact.start` for a dynamic one (per
+  contact, BD-101, §4.5).
   `contact.complete` lists activities cancelled during a hold, and a skipped contact's, as
   `cancelled` (reason `paused` for skipped). `task.complete.executions` is a count. Several
   pending faults may apply to one execution; `fail-step` doesn't perform the step;
@@ -447,7 +490,7 @@ dynamic_window:
 | `passplan.template.update.v1` | contact_type | contact_type, version, revision, description, activities[activity_id, procedure_id, arguments{}, earliest_start{ref, offset_s}], dynamic_window{start{ref, offset_s}, end{ref, offset_s}} |
 | `passplan.template.retire.v1` | contact_type | contact_type, version, revision |
 | `passplan.dynamic-list.update.v1` | SCID | scid, list_version, activities[activity_id, procedure_id, arguments{}, added_at, source (`mission-planning` or `operator`)] in priority order, change{kind (`add`, `remove`, `move`, `complete`), activity_id}, changed_by, reason |
-| `passplan.activity.remove.v1` | SCID | scid, activity_id, procedure_id, actor, reason |
+| `passplan-administrator.activity.remove.v1` (on `passplan-administrator.activity.v1`, BD-103) | SCID | scid, activity_id, procedure_id, actor, reason |
 
 Argument values are strings, numbers or booleans. `list_version` goes up by one with every
 change to that spacecraft's list. The envelope's `time` is the simulated time of the change.
@@ -569,7 +612,8 @@ faults: []                     # increment 7
   arguments{}. The daily load is `activity_id` `spc-load-<scid>-<yyyy-mm-dd>`, procedure
   `spc-load`, arguments `{loadfile, load_date, schedule_version}`. Extra activities from the
   scenario get `act-<scid>-<nnnn>`.
-- Mission Planning keeps the IDs it issued in Redis and reads `passplan.activity.v1`; an
+- Mission Planning keeps the IDs it issued in Redis and reads `passplan.activity.v1` and
+  `passplan-administrator.activity.v1` (BD-103); an
   `activity.complete` or `activity.remove` for an ID it didn't issue is ignored (BD-83), and
   one it did is logged and recorded.
 - Contact requests (REQ-045) come in increment 6, faults in increment 7.
@@ -647,6 +691,18 @@ and carry on (the model's `recover`) or prompt.
 | `task.cancel` while requested, running or prompting | `cancelled`, `cancelled: <reason>`, once the run has ended (command-control waits at most 2 s real for the script to unwind) |
 | `task.cancel` after `task.finish` | Nothing; logged at `info` with `cancel-after-finish`. A pass published first stands (TC-17) |
 | `task.cancel` for an unknown `execution_id` | `cancelled`, `cancelled before execute`; the ID is recorded, so a later `task.execute` with it is ignored |
+
+**The cancel guarantee (REQ-064, BD-102).** passplan-executive releases a spacecraft for its
+next task of scope spacecraft only on `task.finish` (`SpacecraftCommanding`, REQ-028), so
+command-control guarantees that a cancel ends the execution: a cancelled execution that
+hasn't finished gets `task.finish` `cancelled` within 2 s (real) of the `task.cancel`, even
+if its script ignores the cancel and keeps running (`CANCEL_WAIT_S` = 2.0), and a restart
+finishes every open execution as `fail` (**Restart** below). The code already does both;
+REQ-064 states them as an interface requirement (TC-63). The `ignore-cancel` fault (§6.7)
+breaks the guarantee on purpose, to test how passplan-executive copes (TC-22); it is a demo
+fault, not a contradiction. At more than 15x, 2 s real is longer than the 30 s (simulated)
+watchdog, so a script that doesn't unwind may show a `task.stall` (`waiting_for` finish)
+before its `task.finish`; that is not a failure (REQ-031).
 
 **The procedure API** (`ctx`). All times are simulated (simclock); a paused clock pauses
 every timeout.
@@ -822,7 +878,7 @@ clears them) and each applies once unless it has `count`.
 | command-control | `prompt` | scid, procedure_id, step, text | At `step` the execution prompts with `text` instead of going on (and never returns, like `ctx.prompt`) |
 | command-control | `stall` | scid, procedure_id, phase (`begin`, `advance`, `finish`), seconds | `task.begin`, the next `task.advance`, or `task.finish` is held back `seconds` (simulated) |
 | command-control | `overrun` | scid, procedure_id, seconds | The execution runs `seconds` (simulated) longer before it finishes |
-| command-control | `ignore-cancel` | scid, procedure_id | The execution never confirms a cancel: it publishes no `task.finish` after `task.cancel` |
+| command-control | `ignore-cancel` | scid, procedure_id | The execution never confirms a cancel: it publishes no `task.finish` after `task.cancel`. This breaks REQ-064 on purpose (§6.3) |
 | ground | `no-link` | scid, contact_id | The link never comes up for that contact: no `signal.acquire`, RF dropped |
 | ground | `drop-early` | scid, contact_id, seconds_before_los | The link goes down that long before LOS: `signal.lose` then |
 | ground | `late-aos` | scid, contact_id, seconds | The link comes up that long after AOS |
@@ -858,6 +914,18 @@ bodies with an `at` time and the emulator's name; sim-clock's scenario runner po
   tasks, results and grades, compared on `(contact_id, activity_id, procedure_id, result,
   grade)`; IDs and wall times may differ. Emulators take any randomness from the scenario's
   seed.
+- **Settled with the verifier (increment 7, phase 1):** assumptions are those in
+  `tests/acceptance/support/hardening.py` (`ASSUMED`). Redis has a read-only `inspector`
+  ACL user (password from `.env`, placeholder in `.env.example`) allowed only `SCAN`, `TYPE`,
+  `PTTL`, `TTL`, `EXISTS` and `DBSIZE` on all keys, so TC-59 can list keys without reading
+  values. `GET /v1/scenario/faults` returns `{"faults": [{at, target, fault, state,
+  posted_at}]}`; `POST` answers 201 with the entry; a bad entry is 422; entries can't be
+  removed. `fault-posted` and `consumer-resumed` put their data in `details`;
+  `details.offsets` maps `"<topic>:<partition>"` to the next offset to read. Consumers
+  that re-read a compacted topic from the start by design (clock followers, the executive's
+  catalog) log `consumer-replayed` with the same `details` instead. sim-clock
+  consumes no topic. The emulators' `{service}:offset:…` row in `redis-keys.md` means the
+  emulators only.
 - **Footprint (TC-49).** The test reports each container's peak memory and image size
   against §10.1's targets; it fails only above the 4-core and 8 GB totals.
 
@@ -943,6 +1011,12 @@ by version with their SHA-256 in a comment, from the projects' official releases
 | Kafka, PostgreSQL or Redis down | Readiness check | `/readyz` 503, `/healthz` stays 200; clients reconnect with backoff and jitter |
 | Outbound HTTP | Timeouts: 2 s connect, 5 s total (real) | Retry only idempotent calls, with backoff and jitter |
 
+**Known risk, deferred to v2 (BD-102).** A spacecraft is released for its next task only
+when command-control reports `task.finish`. If command-control breaks its cancel guarantee
+(REQ-064), every later contact of that spacecraft is held up, and passplan-executive can only
+raise `contact-held-up` (REQ-028). v1 has no Ops Lead action to release commanding by hand;
+it is deferred to v2.
+
 ---
 
 ## 9. Observability
@@ -988,11 +1062,13 @@ by version with their SHA-256 in a comment, from the projects' official releases
 - **Healthchecks** request `/readyz` with bash's `/dev/tcp` and pass only on 200. A Python
   process every 10 s cost about 0.3 s of CPU inside the container's quota and delayed
   spacecraft frames by up to 100 ms (#18).
-- **CPU limits** add up to at most 4 cores (REQ-701). spacecraft has 0.5 (its frame bursts are throttled at
-  0.25) and postgres 0.25 (it uses under 5% of a core until passplan-executive stores
-  state; measure it again from increment 4). From increment 5 passplan-ui has 0.5 (at 0.25 its
-  updates to `/` came later than 1 s with three contacts active) and kafka 0.75 (about 0.26
-  core in use at 30x).
+- **CPU limits** are caps against a runaway container, not a budget: 1.0 core for each
+  application and emulator, 1.5 for kafka, 1.0 for postgres and 0.5 for redis. REQ-701's
+  4 cores apply to total use, which TC-49 measures (about 1.5 cores at 30x). Until increment 5
+  the limits added up to 4 cores, with 0.1 to 0.75 per container. Small CFS quotas throttled
+  bursty, multi-threaded services for about 100 ms at a time even at under 1% average use:
+  ground made telemetry stale and failed TC-11 at 30x (#26), and sim-clock answered
+  `GET /v1/clock` after 2 s (#27). See the build log, D-24 and D-25.
 - **Mounts:** `content/` read-only into passplan-administrator, mission-planning and
   sim-clock (scenarios); `data/loads/` read-write into mission-planning and read-only into
   command-control, at the same path (ADR 0010).
@@ -1084,7 +1160,7 @@ cases and all earlier ones passing ([ways-of-working.md](ways-of-working.md)).
 | 3 | **Emulated execution.** command-control's procedure runner, spacecraft, ground and the RF path (§6.3 to §6.5); the demo procedures and Nominal template | No TC of its own: spec tests of §6.3 to §6.5 driven by `task.execute` directly (begin, advance, prompt, finish, cancel), and one Nominal contact run by a stand-in for passplan-executive |
 | 4 | **passplan-executive core.** Contact building, overlap rejection, contact window, template and dynamic tasks, bounds, grading, outbox, inbox, Redis cache | TC-01 to TC-05, TC-10, TC-11 to TC-17, TC-21, TC-45, TC-48 |
 | 5 | **UI and forecasts.** The four screens with live updates, read-only; forecasts, prompt publication and the watchdog in passplan-executive (§4.8, §7.1) | TC-07, TC-41, TC-42, TC-43 |
-| 6 | **The rest of the behavior.** command-control's "never begins" and "never confirms a cancel" faults; prompt responses and retry, hold, manual mode, pause, approvals and roles, `spc-load` and contact requests, the remaining alerts, operator-action records, and their UI buttons | TC-06, TC-18 to TC-20, TC-22 to TC-40 |
+| 6 | **The rest of the behavior.** command-control's "never begins" and "never confirms a cancel" faults; prompt responses and retry, hold, manual mode, pause, approvals and roles, `spc-load` and contact requests, the remaining alerts, operator-action records, and their UI buttons | TC-06, TC-18 to TC-20, TC-22 to TC-40, TC-63, TC-64 |
 | 7 | **Hardening.** Restarts and Redis, scenarios and faults, clock-speed changes, memory | TC-44, TC-46, TC-47, TC-49, TC-51, TC-52, TC-56, TC-59, TC-62 |
 
 TC-57, TC-58 and TC-60 are deferred (BD-93, BD-94), and TC-61 with Kubernetes (BD-100).
