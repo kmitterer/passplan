@@ -334,6 +334,16 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
   - The outbox hold is not saved: a restarted passplan-executive publishes its pending rows.
   - `tx-on` has no constraint (no telemetry is fresh before the transmitter is on);
     `health-check` carries `battery_soc >= 20` instead.
+- **Settled with the builder:** procedures and templates are not stored in PostgreSQL;
+  passplan-executive reads their compacted topics from the start on every start-up and is
+  ready once it has caught up (the `procedure` and `template` tables above are dropped).
+  Telemetry is kept in Redis and memory, not PostgreSQL. A missing value counts as false.
+  Until increment 6 a hazardous activity is refused with `approval-missing`. A rejected or
+  cancelled contact that comes back in a later schedule gets a new contact execution. A
+  contact passes when every template activity and every task passed and at least one task
+  ran (or the template is empty). Contact times that passed while passplan-executive was down
+  are applied at the first evaluation. Without `view`, `GET /v1/contacts` lists every contact;
+  `history` lists complete ones, newest first.
 - **Fault hook for TC-45:** `POST /v1/faults` with `{"kind": "hold-outbox"}` stops the outbox
   relay from publishing (rows still commit), and `{"kind": "release-outbox"}` starts it again;
   422 for another kind. The route exists only when `FAULTS_ENABLED=true`, which the Compose
