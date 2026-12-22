@@ -15,7 +15,8 @@ from collections.abc import Iterator
 
 import pytest
 
-from support import admin, clock, config, content, procs, rf, simtime
+from support import admin, clock, compose, config, content, names, procs, rf, simtime
+from support import executive as ex
 from support import http as web
 
 _TC = re.compile(r"^TC-\d{2}$")
@@ -148,3 +149,51 @@ def load_files(stack_ready: None) -> Iterator[rf.LoadFiles]:
         yield files
     finally:
         files.close()
+
+
+@pytest.fixture(scope="session")
+def ex_procs(content_guard: None) -> Iterator[ex.ExecProcedures]:
+    """The procedures of passplan-executive's tests (support/executive.py), written once per
+    session and served by passplan-administrator before the first test uses them."""
+    written = ex.ExecProcedures()
+    try:
+        written.write()
+        written.wait_served()
+        yield written
+    finally:
+        written.remove()
+
+
+@pytest.fixture
+def ex_templates(content_guard: None) -> Iterator[list[str]]:
+    """Contact types of the templates a test wrote (support/executive.py); removed in
+    teardown."""
+    written: list[str] = []
+    try:
+        yield written
+    finally:
+        for contact_type in written:
+            content.remove_template(contact_type)
+
+
+@pytest.fixture
+def executive_stopped(stack_ready: None) -> Iterator[None]:
+    """passplan-executive stopped for the test and started again afterwards (destructive).
+
+    From increment 4 passplan-executive commands the scenario's spacecraft in every real
+    contact (the Nominal template); the emulator checks that send their own commands in a
+    real contact need that contact to themselves. Once started again it applies the contact
+    times that passed while it was down (design.md §4.8)."""
+    compose.stop(names.EXECUTIVE)
+    try:
+        yield
+    finally:
+        compose.start(names.EXECUTIVE)
+        statuses = web.wait_until_ready([names.EXECUTIVE], timeout=config.RECOVERY_S)
+        assert web.all_ready(statuses), f"passplan-executive not ready again: {statuses}"
+
+
+@pytest.fixture
+def at_10x(restore_clock: tuple[float, bool]) -> None:
+    """The clock at 10x (test-cases.md §1), put back afterwards."""
+    simtime.set_speed(10)

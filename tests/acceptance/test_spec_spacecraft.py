@@ -319,12 +319,18 @@ def _wait_sim(seconds: float) -> None:
     simtime.wait_until(simtime.now() + timedelta(seconds=seconds), simtime.real_s(seconds))
 
 
+@pytest.mark.destructive
 @pytest.mark.req("REQ-031", "REQ-701", "REQ-702", "REQ-704")
 def test_spec_command_table_in_a_real_contact(
-    cc_procs: procs.Procedures, load_files: rf.LoadFiles, restore_clock: tuple[float, bool]
+    executive_stopped: None,
+    cc_procs: procs.Procedures,
+    load_files: rf.LoadFiles,
+    restore_clock: tuple[float, bool],
 ) -> None:
     """In the next real contact of at least 280 s, of a vehicle with its transmitter off, at
-    10x (each check is in the docstring of the step below)."""
+    10x (each check is in the docstring of the step below). passplan-executive, which from
+    increment 4 commands the scenario's spacecraft in their contacts, is stopped meanwhile
+    (`executive_stopped`)."""
     now = simtime.now()
     off = {s for s, v in rf.vehicles().items() if v.get("tx_state") == "off"}
     c = rf.next_contact(
@@ -662,6 +668,10 @@ def _frame_and_report_problems(t: kafka.Tap, c: rf.Contact) -> list[str]:
         if f.type != names.SPACE_DOWNLINK_SEND or g.type != names.DOWNLINK_SEND:
             p.append(f"frame {f.data.get('frame_seq')}: types {f.type!r}, {g.type!r}")
         mine = [r for r in reports if r.data.get("sampled_at") == (f.value or {}).get("time")]
+        if len(mine) > 1:
+            # A frame sent at once after a command can share its `time` with the periodic
+            # frame just before it (seen in increment 4); the values tell them apart.
+            mine = [r for r in mine if r.data.get("values") == rf.frame_values(f)]
         if len(mine) != 1:
             p.append(f"frame {f.data.get('frame_seq')}: {len(mine)} spacecraft-state reports")
             continue

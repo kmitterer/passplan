@@ -356,3 +356,141 @@ def envelope_problems(
             for p in _nulls(ev["data"], "data")
         ]
     return problems
+
+
+class Ticker:
+    """Publishes `make()` on `topic` with `key` every `period_real_s`, from one producer in a
+    background thread, while active (a stand-in producer that keeps sending, such as
+    command-control's telemetry reports). `make` returning None skips a tick."""
+
+    def __init__(
+        self,
+        topic: str,
+        key: str,
+        make: Callable[[], dict[str, Any] | None],
+        period_real_s: float = 0.1,
+    ) -> None:
+        self.topic, self.key, self.make, self.period = topic, key, make, period_real_s
+        self.sent = 0
+        self._stop = threading.Event()
+        self._ready = threading.Event()
+        self._error: BaseException | None = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def __enter__(self) -> Ticker:
+        self._thread.start()
+        if not self._ready.wait(30) or self._error is not None:
+            self.close()
+            raise RuntimeError(f"ticker on {self.topic} did not start: {self._error!r}")
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+        if self._error is not None and exc[0] is None:
+            raise AssertionError(f"ticker on {self.topic} failed: {self._error!r}")
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=15)
+
+    def _run(self) -> None:
+        try:
+            asyncio.run(self._tick())
+        except BaseException as exc:  # reported in __enter__ or __exit__
+            self._error = exc
+            self._ready.set()
+
+    async def _tick(self) -> None:
+        producer = AIOKafkaProducer(bootstrap_servers=config.KAFKA_BOOTSTRAP, acks="all")
+        await producer.start()
+        try:
+            self._ready.set()
+            while not self._stop.is_set():
+                started = time.monotonic()
+                event = await asyncio.to_thread(self.make)
+                if event is not None:
+                    await producer.send_and_wait(
+                        self.topic,
+                        value=json.dumps(event).encode("utf-8"),
+                        key=self.key.encode("utf-8"),
+                    )
+                    self.sent += 1
+                left = self.period - (time.monotonic() - started)
+                if left > 0:
+                    await asyncio.sleep(left)
+        finally:
+            await producer.stop()
+
+
+class Echo:
+    """Delivers every record on `topics` that `pred` accepts a second time, at once: the same
+    topic, key and bytes, so the same CloudEvent `id` (at-least-once delivery, TC-48). Its
+    own copies are recognised by (topic, CloudEvent id) and not echoed again. `echoed` counts
+    the copies sent."""
+
+    def __init__(self, *topics: str, pred: Callable[[Record], bool]) -> None:
+        self.topics = list(topics)
+        self.pred = pred
+        self.echoed = 0
+        self._seen: set[tuple[str, str]] = set()
+        self._stop = threading.Event()
+        self._ready = threading.Event()
+        self._error: BaseException | None = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def __enter__(self) -> Echo:
+        self._thread.start()
+        if not self._ready.wait(30) or self._error is not None:
+            self.close()
+            raise RuntimeError(f"echo on {self.topics} did not start: {self._error!r}")
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+        if self._error is not None and exc[0] is None:
+            raise AssertionError(f"echo on {self.topics} failed: {self._error!r}")
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=15)
+
+    def _run(self) -> None:
+        try:
+            asyncio.run(self._echo())
+        except BaseException as exc:  # reported in __enter__ or __exit__
+            self._error = exc
+            self._ready.set()
+
+    async def _echo(self) -> None:
+        consumer = _consumer()
+        producer = AIOKafkaProducer(bootstrap_servers=config.KAFKA_BOOTSTRAP, acks="all")
+        await consumer.start()
+        await producer.start()
+        try:
+            tps = await _partitions(consumer, self.topics)
+            consumer.assign(tps)
+            end = await consumer.end_offsets(tps)
+            for tp in tps:
+                consumer.seek(tp, end[tp])
+            for tp in tps:
+                await consumer.position(tp)
+            self._ready.set()
+            while not self._stop.is_set():
+                batch = await consumer.getmany(timeout_ms=100)
+                now = time.monotonic()
+                for records in batch.values():
+                    for raw in records:
+                        rec = _to_record(raw, now)
+                        if rec.value is None or not self.pred(rec):
+                            continue
+                        ident = (rec.topic, str(rec.value.get("id")))
+                        if ident in self._seen:
+                            continue  # our own copy
+                        self._seen.add(ident)
+                        await producer.send_and_wait(rec.topic, value=raw.value, key=raw.key)
+                        self.echoed += 1
+        finally:
+            await consumer.stop()
+            await producer.stop()

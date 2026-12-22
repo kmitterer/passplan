@@ -9,7 +9,9 @@ Planning would, and `passplan.activity.complete.v1` as passplan-executive will f
 increment 4 (support/standins.py).
 
 A refused request must change nothing: the list's `list_version` is the same afterwards.
-These checks use spacecraft 109 and 110, which no test case uses.
+These checks use two spacecraft of their own, outside the scenario (any valid SCID has a list,
+§5.5): from increment 4 passplan-executive runs the dynamic activities of the scenario's
+spacecraft in their contacts, which would take the tests' activities off the list.
 """
 
 from __future__ import annotations
@@ -23,8 +25,9 @@ import pytest
 
 from support import admin, checks, content, kafka, lists, names, standins
 
-SCID = "110"
-SCID_B = "109"
+_SESSION = uuid.uuid4().hex[:8]
+SCID = f"{content.TEST_PREFIX}lists-a-{_SESSION}"
+SCID_B = f"{content.TEST_PREFIX}lists-b-{_SESSION}"
 WITHIN_S = 5.0  # real; design.md §5.5: published within 2 s of the cause, tests allow 5 s
 QUIET_S = 5.0  # how long to watch for an event that must not come
 

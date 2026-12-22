@@ -33,9 +33,23 @@ Since increment 3 the tests drive command-control directly with `task.execute` a
 own (`support/procs.py`, written once per session as `zz-test-cc-*`). Contacts at chosen
 times come from stand-in schedule snapshots for SCIDs of the tests' own (`zz-test-*`, never a
 scenario spacecraft; each ends with an empty snapshot) or from Mission Planning's real
-schedules, which the tests reach by running the clock at 60x (`support/rf.py`). Load files
+schedules, which the tests reach by running the clock at 30x (`support/rf.py`). Load files
 are written to `data/loads/zz-test-loads-*/`. Values set on a vehicle with
 `POST /v1/faults` are put back, and a transmitter turned on is turned off again.
+
+Since increment 4 passplan-executive runs every contact it is given, so the stand-in for it
+is gone: the Nominal contact is TC-11, run by passplan-executive. Its tests
+(`support/executive.py`) publish stand-in snapshots for SCIDs of their own with templates of
+their own (`zz-test-ex-*`, written into `content/templates/` and waited for on Kafka), use
+procedures of their own (`zz-test-ex-*`, once per session: a sleep of `sleep_s` then
+`GEP_CHECK`, so they pass for any SCID without the RF path), fill dynamic lists through
+passplan-administrator's API, and read passplan-executive's events and read routes. A
+stand-in contact's type is `zz-test-no-template` unless a test names one, so the contacts of
+the ground and command-control checks are rejected (REQ-004) and nothing runs for them.
+`support/executive.py` also holds the response shapes assumed for passplan-executive's read
+routes, which design.md leaves open. `kafka.Ticker` stands in for a steady producer
+(telemetry, TC-15) and `kafka.Echo` delivers events twice (TC-48). The clock never runs
+above 30x (BD-99); the tests run at 10x unless they say otherwise.
 
 Overrides: `PASSPLAN_COMPOSE_FILE`, `PASSPLAN_COMPOSE_ENV_FILE`, `PASSPLAN_COMPOSE_PROJECT`,
 `PASSPLAN_HOST`, `PASSPLAN_KAFKA_BOOTSTRAP`, `PASSPLAN_CONTENT_DIR`, `PASSPLAN_LOADS_DIR`.
