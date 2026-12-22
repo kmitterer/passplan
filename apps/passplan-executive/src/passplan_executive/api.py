@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from contracts import Arguments
-from contracts.fields import ID_PATTERN
+from contracts.fields import ID_PATTERN, Timestamp
 from fastapi import APIRouter, Path, Query, Request
 from pydantic import BaseModel, Field
 from service_kit import actions
@@ -31,8 +31,8 @@ ContactState = Literal["scheduled", "active", "complete", "rejected", "cancelled
 
 
 class Window(BaseModel):
-    start: datetime
-    end: datetime
+    start: Timestamp
+    end: Timestamp
 
 
 class ContactItem(BaseModel):
@@ -43,15 +43,15 @@ class ContactItem(BaseModel):
     contact_execution_id: str
     contact_type: str
     antenna: str
-    aos: datetime
-    los: datetime
-    start_at: datetime
-    stop_at: datetime
+    aos: Timestamp
+    los: Timestamp
+    start_at: Timestamp
+    stop_at: Timestamp
     state: ContactState
     """The model's state (ContactExecutionStates), plus ``rejected`` and ``cancelled``."""
     result: Literal["pass", "fail"] | None = None
     reason: str | None = None
-    cancelled_at: datetime | None = None
+    cancelled_at: Timestamp | None = None
     schedule_version: int
 
 
@@ -66,7 +66,7 @@ class ActivityView(BaseModel):
     kind: Literal["template", "dynamic"]
     procedure_id: str
     arguments: Arguments
-    earliest_start: datetime | None = None
+    earliest_start: Timestamp | None = None
     expected_duration_s: float | None = None
     state: Literal["planned", "executing", "complete"]
     result: Literal["pass", "fail", "cancelled"] | None = None
@@ -87,9 +87,9 @@ class TaskView(BaseModel):
     result: Literal["pass", "fail", "cancelled"] | None = None
     failed_step: int | None = None
     reason: str | None = None
-    bound: datetime
-    started_at: datetime | None = None
-    finished_at: datetime | None = None
+    bound: Timestamp
+    started_at: Timestamp | None = None
+    finished_at: Timestamp | None = None
 
 
 class ContactDetail(ContactItem):

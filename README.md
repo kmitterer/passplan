@@ -11,12 +11,14 @@ Compose.
 The system is developed model-first: the SysML v2 model in `model/` is the source of truth,
 `docs/design.md` is the architecture, and `docs/test-cases.md` lists the acceptance tests.
 
-**Status:** increment 3, emulated execution. All eight applications run with health,
+**Status:** increment 4, passplan-executive core. All eight applications run with health,
 readiness, metrics, JSON logs, graceful shutdown and the shared simulated clock.
 passplan-administrator publishes the procedure and template catalog from `content/` and
 keeps the dynamic lists; mission-planning schedules the scenario's contacts and runs the
 daily planning cycle; command-control runs procedure scripts for `task.execute` events, and
-ground and spacecraft emulate the RF path. passplan-executive does not run contacts yet.
+ground and spacecraft emulate the RF path. passplan-executive builds each spacecraft's
+contacts from the schedule, rejects overlapping and template-less ones, runs template and
+dynamic activities as tasks one at a time within their bounds, and grades each contact.
 
 ## Prerequisites
 
@@ -107,6 +109,15 @@ The emulators add (design.md §6.3 to §6.6):
 | spacecraft | `POST /v1/faults` | `{kind: "set-telemetry", scid, values}` sets `battery_soc`, `storage_used_pct`, `temperature_c` or `safe_mode`; other kinds 422 until increment 7 |
 | ground | `GET /v1/links` | The links up now: `{"links": [{scid, contact_id, antenna, aos, los}]}` |
 
+passplan-executive (design.md §4.8; operator requests come in increment 6):
+
+| Endpoint | Meaning |
+|---|---|
+| `GET /v1/contacts?view=active\|upcoming\|history&scid=&from=&to=` | `{"contacts": [...]}`: contact executions (upcoming = scheduled, history = complete, newest first; no view: all, rejected and cancelled too); `from`/`to` filter on AOS |
+| `GET /v1/contacts/{contact_id}` | One contact execution with `dynamic_window`, `activities`, `tasks` and `refusals` |
+| `GET /v1/spacecraft` | `{"spacecraft": [...]}`: modes, commanding, active `schedule_version` |
+| `POST /v1/faults` | Only with `FAULTS_ENABLED=true`: `{kind: "hold-outbox"}` or `{kind: "release-outbox"}`; other kinds 422 |
+
 Edits need the headers `X-Demo-User` (any non-empty name) and `X-Demo-Role` (`operator` or
 `ops-lead`), else 403. Unknown or retired names give 404.
 
@@ -138,6 +149,8 @@ the host against the Compose stack's host ports.
 | `SCENARIO` | `default` | sim-clock, mission-planning, spacecraft | Scenario file `content/scenarios/<name>.yaml` |
 | `LOADS_DIR` | `data/loads` | mission-planning (writes), command-control (reads) | Load files `<scid>/<date>.json`; `/data/loads` in Compose. `LOAD_SPC` only reads files inside it |
 | `ADMINISTRATOR_URL` | `http://127.0.0.1:8102` | command-control | passplan-administrator, for procedure scripts; `http://passplan-administrator:8080` in Compose |
+| `COMMAND_CONTROL_URL` | `http://127.0.0.1:8105` | executive | command-control, to reconcile executions at startup; `http://command-control:8080` in Compose |
+| `FAULTS_ENABLED` | unset | executive | `true` adds `POST /v1/faults` (`hold-outbox`, `release-outbox`, TC-45); Compose sets it |
 
 Compose reads its secrets from `deploy/compose/.env`, which git ignores. `make up` creates
 it from `deploy/compose/.env.example` (placeholders only) when it is missing; change the
