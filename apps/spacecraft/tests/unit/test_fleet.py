@@ -177,6 +177,32 @@ async def test_publish_is_retried() -> None:
     assert len(frames(recorder)) == 1
 
 
+async def test_a_tick_sends_every_frame_in_one_batch_and_saves_in_one_pipeline() -> None:
+    clock, wall = clock_at(T0, speed=10)
+    redis, recorder = FakeRedis(), Recorder()
+    fleet = make_fleet(clock, redis, recorder)
+    scids = load_scids(REPO / "content", "default")
+    await fleet.load(scids)
+    for offset, scid in enumerate(scids):
+        await fleet.handle(uplink("TX_ON", f"c-{scid}", scid=scid), record(offset))
+    wall.advance(0.5)  # every transmitter on: a frame due for each of the twelve
+    recorder.batches.clear()
+    pipelines = redis.pipelines
+    await fleet.tick()
+    assert recorder.batches == [12]
+    assert redis.pipelines == pipelines + 1
+    assert sorted(key for _, key, _ in recorder.sent) == sorted(scids)
+    wall.advance(0.4)  # two more frame periods: every vehicle's frames, in order
+    recorder.sent.clear()
+    await fleet.tick()
+    assert recorder.batches[-1] == 24
+    for scid in scids:
+        times = [event.time for _, key, event in recorder.sent if key == scid]
+        assert times == [T0 + timedelta(seconds=7), T0 + timedelta(seconds=9)]
+    assert redis.pipelines == pipelines + 2
+    assert all(not vehicle.changed for vehicle in fleet.vehicles.values())
+
+
 class TestApi:
     def make(self) -> tuple[TestClient, Fleet, SimClock]:
         app = create_app(offline_settings(SERVICE), content_dir=REPO / "content")

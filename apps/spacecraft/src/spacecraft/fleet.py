@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
@@ -38,7 +38,7 @@ SERVICE = "spacecraft"
 
 
 class Publisher(Protocol):
-    async def publish(self, topic: str, key: str, event: CloudEvent) -> None: ...
+    async def publish_many(self, messages: Sequence[tuple[str, str, CloudEvent]]) -> None: ...
 
 
 class UnknownVehicleError(LookupError):
@@ -142,12 +142,13 @@ class Fleet:
             await self._clock.wait_event(self._wake, due)
 
     async def tick(self) -> None:
-        """Bring every vehicle up to now."""
+        """Bring every vehicle up to now: send every frame due without waiting for each in
+        turn, then save every changed vehicle in one pipeline (design.md §6.6, #18)."""
         async with self._lock:
             now = self._clock.now()
-            for vehicle in self.vehicles.values():
-                await self._send(vehicle, vehicle.run_until(now))
-                await self._save(vehicle)
+            due = [(vehicle, vehicle.run_until(now)) for vehicle in self.vehicles.values()]
+            await self._send_all(due)
+            await retrying("redis", partial(self._save_all, self.vehicles.values()))
 
     # ------------------------------------------------------------------ telecommands
 
@@ -226,19 +227,43 @@ class Fleet:
     # ------------------------------------------------------------------ I/O
 
     async def _send(self, vehicle: Vehicle, frames: list[Frame]) -> None:
-        for frame in frames:
-            event = CloudEvent.build(
-                type=events.TELEMETRY_SEND,
-                source=SERVICE,
-                time=frame.time,
-                subject=vehicle.scid,
-                data=frame.payload,
+        await self._send_all([(vehicle, frames)])
+
+    async def _send_all(self, due: Iterable[tuple[Vehicle, list[Frame]]]) -> None:
+        """Send the frames in order, one batch for all vehicles. A failed batch is sent
+        again whole, so a frame may arrive twice (at least once, like every event)."""
+        messages = [
+            (
+                topics.SPACE_DOWNLINK.name,
+                vehicle.scid,
+                CloudEvent.build(
+                    type=events.TELEMETRY_SEND,
+                    source=SERVICE,
+                    time=frame.time,
+                    subject=vehicle.scid,
+                    data=frame.payload,
+                ),
             )
-            await retrying(
-                "kafka",
-                partial(self._publisher.publish, topics.SPACE_DOWNLINK.name, vehicle.scid, event),
-            )
-            metrics.FRAMES_SENT.inc()
+            for vehicle, frames in due
+            for frame in frames
+        ]
+        if not messages:
+            return
+        await retrying("kafka", partial(self._publisher.publish_many, messages))
+        metrics.FRAMES_SENT.inc(len(messages))
+
+    async def _save_all(self, vehicles: Iterable[Vehicle]) -> None:
+        """Save every changed vehicle in one pipeline."""
+        changed = [vehicle for vehicle in vehicles if vehicle.changed]
+        if not changed:
+            return
+        async with self._redis.pipeline(transaction=True) as pipe:
+            for vehicle in changed:
+                mapping: dict[Any, Any] = vehicle.to_record()
+                pipe.hset(Spacecraft.vehicle(vehicle.scid), mapping=mapping)
+            await pipe.execute()
+        for vehicle in changed:
+            vehicle.changed = False
 
     async def _save(self, vehicle: Vehicle | None, record: Any = None) -> None:
         if vehicle is None and record is None:

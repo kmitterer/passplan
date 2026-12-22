@@ -132,14 +132,34 @@ class EventProducer:
 
     async def publish(self, topic: str, key: str, event: CloudEvent) -> None:
         """Send ``event`` keyed by ``key`` and wait for the broker's acknowledgement."""
+        await self.publish_many([(topic, key, event)])
+
+    async def publish_many(self, messages: Sequence[tuple[str, str, CloudEvent]]) -> None:
+        """Send every ``(topic, key, event)`` in order without waiting for each in turn, then
+        wait for all the acknowledgements; raises the first failure (design.md §6.6, #18).
+
+        The order of events with the same key is kept: they are queued in order, and the
+        idempotent producer keeps the order of a partition's batches.
+        """
         if self._producer is None:
             raise ConnectionError("Kafka producer not connected")
-        if event.traceparent is None:
-            parent = tracing.current_traceparent()
-            if parent is not None:
+        parent = tracing.current_traceparent()
+        pending: list[tuple[str, asyncio.Future[Any]]] = []
+        for topic, key, original in messages:
+            event = original
+            if event.traceparent is None and parent is not None:
                 event = event.model_copy(update={"traceparent": parent})
-        await self._producer.send_and_wait(topic, value=event.to_bytes(), key=key.encode("utf-8"))
-        EVENTS_PUBLISHED.labels(event.type).inc()
+            sent = await self._producer.send(topic, value=event.to_bytes(), key=key.encode("utf-8"))
+            pending.append((event.type, sent))
+        results = await asyncio.gather(*(sent for _, sent in pending), return_exceptions=True)
+        failure: BaseException | None = None
+        for (event_type, _), result in zip(pending, results, strict=True):
+            if isinstance(result, BaseException):
+                failure = failure or result
+            else:
+                EVENTS_PUBLISHED.labels(event_type).inc()
+        if failure is not None:
+            raise failure
 
     async def publish_tombstone(self, topic: str, key: str) -> None:
         """Send a null value for ``key``, so compaction removes the key (design.md §2.2)."""

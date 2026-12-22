@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import random
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -182,3 +183,70 @@ async def test_consumers_and_producers_use_the_latency_budget(
         await producer._connect()
     assert seen["consumer"]["fetch_max_wait_ms"] == 20
     assert seen["producer"]["linger_ms"] == 0
+
+
+class QueueingProducer:
+    """Queues sends; the test resolves the acknowledgements."""
+
+    def __init__(self) -> None:
+        self.queued: list[tuple[str, bytes, asyncio.Future[object]]] = []
+
+    async def send(self, topic: str, value: bytes, key: bytes) -> asyncio.Future[object]:
+        future: asyncio.Future[object] = asyncio.get_running_loop().create_future()
+        self.queued.append((key.decode(), value, future))
+        return future
+
+
+def frame_event(n: int) -> CloudEvent:
+    at = datetime(2027, 1, 4, tzinfo=UTC)
+    return CloudEvent.build(
+        type=events.CLOCK_SET,
+        source="sim-clock",
+        time=at,
+        subject="clock",
+        data=ClockSet(sim_epoch=at, wall_anchor=at, speed=1, paused=False, clock_version=n),
+    )
+
+
+async def test_publish_many_queues_in_order_then_waits_for_every_ack() -> None:
+    producer = kafka.EventProducer("127.0.0.1:1", "app")
+    fake = QueueingProducer()
+    producer._producer = fake  # type: ignore[assignment]
+    messages = [
+        ("t", "101", frame_event(1)),
+        ("t", "102", frame_event(2)),
+        ("t", "101", frame_event(3)),
+    ]
+    publishing = asyncio.ensure_future(producer.publish_many(messages))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    # All three are queued before any acknowledgement, in order.
+    assert [
+        (key, CloudEvent.from_bytes(value).data["clock_version"]) for key, value, _ in fake.queued
+    ] == [
+        ("101", 1),
+        ("102", 2),
+        ("101", 3),
+    ]
+    assert not publishing.done()
+    for _, _, future in fake.queued[:2]:
+        future.set_result(None)
+    await asyncio.sleep(0)
+    assert not publishing.done()
+    fake.queued[2][2].set_result(None)
+    await publishing
+
+
+async def test_publish_many_raises_the_first_failure_after_all_acks() -> None:
+    producer = kafka.EventProducer("127.0.0.1:1", "app")
+    fake = QueueingProducer()
+    producer._producer = fake  # type: ignore[assignment]
+    publishing = asyncio.ensure_future(
+        producer.publish_many([("t", "101", frame_event(1)), ("t", "102", frame_event(2))])
+    )
+    for _ in range(5):
+        await asyncio.sleep(0)
+    fake.queued[0][2].set_exception(ConnectionError("broker gone"))
+    fake.queued[1][2].set_result(None)
+    with pytest.raises(ConnectionError, match="broker gone"):
+        await publishing

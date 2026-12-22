@@ -7,7 +7,7 @@ all at ``execute``, like ``MULTI``/``EXEC``.
 from __future__ import annotations
 
 import builtins
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from contracts import CloudEvent
@@ -21,6 +21,8 @@ class FakeRedis:
         self.hashes: dict[str, dict[str, str]] = {}
         self.sets: dict[str, builtins.set[str]] = {}
         self.ttls: dict[str, int] = {}
+        self.pipelines = 0
+        """How many pipelines were executed."""
         self.fail = False
         """Set to make every command raise ``ConnectionError``."""
 
@@ -154,6 +156,7 @@ class FakePipeline:
 
     async def execute(self) -> list[Any]:
         self._redis._check()
+        self._redis.pipelines += 1
         for op in self._ops:
             op()
         return [True] * len(self._ops)
@@ -164,14 +167,20 @@ class Recorder:
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, str, CloudEvent]] = []
+        self.batches: list[int] = []
+        """The size of every ``publish`` (1) or ``publish_many`` call that succeeded."""
         self.fail = 0
         """Make the next ``fail`` calls raise ``ConnectionError``."""
 
     async def publish(self, topic: str, key: str, event: CloudEvent) -> None:
+        await self.publish_many([(topic, key, event)])
+
+    async def publish_many(self, messages: Sequence[tuple[str, str, CloudEvent]]) -> None:
         if self.fail:
             self.fail -= 1
             raise ConnectionError("kafka down")
-        self.sent.append((topic, key, event))
+        self.sent.extend(messages)
+        self.batches.append(len(messages))
 
     def types(self) -> list[str]:
         return [event.type for _, _, event in self.sent]
