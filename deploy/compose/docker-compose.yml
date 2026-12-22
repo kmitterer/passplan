@@ -222,8 +222,8 @@ services:
       <<: *infra-ready
     deploy:
       resources:
-        # 0.5: at 60x with twelve vehicles transmitting it uses about a quarter of a core,
-        # and a 0.25 quota throttles it for up to 75 ms at a time, delaying frames (#18).
+        # 0.5: at 30x with twelve vehicles transmitting it uses about a quarter of a core in
+        # bursts; a 0.25 quota throttles it and delays frames by up to 90 ms (#18).
         limits: {cpus: "0.5", memory: 128M}
 
   kafka:
@@ -312,7 +312,10 @@ services:
       retries: 10
     deploy:
       resources:
-        limits: {cpus: "0.5", memory: 256M}
+        # 0.25: it serves only passplan-executive's state and outbox; measured 1 to 5 % of a
+        # core with twelve spacecraft transmitting at 30x. The 0.25 went to spacecraft, so the
+        # limits still add up to 4 cores (design.md §10.1, REQ-701).
+        limits: {cpus: "0.25", memory: 256M}
 
   redis:
     <<: *hardening
