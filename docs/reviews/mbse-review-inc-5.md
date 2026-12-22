@@ -505,9 +505,9 @@ Decided 2026-12-22 and recorded in `docs/behavior-decisions.md`. The working lis
 | D (overlap re-check) | Check overlap rejections again on every schedule change | #29 | inc-8 |
 | D (history) | BD-105: a contact that comes back replaces its old execution. This corrects §3.1 D: replacing doesn't break REQ-052 (complete contacts only) or REQ-060 (the events are already published) | #29 | inc-8 |
 | B (code) | `machines.py` gets the new guards | #30 | inc-8 |
-| L | BD-101: approvals per contact | #32 | inc-6 |
-| M | BD-102: command-control's cancel guarantee as a requirement; manual release is a v2 risk | #33 | inc-6 |
-| R, S | BD-103: `activity.remove` gets its own topic; narrower outcome port | #34 | inc-6 |
+| L | BD-101: approvals per contact. Specified 2026-12-22 (REQ-023, TC-64) | #32 | inc-6 |
+| M | BD-102: command-control's cancel guarantee as a requirement; manual release is a v2 risk. Specified 2026-12-22 (REQ-064, TC-63, design §8) | #33 | inc-6 |
+| R, S | BD-103: `activity.remove` gets its own topic; narrower outcome port. Specified 2026-12-22 (`ActivityOutcomeFeed`, E-20) | #34 | inc-6 |
 | E | BD-104: the model catches up with command-control; `ctx.prompt` stays | #35 | inc-8 |
 | Q | BD-107: uploaded vs active | #36 | inc-8 |
 | N, T, REQ-9xx | BD-108 to BD-110 | #37 | inc-8 |

@@ -44,6 +44,6 @@ decisions were made on 2026-12-22.
 
 | Item | Source | Decision | Issue |
 |---|---|---|---|
-| Approvals for hazardous dynamic activities are per contact | L | BD-101 | [#32](https://github.com/kmitterer/passplan/issues/32) |
-| command-control's cancel guarantee as a requirement; a manual release of commanding is a v2 risk | M | BD-102 | [#33](https://github.com/kmitterer/passplan/issues/33) |
-| Move `activity.remove` to `passplan-administrator.activity.v1` and narrow the outcome port (increment 8 at the latest) | R, S | BD-103 | [#34](https://github.com/kmitterer/passplan/issues/34) |
+| Approvals for hazardous dynamic activities are per contact. Specified 2026-12-22 (model, REQ-023, design §4.5, TC-64, D-26, D-27); code in increment 6 | L | BD-101 | [#32](https://github.com/kmitterer/passplan/issues/32) |
+| command-control's cancel guarantee as a requirement; a manual release of commanding is a v2 risk. Specified 2026-12-22 (REQ-064, TC-63, design §6.3 and §8, D-28); the code already meets it | M | BD-102 | [#33](https://github.com/kmitterer/passplan/issues/33) |
+| Move `activity.remove` to `passplan-administrator.activity.v1` and narrow the outcome port (increment 8 at the latest). Specified 2026-12-22 (structure.sysml `ActivityOutcomeFeed`, event catalog E-20, D-29); code in increment 6 | R, S | BD-103 | [#34](https://github.com/kmitterer/passplan/issues/34) |
