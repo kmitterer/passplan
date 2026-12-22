@@ -4,6 +4,11 @@ Pure: no I/O, simulated time is passed in. The state holds for the simulated tim
 ``as_of``; :meth:`Vehicle.run_until` works out what happened since, in time order: timed
 command effects, storage growth or dump, and the frames due. A frame's time is the
 simulated time it was sampled.
+
+A dump (design.md §6.6) drains storage while the transmitter is on and ends when storage
+reaches 0, with a frame at that moment so the 0 is seen, or when the transmitter goes off;
+a ``DUMP`` received while the transmitter is off ends at once. Storage grows whenever no
+dump is active.
 """
 
 from __future__ import annotations
@@ -21,6 +26,8 @@ FRAME_PERIOD_S = 2.0
 STORAGE_GROWTH_PER_S = 0.0005
 DUMP_RATE_PER_S = 1.0
 STORAGE_MAX = 100.0
+EMPTY = 1e-6
+"""Storage at or below this (percent) counts as 0: the dump is over."""
 BURN_BATTERY_COST = 10
 
 INITIAL_VALUES: dict[str, TelemetryValue] = {
@@ -47,6 +54,10 @@ EFFECT_DELAY_S: dict[str, float] = {
 
 UNKNOWN_COMMAND = "unknown-command"
 BAD_PARAMS = "bad-params"
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
 
 
 def _is_int(value: object) -> bool:
@@ -122,11 +133,23 @@ class Vehicle:
         return self.values.get("tx_state") == "on"
 
     def next_due(self) -> datetime | None:
-        """The next simulated time something happens on its own: an effect or a frame."""
+        """The next simulated time something happens on its own: an effect, a frame or the
+        end of a dump."""
         times = [effect.due for effect in self.effects.values()]
         if self.transmitting and self.next_frame_at is not None:
             times.append(self.next_frame_at)
+        dump_end = self._dump_end()
+        if dump_end is not None:
+            times.append(dump_end)
         return min(times) if times else None
+
+    def _dump_end(self) -> datetime | None:
+        """When the active dump empties the storage, at the dump rate."""
+        storage = self.values.get("storage_used_pct")
+        if not (self.dumping and self.transmitting and _is_number(storage)):
+            return None
+        seconds = max(float(storage), 0.0) / DUMP_RATE_PER_S  # type: ignore[arg-type]
+        return self.as_of + timedelta(seconds=seconds)
 
     def values_at(self, now: datetime) -> dict[str, TelemetryValue]:
         """The telemetry at ``now``, without changing this vehicle."""
@@ -153,6 +176,7 @@ class Vehicle:
         while True:
             effect_due = min((e.due for e in self.effects.values()), default=None)
             frame_due = self.next_frame_at if self.transmitting else None
+            dump_due = self._dump_end()
             if (
                 frame_due is not None
                 and quiet_until is not None
@@ -161,11 +185,18 @@ class Vehicle:
             ):
                 self.next_frame_at = quiet_until
                 continue
-            due = [t for t in (effect_due, frame_due) if t is not None and t <= now]
+            due = [t for t in (effect_due, frame_due, dump_due) if t is not None and t <= now]
             if not due:
                 break
             at = min(due)
             self._integrate(at)
+            if dump_due == at and not self.dumping:
+                # The dump just ended at 0: a frame now, unless one is due at this moment.
+                if frame_due != at and (quiet_until is None or at >= quiet_until):
+                    frames.append(self._frame(at))
+                continue
+            if dump_due == at:
+                continue  # rounding left a trace of storage: drain it on the next pass
             if effect_due == at:
                 for name in sorted(n for n, e in self.effects.items() if e.due == at):
                     made = self._apply(name, self.effects.pop(name), at)
@@ -180,17 +211,20 @@ class Vehicle:
         seconds = (until - self.as_of).total_seconds()
         if seconds <= 0:
             return
+        if self.dumping and not self.transmitting:
+            self.dumping = False  # a dump never outlives the transmitter
         storage = self.values.get("storage_used_pct")
-        if isinstance(storage, int | float) and not isinstance(storage, bool):
+        if _is_number(storage):
+            level = float(storage)  # type: ignore[arg-type]
             if self.dumping:
-                if self.transmitting:
-                    self.values["storage_used_pct"] = max(
-                        0.0, float(storage) - DUMP_RATE_PER_S * seconds
-                    )
+                level -= DUMP_RATE_PER_S * seconds
+                if level <= EMPTY:
+                    # Empty: the dump ends there, and storage grows for the time left.
+                    self.dumping = False
+                    level = STORAGE_GROWTH_PER_S * max(0.0, -level / DUMP_RATE_PER_S)
             else:
-                self.values["storage_used_pct"] = min(
-                    STORAGE_MAX, float(storage) + STORAGE_GROWTH_PER_S * seconds
-                )
+                level = min(STORAGE_MAX, level + STORAGE_GROWTH_PER_S * seconds)
+            self.values["storage_used_pct"] = level
         self.as_of = until
 
     # ------------------------------------------------------------------ commands
@@ -216,7 +250,8 @@ class Vehicle:
         count = self.values.get("command_count", 0)
         self.values["command_count"] = (count if _is_int(count) else 0) + 1  # type: ignore[operator]
         if command == "DUMP":
-            self.dumping = True
+            # Received while the transmitter is off, the dump ends at once.
+            self.dumping = self.transmitting
         elif command == "THRUSTER_BURN":
             self.values["burn_complete"] = False
         delay = EFFECT_DELAY_S.get(command)
