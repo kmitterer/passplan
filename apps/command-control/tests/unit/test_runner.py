@@ -191,7 +191,7 @@ async def test_tx_on_passes_with_begin_two_advances_and_finish() -> None:
     assert (sent.scid, sent.command, sent.params, sent.execution_id) == (SCID, "TX_ON", {}, "e-1")
     h.ack()
     await settle()
-    assert h.advances() == [1]
+    assert h.advances() == []
     await h.run_for(5)
     h.frame(tx_state="on")
     await settle()
@@ -879,6 +879,37 @@ except asyncio.CancelledError:
     await h.stop()
 
 
+@pytest.mark.req("REQ-064")
+async def test_what_a_script_does_after_its_cancelled_finish_is_dropped() -> None:
+    """D-30: after the cancelled ``task.finish``, the script's sends, prompts and logs
+    publish nothing more for the execution."""
+    body = """
+try:
+    await ctx.wait_for('x == 1', 60)
+except asyncio.CancelledError:
+    for _ in range(50):  # 2.5 s (real), past the 2 s cancel wait
+        await asyncio.sleep(0.05)
+for call in (lambda: ctx.send('NOOP'), lambda: ctx.prompt('go on?')):
+    try:
+        await call()
+    except asyncio.CancelledError:
+        pass
+"""
+    h = await started({"p": b"import asyncio\n" + script(body, 2)})
+    await h.execute("p")
+    await settle()
+    await h.cancel()
+    await until(lambda: bool(h.finishes()), seconds=4)
+    assert h.finish().result == "cancelled"
+    await asyncio.sleep(1.0)  # real: the script wakes and tries to go on
+    await settle()
+    assert len(h.finishes()) == 1
+    assert h.uplinked() == []
+    assert h.advances() == []
+    assert h.recorder.of_type(events.TASK_PROMPT_REQUEST) == []
+    await h.stop()
+
+
 async def test_cancel_after_finish_is_ignored(caplog: pytest.LogCaptureFixture) -> None:
     h = await started({"p": script("await ctx.send('NOOP')")})
     await h.execute("p")
@@ -1334,7 +1365,7 @@ async def test_fault_stall_advance_holds_the_first_task_advance() -> None:
     assert len(h.uplinked()) == 1
     await h.run_for(0.75)
     await until(lambda: len(h.uplinked()) == 2)
-    assert h.advances() == [1]
+    assert h.advances() == []
     h.ack()
     await settle()
     assert h.advances() == [1, 2]  # only the first is held
