@@ -32,6 +32,7 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | D-14 | 6 | Operator request bodies, reason-code precedence, record fields, fault semantics and UI names fixed as the verifier proposed; §4.4 corrected: an `spc-load` expires when its day ends, not starts (REQ-027, BD-54) | design.md §4.4, §4.9 |
 | D-15 | 6 | `GET /v1/spacecraft` `schedule_version` is the version the spacecraft reports (REQ-011, BD-36: a load counts only once it passes); Mission Planning's version is `contact_schedule_version`. UI buttons are never hidden by role; a 403 is shown instead. Emulator faults are flat bodies; `ignore-cancel` holds the finish until `clear` | design.md §7.1, apps |
 | D-16 | 6 | A known simclock race (`wait_event` swallowing a task cancel) is fixed in increment 6 rather than left for hardening | libs/simclock |
+| D-17 | 4 | Issue #20: `contact.reject` is also sent for a missing template, with `reason` `overlap` or `template-missing`. Issue #21: `event.reason` in logs is always a short code (`bound-reached`), never free text; variable data goes in fields, not `message` | event-catalog.md, logging.md |
 
 ## Test case corrections
 

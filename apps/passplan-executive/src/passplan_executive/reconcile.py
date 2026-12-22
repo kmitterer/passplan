@@ -83,7 +83,8 @@ async def fetch(sc: Spacecraft, lookup: Lookup) -> dict[str, dict[str, Any]]:
                 extra={
                     "event.action": actions.EXECUTION_RECONCILED,
                     "event.outcome": "failure",
-                    "event.reason": type(exc).__name__,
+                    "event.reason": "no-answer",
+                    "details": {"error": type(exc).__name__},
                     "labels": {"scid": sc.scid, "execution_id": execution_id},
                 },
             )

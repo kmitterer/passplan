@@ -72,7 +72,7 @@ as-run results. Predictions never go on these topics (BD-76, §2.4).
 
 | Event | Trigger | Payload | Model item | Topic |
 |---|---|---|---|---|
-| `passplan.contact.reject.v1` | Overlaps the previous contact of the same spacecraft (BD-09) | scid, contact_execution_id, contact_id, overlapped_contact_id | `ContactReject` | `passplan.contact.v1` |
+| `passplan.contact.reject.v1` | Overlaps the previous contact of the same spacecraft (BD-09), or its contact type has no template | scid, contact_execution_id, contact_id, reason (`overlap` or `template-missing`), overlapped_contact_id (overlap only) | `ContactReject` | `passplan.contact.v1` |
 | `passplan.contact.start.v1` / `passplan.contact.stop.v1` | Contact start and stop offsets from the predicted AOS and LOS (BD-11, BD-42) | scid, contact_execution_id, contact_id | `ContactStart` / `ContactStop` | `passplan.contact.v1` |
 | `passplan.contact.hold.v1` / `passplan.contact.resume.v1` | Operator hold or resume accepted (BD-21) | scid, contact_execution_id, contact_id, actor | `ContactHoldNotice` / `ContactResumeNotice` | `passplan.contact.v1` |
 | `passplan.contact.complete.v1` | Graded or skipped at `contact.stop` (BD-12, BD-42) | scid, contact_execution_id, contact_id, result (pass, fail, skipped), reason, activities[activity_id, result, reason] for every template activity, including those that never started (BD-71) | `ContactComplete` | `passplan.contact.v1` |

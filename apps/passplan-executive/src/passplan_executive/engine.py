@@ -17,6 +17,7 @@ transaction (outbox, REQ-061).
 from __future__ import annotations
 
 import logging
+import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -76,6 +77,7 @@ from passplan_executive.domain import (
     check_constraints,
     grade,
     in_scope,
+    reason_code,
     time_fit,
 )
 
@@ -93,6 +95,8 @@ a retry past its bound fails its checks when the finish comes (BD-85)."""
 class Outgoing:
     event_type: str
     payload: Payload
+    traceparent: str | None = None
+    """W3C trace context for the event; without one the current span's is used."""
 
 
 @dataclass
@@ -110,8 +114,8 @@ class Effects:
     """The spacecraft's forecast must be computed again (REQ-055): a schedule, template,
     list or task result changed, or a contact started or stopped. Not saved."""
 
-    def emit(self, event_type: str, payload: Payload) -> None:
-        self.events.append(Outgoing(event_type, payload))
+    def emit(self, event_type: str, payload: Payload, traceparent: str | None = None) -> None:
+        self.events.append(Outgoing(event_type, payload, traceparent))
 
     @property
     def empty(self) -> bool:
@@ -130,12 +134,23 @@ class Ctx:
     now: datetime
     new_id: NewId
     fx: Effects = field(default_factory=Effects)
+    new_trace_id: NewId = field(default=lambda: secrets.token_hex(16))
+    """A new W3C trace ID (32 hex digits) for each task."""
 
-    def emit(self, event_type: str, payload: Payload) -> None:
-        self.fx.emit(event_type, payload)
+    def emit(self, event_type: str, payload: Payload, traceparent: str | None = None) -> None:
+        self.fx.emit(event_type, payload, traceparent)
 
     def touch(self, contact: ContactExecution) -> None:
         self.fx.contacts.add(contact.contact_execution_id)
+
+
+def task_traceparent(ctx: Ctx, contact: ContactExecution, task: Task) -> str:
+    """The traceparent for an event about ``task``: the task's own trace (one per task, kept
+    across restarts), with a new span ID for each event (design.md §2.1, §6.3)."""
+    if task.trace_id is None:  # a task saved before trace IDs were kept
+        task.trace_id = ctx.new_trace_id()
+        ctx.touch(contact)
+    return f"00-{task.trace_id}-{secrets.token_hex(8)}-01"
 
 
 class _Wait:
@@ -155,22 +170,41 @@ def _labels(contact: ContactExecution, **more: str | None) -> dict[str, str]:
     return labels
 
 
-def _info(message: str, action: str, labels: dict[str, str], **details: Any) -> None:
+def _extra(
+    action: str, labels: dict[str, str], reason: str | None, details: dict[str, Any]
+) -> dict[str, Any]:
+    """Log fields: ``event.reason`` is a short code, the reason's text goes in ``details``."""
     extra: dict[str, Any] = {"event.action": action, "labels": labels}
+    code = reason_code(reason)
+    if code is not None:
+        extra["event.reason"] = code
+        if reason != code:
+            details = {**details, "reason": reason}
     if details:
         extra["details"] = details
-    log.info(message, extra=extra)
+    return extra
 
 
-def _warn(message: str, action: str, labels: dict[str, str], reason: str | None = None) -> None:
-    extra: dict[str, Any] = {"event.action": action, "labels": labels}
-    if reason is not None:
-        extra["event.reason"] = reason
-    log.warning(message, extra=extra)
+def _info(
+    message: str, action: str, labels: dict[str, str], *, reason: str | None = None, **details: Any
+) -> None:
+    log.info(message, extra=_extra(action, labels, reason, details))
+
+
+def _warn(
+    message: str, action: str, labels: dict[str, str], reason: str | None = None, **details: Any
+) -> None:
+    log.warning(message, extra=_extra(action, labels, reason, details))
 
 
 def _alert(
-    ctx: Ctx, code: str, message: str, refs: dict[str, str], severity: str = "warning"
+    ctx: Ctx,
+    code: str,
+    message: str,
+    refs: dict[str, str],
+    *,
+    severity: str = "warning",
+    traceparent: str | None = None,
 ) -> None:
     alert = AlertRaise(
         scid=ctx.sc.scid,
@@ -180,9 +214,9 @@ def _alert(
         message=message[:500],
         refs=refs,
     )
-    ctx.emit(events.ALERT_RAISE, alert)
-    labels = {"scid": ctx.sc.scid} | {k: v for k, v in refs.items() if k != "overlapped_contact_id"}
-    _warn(message, actions.ALERT_RAISED, labels, code)
+    ctx.emit(events.ALERT_RAISE, alert, traceparent)
+    labels = {"scid": ctx.sc.scid} | refs
+    _warn("Alert raised", actions.ALERT_RAISED, labels, code, alert_id=alert.alert_id)
 
 
 def ref(contact: ContactExecution) -> dict[str, str]:
@@ -211,7 +245,12 @@ def apply_schedule(ctx: Ctx, update: ContactScheduleUpdate) -> None:
             contact.state = m.CONTACT.fire(contact.state, "ContactCancel")[1]
             contact.reason, contact.cancelled_at = SCHEDULE_REPLACED, ctx.now
             ctx.touch(contact)
-            _info("Contact cancelled by the schedule", actions.CONTACT_CANCELLED, _labels(contact))
+            _info(
+                "Contact cancelled by the schedule",
+                actions.CONTACT_CANCELLED,
+                _labels(contact),
+                reason=SCHEDULE_REPLACED,
+            )
     built = 0
     for item in sorted(update.contacts, key=lambda c: (c.aos, c.contact_id)):
         existing = sc.by_contact_id(item.contact_id)
@@ -479,7 +518,7 @@ def _current(
     execution = contact.executions[execution_id]
     if task.current_execution_id != execution_id:
         _warn(
-            "Task event for an execution that isn't current ignored (BD-56)",
+            "Task event for an execution that isn't current ignored",
             actions.EVENT_IGNORED,
             _labels(contact, task_id=task.task_id, execution_id=execution_id),
             "not-current",
@@ -578,6 +617,7 @@ def on_prompt(ctx: Ctx, prompt: TaskPrompt) -> None:
             failed_step=prompt.failed_step,
             text=prompt.text,
         ),
+        task_traceparent(ctx, contact, task),
     )
     _info(
         "Prompt published; the task waits for a response or its bound",
@@ -601,6 +641,7 @@ def _recover(ctx: Ctx, contact: ContactExecution, task: Task, since: datetime | 
             execution_id=task.current_execution_id,
             since=since or ctx.now,
         ),
+        task_traceparent(ctx, contact, task),
     )
     _info(
         "Task recovered",
@@ -629,12 +670,13 @@ def _watch(ctx: Ctx, contact: ContactExecution, task: Task) -> None:
             since=task.watch_since or due,
             waiting_for=waiting_for,
         ),
+        task_traceparent(ctx, contact, task),
     )
     _warn(
         "Task stalled",
         actions.TASK_STALLED,
         _labels(contact, task_id=task.task_id, execution_id=task.current_execution_id),
-        f"waiting for {waiting_for}",
+        f"waiting-for-{waiting_for}",
     )
 
 
@@ -964,14 +1006,17 @@ def _held_up(ctx: Ctx, contact: ContactExecution) -> None:
     ctx.touch(contact)
     refs = {"contact_id": contact.contact_id, "execution_id": sc.commanding_execution_id}
     holder = f" of contact {found[0].contact_id}" if found is not None else ""
+    traceparent = None
     if found is not None:
         refs["task_id"] = found[1].task_id
+        traceparent = task_traceparent(ctx, found[0], found[1])  # the task it waits for
     _alert(
         ctx,
         "contact-held-up",
         f"Contact {contact.contact_id}: spacecraft tasks wait until execution "
         f"{sc.commanding_execution_id}{holder} finishes",
         refs,
+        traceparent=traceparent,
     )
 
 
@@ -1098,6 +1143,7 @@ def _start_task(
         scope=scope,
         bound=bound,
         started_at=ctx.now,
+        trace_id=ctx.new_trace_id(),
     )
     contact.tasks.append(task)
     _execute(ctx, contact, task, arguments)
@@ -1127,6 +1173,7 @@ def _execute(ctx: Ctx, contact: ContactExecution, task: Task, arguments: dict[st
             kind=task.kind,
             contact_execution_id=contact.contact_execution_id,
         ),
+        task_traceparent(ctx, contact, task),
     )
     if task.scope == "spacecraft":
         sc.commanding = m.COMMANDING.fire(sc.commanding, "TaskExecute", scopeSpacecraft=True)[1]
@@ -1171,6 +1218,7 @@ def publish_cancel(ctx: Ctx, contact: ContactExecution, task: Task, reason: str)
             execution_id=task.current_execution_id,
             reason=reason[:500],
         ),
+        task_traceparent(ctx, contact, task),
     )
     _info(
         "Task cancel sent",
@@ -1204,6 +1252,7 @@ def _complete_task(
             reason=reason[:500],
             executions=len(task.executions),
         ),
+        task_traceparent(ctx, contact, task),
     )
     labels = _labels(contact, activity_id=task.activity_id, task_id=task.task_id)
     extra: dict[str, Any] = {
@@ -1213,7 +1262,8 @@ def _complete_task(
         "details": {"result": result, "executions": len(task.executions)},
     }
     if result != "pass":
-        extra["event.reason"] = reason
+        extra = _extra(actions.TASK_COMPLETED, labels, reason, {"result": result})
+        extra["event.outcome"] = "failure"
     log.log(logging.INFO if result == "pass" else logging.WARNING, "Task completed", extra=extra)
     if task.kind == "template":
         activity = contact.activity(task.activity_id)
@@ -1244,6 +1294,7 @@ def _settle_dynamic(ctx: Ctx, contact: ContactExecution, task: Task, result: str
                 contact_id=contact.contact_id,
                 task_id=task.task_id,
             ),
+            task_traceparent(ctx, contact, task),
         )
         _info(
             "Dynamic activity complete",

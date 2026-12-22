@@ -288,7 +288,9 @@ class Executive:
         model, apply = handler
         payload = event.data_as(model)
         scid: str = payload.scid  # type: ignore[attr-defined]
-        await self.change(scid, lambda ctx: apply(ctx, payload), inbound=(event, record.topic))
+        await self.change(
+            scid, partial(_apply_then_evaluate, apply, payload), inbound=(event, record.topic)
+        )
 
     async def on_catalog(self, event: CloudEvent, record: Any) -> None:
         """Procedures and templates: compacted topics read from the beginning at each start,
@@ -369,6 +371,17 @@ class Executive:
             )
         if self.ready.is_set() and any(c.phase == "active" for c in sc.contacts.values()):
             self.wake(report.scid)
+
+
+def _apply_then_evaluate(apply: Callable[[Ctx, Any], None], payload: Any, ctx: Ctx) -> None:
+    """Apply an inbound event and evaluate at once, in the same transaction, so that what it
+    allows (the next task after a task.complete) is published with it (TC-11). An evaluation
+    error doesn't lose the event: it is logged and the runner evaluates again."""
+    apply(ctx, payload)
+    try:
+        engine.evaluate(ctx)
+    except Exception:
+        log.exception("Evaluation failed", extra={"labels": {"scid": ctx.sc.scid}})
 
 
 def _rebuild_stale_templates(ctx: Ctx) -> None:

@@ -3,13 +3,17 @@ stand-in for command-control in simulated time."""
 
 from __future__ import annotations
 
+import asyncio
 import itertools
+import logging
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from contracts import (
+    AlertRaise,
     ContactScheduleUpdate,
     DynamicListUpdate,
     Horizon,
@@ -25,7 +29,7 @@ from contracts import (
     TemplateUpdate,
     events,
 )
-from passplan_executive import engine, forecast, operator_requests
+from passplan_executive import engine, forecast, operator_requests, store
 from passplan_executive.domain import (
     Catalog,
     ContactExecution,
@@ -34,6 +38,7 @@ from passplan_executive.domain import (
     Telemetry,
     Template,
     check_constraints,
+    reason_code,
 )
 
 T0 = datetime(2030, 1, 1, tzinfo=UTC)
@@ -979,6 +984,9 @@ def test_a_prompt_after_a_stall_recovers_it(
     engine.on_prompt(sim.ctx(fx), prompt)
     assert [o.event_type for o in fx.events] == [events.TASK_RECOVER, events.TASK_PROMPT]
     assert task.state == "running.prompting"
+    # stall, recover and prompt carry the task's own trace, like its other events
+    stall = [o for _, o in sim.published if o.event_type == events.TASK_STALL]
+    assert {trace_of(o) for o in [*stall, *fx.events]} == {task.trace_id}
 
 
 def test_a_prompt_during_a_cancel_isnt_published(
@@ -1858,3 +1866,210 @@ def test_a_contact_held_up_by_another_contacts_execution_raises_one_alert(
     assert sim.times(events.ALERT_RAISE) == [AOS + timedelta(seconds=30)]
     assert alerts[0].refs["execution_id"] == "elsewhere"
     assert only_contact(sc).held_up_alerted
+
+
+# ================================================================ hand-over, traces and logs
+
+
+def hanging_tx_on(sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]) -> Sim:
+    """A Nominal contact run until tx-on has been executing for 10 s (it never finishes)."""
+    sim = nominal_run(sc, catalog, new_id)
+    sim.hang.add("tx-on")
+    sim.run(AOS + timedelta(seconds=40))
+    return sim
+
+
+def finish_of(sim: Sim, activity_id: str) -> TaskFinish:
+    (execute,) = [e for e in sim.of(events.TASK_EXECUTE) if e.activity_id == activity_id]
+    return TaskFinish(
+        scid=execute.scid,
+        task_id=execute.task_id,
+        execution_id=execute.execution_id,
+        result="pass",
+        step=2,
+        message="completed 2 steps",
+    )
+
+
+@pytest.mark.req("REQ-030")
+def test_the_next_task_starts_in_the_same_change_as_the_completion(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    """Issue #23: the consumer applies task.finish and evaluates in one change, so the next
+    task.execute is staged with the task.complete, not on a later evaluation."""
+    from passplan_executive.service import _apply_then_evaluate
+
+    sim = hanging_tx_on(sc, catalog, new_id)
+    fx = engine.Effects()
+    _apply_then_evaluate(engine.on_finish, finish_of(sim, "tx-on"), sim.ctx(fx))
+    assert [(o.event_type, getattr(o.payload, "activity_id", None)) for o in fx.events] == [
+        (events.TASK_COMPLETE, "tx-on"),
+        (events.TASK_EXECUTE, "no-operation"),
+    ]
+
+
+TRACEPARENT = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-01$")
+
+
+def trace_of(out: engine.Outgoing) -> str:
+    assert out.traceparent is not None
+    match = TRACEPARENT.match(out.traceparent)
+    assert match is not None
+    return match.group(1)
+
+
+def test_every_task_has_its_own_trace_on_all_its_events(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    """Issue #22: each task gets a trace; task.execute, task.complete and activity.complete
+    carry it, whatever context the evaluation runs in."""
+    sim = nominal_run(sc, catalog, new_id, "set-heater", "no-operation")
+    sim.run(AOS + timedelta(minutes=20))
+    by_task: dict[str, set[str]] = {}
+    for _, out in sim.published:
+        task_id = getattr(out.payload, "task_id", None)
+        if task_id is not None:
+            by_task.setdefault(task_id, set()).add(trace_of(out))
+    assert len(by_task) == 8
+    assert all(len(traces) == 1 for traces in by_task.values())
+    assert len({t for traces in by_task.values() for t in traces}) == 8
+    spans = [out.traceparent for _, out in sim.published if out.traceparent]
+    assert len(set(spans)) == len(spans)  # a new span for each event
+
+
+def test_a_restarted_executive_keeps_and_sets_task_traces(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    """Issue #22: the trace ID is saved with the task; after a reload the task's cancel and
+    the next task.execute still carry a trace (the old task's own, and a new one)."""
+    sim = hanging_tx_on(sc, catalog, new_id)
+    ran = only_contact(sc)
+    tx_on = next(t for t in ran.tasks if t.activity_id == "tx-on")
+    (execute,) = [o for _, o in sim.published if getattr(o.payload, "activity_id", "") == "tx-on"]
+    ran.tasks = [store._task_from_row(store._task_row(t)) for t in ran.tasks]  # reloaded
+    assert next(t for t in ran.tasks if t.activity_id == "tx-on").trace_id == tx_on.trace_id
+    before = len(sim.published)
+    sim.run(tx_on.bound + timedelta(seconds=5))
+    after = [o for _, o in sim.published[before:]]
+    cancel = next(o for o in after if o.event_type == events.TASK_CANCEL)
+    assert trace_of(cancel) == trace_of(execute)
+    following = next(o for o in after if o.event_type == events.TASK_EXECUTE)
+    assert trace_of(following) != trace_of(execute)
+
+
+def test_a_task_saved_without_a_trace_gets_one(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = hanging_tx_on(sc, catalog, new_id)
+    ran = only_contact(sc)
+    tx_on = next(t for t in ran.tasks if t.activity_id == "tx-on")
+    tx_on.trace_id = None
+    fx = engine.Effects()
+    engine.on_finish(sim.ctx(fx), finish_of(sim, "tx-on"))
+    (complete,) = [o for o in fx.events if o.event_type == events.TASK_COMPLETE]
+    assert trace_of(complete) == tx_on.trace_id
+    assert ran.contact_execution_id in fx.contacts
+
+
+def test_the_outbox_stamps_a_task_trace_before_the_current_one(
+    monkeypatch: pytest.MonkeyPatch, sc: Spacecraft
+) -> None:
+    staged: list[Any] = []
+
+    async def stage(connection: Any, topic: str, key: str, event: Any) -> None:
+        staged.append(event)
+
+    monkeypatch.setattr(store, "stage_event", stage)
+    fx = engine.Effects()
+    alert = AlertRaise(
+        scid="101", alert_id="a-1", code="template-missing", severity="warning", message="m"
+    )
+    fx.emit(events.ALERT_RAISE, alert)
+    fx.emit(events.ALERT_RAISE, alert, "00-" + "a" * 32 + "-" + "b" * 16 + "-01")
+    asyncio.run(store.save(None, sc, fx, T0))  # type: ignore[arg-type]
+    assert staged[0].traceparent is None  # no current span in a unit test
+    assert staged[1].traceparent == "00-" + "a" * 32 + "-" + "b" * 16 + "-01"
+
+
+@pytest.mark.parametrize(
+    ("reason", "code"),
+    [
+        ("bound reached", "bound-reached"),
+        ("contact stopped", "contact-stopped"),
+        ("no longer fits", "no-longer-fits"),
+        ("approval-missing", "approval-missing"),
+        ("constraint battery_soc >= 20 not met: battery_soc = 10", "constraint-false"),
+        ("command not verified within 30 s", "not-verified"),
+        ("condition not met within 45 s", "condition-not-met"),
+        ("script error: KeyError", "script-error"),
+        ("script unavailable", "script-unavailable"),
+        ("injected failure at step 3", "step-failed"),
+        ("cancelled by operator op-1: wrong pass", "cancelled-by-operator"),
+        ("retry by op-1", "retry-by-operator"),
+        ("retry refused: no longer fits", "retry-refused"),
+        ("paused", "paused"),
+        ("Something Else: 42", "something-else"),
+        ("42", "42"),
+        ("!!", "other"),
+        (None, None),
+    ],
+)
+def test_reasons_are_logged_as_short_codes(reason: str | None, code: str | None) -> None:
+    assert reason_code(reason) == code
+
+
+VARIABLE_IN_MESSAGE = re.compile(r"\d|://|\[[^\]]*\]|'[^']*'|\"[^\"]*\"")
+CODE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+
+
+def test_log_messages_are_constant_and_reasons_are_codes(
+    caplog: pytest.LogCaptureFixture, sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    """Issue #21 (TC-56): no variable data in ``message``; ``event.reason`` a short code."""
+    caplog.set_level(logging.DEBUG, logger="passplan_executive")
+    sim = Sim(sc, catalog, new_id, T0)
+    sim.schedule(
+        schedule(
+            contact(1, AOS),
+            contact(2, AOS + timedelta(minutes=5)),
+            contact(3, AOS + timedelta(hours=2), contact_type="missing"),
+        )
+    )
+    sim.lists(dynamic_list("set-heater", "no-such-procedure"))
+    sim.results["health-check"] = "fail"
+    sim.hang.add("tx-off")
+    sim.run(AOS + timedelta(minutes=20))
+    records = [r for r in caplog.records if r.name.startswith("passplan_executive")]
+    reasons = {r.__dict__["event.reason"] for r in records if "event.reason" in r.__dict__}
+    assert {"template-missing", "contact-rejected", "bound-reached", "fail-at-step"} <= reasons
+    assert all(CODE.match(reason) for reason in reasons), reasons
+    assert [r.msg for r in records if VARIABLE_IN_MESSAGE.search(r.getMessage())] == []
+
+
+@pytest.mark.req("REQ-063")
+def test_operator_records_about_a_task_carry_its_trace(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    """A record of an operator start, cancel or prompt response carries the task's trace;
+    one about a contact or a selection carries none of a task's (design.md §2.1)."""
+    sim = nominal_run(sc, catalog, new_id)
+    task = prompting(sim, "tx-on", AOS + timedelta(seconds=35))
+    sim.request(lambda ctx: operator_requests.respond(ctx, "P-1", "cancel", OPERATOR))
+    sim.request(lambda ctx: operator_requests.hold(ctx, CID, OPERATOR))
+    outs = [out for _, out in sim.published if out.event_type == events.OPERATOR_ACTION_RECORD]
+    assert [o.payload.action for o in outs] == ["prompt.respond", "contact.hold"]
+    assert trace_of(outs[0]) == task.trace_id
+    assert outs[1].traceparent is None
+    sim.hang.add("no-operation")
+    sim.run(AOS + timedelta(seconds=40))  # held: nothing starts by itself
+    task_traces = {t.trace_id for t in only_contact(sc).tasks}
+    sim.request(lambda ctx: operator_requests.start_activity(ctx, CID, "no-operation", OPERATOR))
+    sim.request(lambda ctx: operator_requests.cancel_activity(ctx, CID, "no-operation", OPERATOR))
+    outs = [out for _, out in sim.published if out.event_type == events.OPERATOR_ACTION_RECORD]
+    started = task_of(sc, "no-operation")
+    assert started.trace_id not in task_traces
+    assert [(o.payload.action, trace_of(o)) for o in outs[-2:]] == [
+        ("activity.start", started.trace_id),
+        ("activity.cancel", started.trace_id),
+    ]
+    assert outs[-2].payload.task_id == started.task_id

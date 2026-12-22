@@ -66,7 +66,7 @@ def test_task_complete_counts_executions() -> None:
             kind="template",
             result="pass",
             reason="r",
-            executions=0,
+            executions=-1,
         )
 
 

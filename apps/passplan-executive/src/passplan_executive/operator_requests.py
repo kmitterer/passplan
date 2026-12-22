@@ -142,9 +142,18 @@ def _activity_of_approval(
 # ---------------------------------------------------------------- the record
 
 
-def _record(ctx: Ctx, actor: Actor, action: str, **refs: Any) -> None:
-    """One ``passplan.operator-action.record`` for the spacecraft (REQ-063)."""
+def _record(
+    ctx: Ctx,
+    actor: Actor,
+    action: str,
+    task: tuple[ContactExecution, Task] | None = None,
+    /,
+    **refs: Any,
+) -> None:
+    """One ``passplan.operator-action.record`` for the spacecraft (REQ-063). A record about a
+    task carries the task's trace context (design.md §2.1)."""
     fields = {k: v for k, v in refs.items() if v is not None}
+    traceparent = engine.task_traceparent(ctx, *task) if task is not None else None
     ctx.emit(
         events.OPERATOR_ACTION_RECORD,
         OperatorActionRecord(
@@ -156,6 +165,7 @@ def _record(ctx: Ctx, actor: Actor, action: str, **refs: Any) -> None:
             selection_id=actor.selection_id,
             **fields,
         ),
+        traceparent,
     )
     log.info(
         "Operator action",
@@ -269,7 +279,16 @@ def start_activity(ctx: Ctx, contact_id: str, activity_id: str, actor: Actor) ->
         dynamic.state = m.DYNAMIC_ACTIVITY.fire(dynamic.state, "ActivityStartCommand")[1]
         engine.start_dynamic(ctx, contact, dynamic, procedure)
     ctx.touch(contact)
-    _record(ctx, actor, "activity.start", activity_id=activity_id, **_contact_refs(contact))
+    started = contact.task_of_activity(activity_id)
+    _record(
+        ctx,
+        actor,
+        "activity.start",
+        (contact, started) if started is not None else None,
+        activity_id=activity_id,
+        task_id=started.task_id if started is not None else None,
+        **_contact_refs(contact),
+    )
     return contact
 
 
@@ -323,6 +342,7 @@ def cancel_activity(ctx: Ctx, contact_id: str, activity_id: str, actor: Actor) -
             ctx,
             actor,
             "activity.cancel",
+            (contact, task),
             activity_id=activity_id,
             task_id=task.task_id,
             **_contact_refs(contact),
@@ -375,7 +395,7 @@ def respond(ctx: Ctx, prompt_id: str, response: str, actor: Actor) -> ContactExe
     task.watch_since = ctx.now
     ctx.touch(contact)
     engine.publish_cancel(ctx, contact, task, task.cancel_reason)
-    _record(ctx, actor, "prompt.respond", response=response, **refs)
+    _record(ctx, actor, "prompt.respond", (contact, task), response=response, **refs)
     return contact
 
 

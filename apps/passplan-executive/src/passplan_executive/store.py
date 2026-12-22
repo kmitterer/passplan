@@ -7,6 +7,7 @@ transaction.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
@@ -105,6 +106,7 @@ task_table = sa.Table(
     sa.Column("prompt_id", sa.Text),
     sa.Column("prompt_text", sa.Text),
     sa.Column("prompt_failed_step", sa.Integer),
+    sa.Column("trace_id", sa.Text),
 )
 execution_table = sa.Table(
     "task_execution",
@@ -220,7 +222,35 @@ def _task_row(t: Task) -> dict[str, Any]:
         "prompt_id": t.prompt_id,
         "prompt_text": t.prompt_text,
         "prompt_failed_step": t.prompt_failed_step,
+        "trace_id": t.trace_id,
     }
+
+
+def _task_from_row(row: Mapping[Any, Any]) -> Task:
+    return Task(
+        task_id=row["task_id"],
+        contact_execution_id=row["contact_execution_id"],
+        activity_id=row["activity_id"],
+        kind=row["kind"],
+        scid=row["scid"],
+        procedure_id=row["procedure_id"],
+        scope=row["scope"],
+        bound=row["bound"],
+        state=row["state"],
+        current_execution_id=row["current_execution_id"],
+        executions=list(row["executions"]),
+        result=row["result"],
+        failed_step=row["failed_step"],
+        reason=row["reason"],
+        cancel_reason=row["cancel_reason"],
+        started_at=row["started_at"],
+        finished_at=row["finished_at"],
+        trace_id=row["trace_id"],
+        watch_since=row["watch_since"],
+        prompt_id=row["prompt_id"],
+        prompt_text=row["prompt_text"],
+        prompt_failed_step=row["prompt_failed_step"],
+    )
 
 
 def _execution_row(contact_execution_id: str, e: Execution) -> dict[str, Any]:
@@ -317,7 +347,7 @@ async def save(
     if fx.dynamic_list:
         await _upsert(connection, list_table, [_list_row(sc)])
     staged: list[CloudEvent] = []
-    traceparent = tracing.current_traceparent()
+    current = tracing.current_traceparent()
     for out in fx.events:
         event = CloudEvent.build(
             type=out.event_type,
@@ -325,7 +355,7 @@ async def save(
             time=now,
             subject=sc.scid,
             data=out.payload,
-            traceparent=traceparent,
+            traceparent=out.traceparent or current,
         )
         await stage_event(connection, events.topic_for(out.event_type), sc.scid, event)
         staged.append(event)
@@ -416,31 +446,7 @@ async def load(connection: AsyncConnection, *, scid: str | None = None) -> dict[
         )
     tasks = select(task_table).order_by(task_table.c.started_at, task_table.c.task_id)
     for row in (await connection.execute(tasks)).mappings():
-        contacts[row["contact_execution_id"]].tasks.append(
-            Task(
-                task_id=row["task_id"],
-                contact_execution_id=row["contact_execution_id"],
-                activity_id=row["activity_id"],
-                kind=row["kind"],
-                scid=row["scid"],
-                procedure_id=row["procedure_id"],
-                scope=row["scope"],
-                bound=row["bound"],
-                state=row["state"],
-                current_execution_id=row["current_execution_id"],
-                executions=list(row["executions"]),
-                result=row["result"],
-                failed_step=row["failed_step"],
-                reason=row["reason"],
-                cancel_reason=row["cancel_reason"],
-                started_at=row["started_at"],
-                finished_at=row["finished_at"],
-                watch_since=row["watch_since"],
-                prompt_id=row["prompt_id"],
-                prompt_text=row["prompt_text"],
-                prompt_failed_step=row["prompt_failed_step"],
-            )
-        )
+        contacts[row["contact_execution_id"]].tasks.append(_task_from_row(row))
     for row in (await connection.execute(select(execution_table))).mappings():
         contacts[row["contact_execution_id"]].executions[row["execution_id"]] = Execution(
             execution_id=row["execution_id"],
