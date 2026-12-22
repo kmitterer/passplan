@@ -665,6 +665,22 @@ from the offsets saved in Redis (ADR 0008).
 - **Clock skew at 60x:** every container takes wall time from the same Docker VM clock, and
   TC-50 measured spreads under 1 ms, so the 2 s tolerance holds at 60x. A failure there is a
   finding.
+- **Script exceptions** include `BaseException` subclasses other than command-control's
+  own cancel: `SystemExit`, `KeyboardInterrupt` and the like finish the execution as
+  `fail`, `script error: <class name>`, and never stop the service (#14).
+- **When a dump ends:** a dump drains storage while the transmitter is on, and ends when
+  storage reaches 0 or the transmitter goes off; a `DUMP` received while the transmitter is
+  off ends at once. Storage grows whenever no dump is active (#11).
+- **Rejection reasons** in an ack, and so in `command rejected: <reason>`, are short codes:
+  `unknown-command`, `bad-params` (#15). §6.6's `unknown command` above is read as
+  `unknown-command`.
+- **A message that isn't a CloudEvent** is logged at `warn` with `event-ignored` and
+  skipped, in every application; `event-rejected` is for a CloudEvent whose payload doesn't
+  validate (#13).
+- **Latency at 60x** (#16, #17): at 60x, 30 s simulated is 0.5 s real, and an anchor that
+  arrives 35 ms late moves a timer by 2 s simulated. Consumers therefore wait at most 20 ms
+  real for new events (`fetch_max_wait_ms`), producers send at once, and the RF round trip
+  must stay under 300 ms real. This is a latency fix, not a looser tolerance.
 - **The stand-in for passplan-executive** in the acceptance tests is replaced in increment 4,
   when passplan-executive runs contacts itself. Tests that move the clock far must stay within
   the scenario's three days of visibilities.
