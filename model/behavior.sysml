@@ -9,7 +9,7 @@ package PassPlanBehavior {
          * Events are verbs and states are adjectives (BD-04). Each event is an item
          * that specializes the structure item that carries it, so the event catalog
          * (event, producer, consumers, carrier) can be read from this package.
-         * Which events share a Kafka topic is decided after the catalog. */
+         * Topics are allocated in docs/event-catalog.md section 3. */
 
     private import ScalarValues::*;
     private import PassPlanStructure::*;
@@ -76,8 +76,12 @@ package PassPlanBehavior {
              * as a prediction (BD-76, REQ-055, REQ-056). */
     }
     item def ContactReject :> ContactExecutionStatus {
-        doc /* contact.reject: the contact overlaps the previous contact of the same
-             * spacecraft (AOS2 - LOS1 < minimum gap) and is rejected (BD-09, REQ-009). */
+        doc /* contact.reject: the contact is rejected, with a reason:
+             * overlap: it overlaps the previous contact of the same spacecraft, that is
+             * AOS2 - LOS1 is less than the minimum gap of REQ-009 (default 0 s, so a
+             * contact may start at the exact moment the previous one ends) (BD-09,
+             * REQ-009); or template-missing: its contact type has no template in the
+             * catalog (REQ-004). Either way an alert is raised too (AlertRaise). */
     }
     item def ContactComplete :> ContactExecutionStatus {
         doc /* contact.complete: at contact.stop passplan-executive reports the contact's
@@ -92,7 +96,7 @@ package PassPlanBehavior {
         enum fail;
         enum skipped;
     }
-    item def ContactCancel :> ContactSchedule {
+    item def ContactCancel {
         doc /* contact.cancel: internal to passplan-executive. Mission Planning cancels a
              * contact by leaving it out of a newer contact schedule; passplan-executive
              * derives this from ContactScheduleUpdate (BD-08). Not published, because the
@@ -121,7 +125,8 @@ package PassPlanBehavior {
     item def ActivityDue {
         doc /* activity.due: internal to passplan-executive. A template activity reached its
              * earliest start and the task before it has completed (BD-27, BD-41).
-             * An activity timed from LOS is due only in the LOS phase (BD-48).
+             * An activity timed from LOS is due only in the LOS phase (BD-48), and
+             * no earlier than the end of the dynamic window (design.md section 4.8).
              * An activity of scope spacecraft is not due while the spacecraft is
              * commanded by an earlier task (SpacecraftCommanding), unless the wait has
              * used up its time; it then fails the fit check (BD-90).
@@ -279,12 +284,14 @@ package PassPlanBehavior {
              * start (REQ-023, REQ-054). */
         attribute granted : Boolean;
     }
-    item def AlertRaise {
+    item def AlertRaise :> Alert {
         doc /* alert.raise: published by passplan-executive on passplan.alert.v1 when an
-             * operator should know of something passplan handled or can't handle: a
-             * rejected contact, a missing template, a missing daily load, a contact held
-             * up by an unconfirmed cancel (BD-90). Carries a code from a fixed list
-             * (design.md section 4.5), a severity and IDs. */
+             * operator should know of something passplan handled or can't handle.
+             * Carries a code from the fixed list of design.md section 4.5, a severity
+             * and IDs: contact-rejected (overlap, REQ-009), template-missing (REQ-004),
+             * activity-invalid (REQ-005, REQ-007), load-at-risk (REQ-012),
+             * contact-held-up (an earlier contact's task hasn't confirmed its cancel,
+             * BD-90, REQ-028) and approval-missing (REQ-023). */
         attribute code : String;
         attribute severity : String;
     }
@@ -323,8 +330,9 @@ package PassPlanBehavior {
     state def ContactExecutionStates {
         doc /* passplan-executive's run of one contact (BD-10). Created in scheduled when the
              * contact first appears in a contact schedule. One instance per contact.
-             * Owned by the contact executor in passplan-executive (where it runs is O-3).
-             * Requirements: REQ-009, REQ-036, REQ-041, REQ-043, REQ-047. */
+             * Owned by the contact executor, which runs inside passplan-executive
+             * (BD-98). Requirements: REQ-004, REQ-009, REQ-036, REQ-041, REQ-043,
+             * REQ-047. */
 
         attribute pausedWithNoTaskRun : Boolean {
             doc /* The contact's spacecraft was paused (PassplanMode) when contact.stop
@@ -386,7 +394,8 @@ package PassPlanBehavior {
             state skipped;
         }
         state rejected {
-            doc /* Overlapped the previous contact of the same spacecraft (BD-09). */
+            doc /* Overlapped the previous contact of the same spacecraft (BD-09), or
+                 * its contact type has no template (REQ-004). No task starts. */
         }
         state cancelled {
             doc /* Removed by a newer contact schedule before it started. */
@@ -604,7 +613,9 @@ package PassPlanBehavior {
              * is ignored (REQ-030). Prompt responses don't reach the execution:
              * passplan-executive sends task.cancel for both cancel and retry. On retry it
              * sends a new task.execute only after this execution's
-             * task.finish (BD-56). */
+             * task.finish (BD-56). The machine runs in command-control, which owns task
+             * executions; passplan-executive keeps a copy of each execution's state,
+             * driven by command-control's events (design.md sections 4.1 and 6.3). */
 
         attribute lastStep : Boolean { doc /* The verified step was step N. */ }
         attribute recoverable : Boolean { doc /* The procedure can recover from the failed step itself. */ }
@@ -805,8 +816,8 @@ package PassPlanBehavior {
     // ==================================================================
     // Lifelines are the applications of PassPlanStructure. Kafka and HTTP are
     // the transport and are not shown. contact.start and contact.stop are shown
-    // as passplan-executive to passplan-executive because the contact executor's location is open
-    // (O-3). passplan-ui consumes the events it needs to show the Operator what is
+    // as passplan-executive to passplan-executive because the contact executor that
+    // consumes them runs inside passplan-executive (BD-98). passplan-ui consumes the events it needs to show the Operator what is
     // happening, and carries the Operator's requests to the application that handles
     // them (BD-74). One event with several consumers is one message per consumer; a
     // name ending in ForUi is the UI's copy of an event, and has the same trigger as the
@@ -913,7 +924,9 @@ package PassPlanBehavior {
         message grade of ContactComplete from passplanExecutive to missionPlanning;
         message gradeForUi of ContactComplete from passplanExecutive to ui;
 
-        first openContact then forecastForUi;
+        // The forecast is published in the background whenever it changes, not
+        // because the Operator opened the contact; the UI shows the latest one it has.
+        first openContact then showForecast;
         first forecastForUi then showForecast;
         first open then aosPhase;
         first aosPhase then dynamicPhase;
@@ -996,7 +1009,10 @@ package PassPlanBehavior {
 
     occurrence def OperatorHold {
         doc /* OS-16: an Operator holds a contact execution, cancels the running task,
-             * starts a dynamic activity, then resumes. */
+             * starts a dynamic activity, then resumes. If the dynamic activity's task
+             * passes, activity.complete follows as in NominalContact (REQ-037). */
+        part missionPlanning : MissionPlanningEmulator;
+        part passplanAdministrator : PassPlanAdministrator;
         part operator : SpacecraftOperator;
         part ui : PassPlanUi;
         part passplanExecutive : PassPlanExecutive;
@@ -1021,6 +1037,10 @@ package PassPlanBehavior {
         message beginForUi of TaskBegin from commandControl to ui;
         message finish of TaskFinish from commandControl to passplanExecutive;
         message completeForUi of TaskComplete from passplanExecutive to ui;
+        message completeForList[0..1] of ActivityComplete from passplanExecutive to passplanAdministrator;
+        message completeForPlanning[0..1] of ActivityComplete from passplanExecutive to missionPlanning;
+        message shorterList[0..1] of DynamicListUpdate from passplanAdministrator to passplanExecutive;
+        message shorterListForUi[0..1] of DynamicListUpdate from passplanAdministrator to ui;
         message askResume of ContactResume from operator to ui;
         message resume of ContactResume from ui to passplanExecutive;
         message automatedForUi of ContactResumeNotice from passplanExecutive to ui;
@@ -1043,6 +1063,10 @@ package PassPlanBehavior {
         first begin then finish;
         first finish then completeForUi;
         first completeForUi then askResume;
+        first finish then completeForList;
+        first finish then completeForPlanning;
+        first completeForList then shorterList;
+        first completeForList then shorterListForUi;
         first startCommand then executeForUi;
         first executeTask then beginForUi;
         first askResume then resume;
@@ -1121,10 +1145,12 @@ package PassPlanBehavior {
         message scheduleForUi of ContactScheduleUpdate from missionPlanning to ui;
         message reject of ContactReject from passplanExecutive to missionPlanning;
         message rejectForUi of ContactReject from passplanExecutive to ui;
+        message alertForUi of AlertRaise from passplanExecutive to ui;
         message showRejected of PassplanView from ui to operator;
 
         first schedule then reject;
         first schedule then rejectForUi;
+        first schedule then alertForUi;
         first rejectForUi then showRejected;
     }
 

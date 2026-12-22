@@ -227,7 +227,9 @@ package PassPlanRequirements {
              * template activities timed from AOS, the dynamic activities, then the
              * template activities timed from LOS (BD-48). In the AOS and LOS phases
              * passplan-executive shall start template activities in template order, each at its
-             * earliest start or when the previous task completes, whichever is later.
+             * earliest start or when the previous task completes, whichever is later;
+             * a template activity timed from LOS starts no earlier than the end of the
+             * dynamic window.
              * A task whose earliest start has passed shall start late if it passes
              * REQ-022; otherwise it shall complete as cancelled (reason "no longer
              * fits") without starting. A failed
@@ -452,7 +454,7 @@ package PassPlanRequirements {
              * spacecraft's DynamicListMode and PassplanMode, and shall reconcile task executions that were in progress
              * with command-control by execution ID. It
              * shall restore them from its database, without reading again events it has
-             * already handled (ADR 0008). */
+             * already handled (ADR 0006). */
         @ConopsTrace { refs = "CAP-11"; }
     }
 

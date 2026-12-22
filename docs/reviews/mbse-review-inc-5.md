@@ -11,8 +11,8 @@
   against the model, and the model against itself. `./scripts/dev.ps1 model-validate` passes
   (6 files, OK). That run checks syntax and name resolution only: none of the findings below
   would fail it.
-- **Status (2026-12-22):** findings A, B and J are fixed in the model on this branch (see §7).
-  The rest are open.
+- **Status (2026-12-22):** A, B and J are fixed (§7). The fixes that change no behavior are
+  applied (§8). Findings that need the owner's decision or a code change are listed in §8.
 
 ## 1. Verdict
 
@@ -454,3 +454,41 @@ Risks for a critical-infrastructure target (beyond the demo):
   - When it lands, the tables should carry `spacecraftOperating`, `contactAutomated` and
     `listAutomated`, with refused-transition tests for paused and held.
   - The grading code already uses the corrected rule (design §4.8).
+
+## 8. Second pass: fixes that change no behavior
+
+Applied to the model, the Mermaid diagrams and the docs. No application code or test case
+changed. The model validates, `coverage-check` passes and 563 unit tests pass.
+
+| Finding | Fix |
+|---|---|
+| C | `ContactReject` carries reason `overlap` or `template-missing`. The `rejected` state and the requirement list of ContactExecutionStates include REQ-004 |
+| F | O-3 is closed in structure.sysml and behavior.sysml (BD-98). `TaskExecutionStates` and design §4.1 say command-control runs the machine and passplan-executive keeps a copy of each execution's state |
+| G | New structure item `Alert`, port `AlertFeed` (passplan-executive provides, passplan-ui consumes) and connection. `AlertRaise :> Alert`, with design §4.5's six codes. OverlapRejection now raises the alert in the model and the diagram |
+| H | `ContactReject` defines the overlap through REQ-009's minimum gap |
+| I | Removed the stale "topics being re-derived" notes and the catalog's "(proposal)". Corrected design §4.8's note on state names |
+| O | REQ-062 cites ADR 0006 |
+| P | REQ-033 and `ActivityDue` say LOS-phase activities start no earlier than the end of the dynamic window |
+| U | Catalog payloads match design §6.3 and `libs/contracts`: `task.advance` has `step_count`, `task.finish` has `step`. The `task.execute` trigger includes retries |
+| V | `ContactCancel` no longer specializes `ContactSchedule`. SimClock has a `ClockControlApi` port and a `scenarioFaults` port connected to every emulator's `FaultControl`, and mission-planning has `FaultControl`. `DemoOperator` names the ports it uses |
+| K | design §3 states the real-time headroom budget at 30x (about 265 ms real for the telemetry path) |
+| Sequences 1 to 5 | NominalContact: the forecast is published in the background and the contact may be opened before or during the contact (model and both views). ManualDynamicList: list changes and the mode change are a `par`. OperatorHold: optional `activity.complete` and shorter list (model and diagram). The index explains its numbering |
+
+**Still open: needs the owner's decision**
+- D: a contact that reappears after rejection or cancellation, against the unique key.
+- L: how long approvals for dynamic activities last, and what a deny does.
+- M: commanding liveness when command-control never confirms a cancel.
+- N: carving out the catalog re-read at start-up and Redis telemetry from REQ-705 and ADR 0008.
+- Q: which source sets the active SPC load.
+- R: the topic with two producers.
+- T: event names shared by a request and its notice.
+- REQ-901 to REQ-905: scope them to every application.
+
+**Still open: needs a code change (builder)**
+- B: the new guards in `machines.py`.
+- E: new `TaskExecutionStates` transitions. The model would no longer match the tables in
+  passplan-executive and command-control, and their model-comparison unit test would fail.
+- S: a narrower execution-feed port. It depends on R.
+
+**Not done:** the missing sequences for UC-03, UC-07, UC-11 and restart reconciliation. They
+are new work, not fixes, and UC-07 depends on L.

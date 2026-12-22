@@ -164,7 +164,19 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
   and Docker VM clocks, so a skew common to all applications is reported, not failed.
 - **Timeouts that protect the software are real time;** timeouts that are part of the
   operations concept (the 30 s watchdog, the 10 s telemetry staleness limit, the 2 min
-  contact offsets) are simulated, as the CONOPS defines them.
+  contact offsets) are simulated, as the CONOPS defines them. Processing-latency limits
+  (REQ-007, REQ-008, REQ-053, REQ-055) are real time.
+- **Real-time headroom at 30x.** A simulated timeout of *t* s leaves *t* / 30 s of real time
+  at the maximum speed, and every real delay on the path it guards (Kafka hops, CPU
+  throttling, Redis and PostgreSQL writes) eats into it. The tightest is the telemetry
+  staleness limit:
+  - 10 s simulated is 333 ms real at 30x;
+  - a frame comes every 2 s simulated, which is 67 ms real (§6.4);
+  - so the path spacecraft → ground → command-control → passplan-executive has a budget of
+    (10 s − 2 s) / 30 ≈ **265 ms real**, end to end, including any CFS throttling (§10.1).
+  The 30 s watchdog and the 30 s command verification each leave 1 s real; command
+  acknowledgements stay under 300 ms real (§6.4). A change to CPU limits, consumer polling
+  or the outbox relay is checked against these budgets, for example with TC-62.
 - The **scenario** (`content/scenarios/<name>.yaml`, chosen by `SCENARIO`) fixes the start
   time, the spacecraft, antennas, visibilities, the initial speed and the faults with their
   simulated times. sim-clock's scenario runner calls the emulators' fault APIs at those times.
@@ -195,7 +207,9 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
 The **state machines in `behavior.sysml`** (contact execution, template activity, dynamic
 activity, task, task execution, PassplanMode, DynamicListMode, SpacecraftCommanding) become
 table-driven code: one table per machine, one unit test per transition, refused transitions
-included. Names of states and events are those of the model.
+included. Names of states and events are those of the model. The task execution machine
+belongs to command-control, which runs it (§6.3); passplan-executive keeps a copy of each
+execution's state, driven by command-control's events.
 
 ### 4.2 Building contact executions (REQ-001 to REQ-009)
 
@@ -318,8 +332,8 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
 - **Settled with the verifier (phase 1):**
   - `GET /v1/contacts?view=&scid=&from=&to=` returns `{"contacts": [...]}`; each item has
     `scid`, `contact_id`, `contact_execution_id`, `contact_type`, `antenna`, `aos`, `los`,
-    `start_at`, `stop_at`, `state` (the model's state names, plus `rejected` and
-    `cancelled`), `result`, `reason`. `GET /v1/contacts/{contact_id}` adds `dynamic_window`
+    `start_at`, `stop_at`, `state` (the model's state names, `rejected` and
+    `cancelled` included), `result`, `reason`. `GET /v1/contacts/{contact_id}` adds `dynamic_window`
     `{start, end}`, `activities` (`activity_id`, `kind`, `procedure_id`, `arguments`,
     `earliest_start`, `expected_duration_s`, `state`, `result`, `reason`) and `tasks`.
     `upcoming` is every `scheduled` contact, `from`/`to` filter on AOS.
