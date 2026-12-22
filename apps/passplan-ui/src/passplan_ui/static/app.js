@@ -1,6 +1,8 @@
 /* passplan-ui: the header clock and the LOS countdowns tick between server updates, and the
    page reloads when the event stream reconnects (it may have missed events). The server's
-   clock (data-sim-time, data-speed, data-paused on #sim-time) is the only source of time. */
+   clock (data-sim-time, data-speed, data-paused on #sim-time) is the only source of time.
+   An operator request's refusal (403, 404, 409, 422, 502) is shown in #action-status like
+   its success: HTMX swaps no error answer by default. */
 (function () {
   "use strict";
   var base = null; // {el, sim (ms), at (performance.now()), speed, paused}
@@ -52,6 +54,13 @@
       if (!isNaN(los)) { counters[i].textContent = left((los - now) / 1000); }
     }
   }
+
+  document.body.addEventListener("htmx:beforeSwap", function (evt) {
+    if (evt.detail.target && evt.detail.target.id === "action-status") {
+      evt.detail.shouldSwap = true;
+      evt.detail.isError = false;
+    }
+  });
 
   var opened = false;
   document.body.addEventListener("htmx:sseOpen", function () {

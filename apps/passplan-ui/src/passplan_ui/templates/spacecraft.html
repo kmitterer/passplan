@@ -5,4 +5,20 @@
 <div hx-get="/fragments/spacecraft/{{ scid }}" hx-trigger="sse:spacecraft-{{ scid }}" hx-swap="innerHTML">
 {% include "_spacecraft.html" %}
 </div>
+<section id="spacecraft-controls" class="panel controls-panel" data-scid="{{ scid }}">
+  <h2>Modes</h2>
+  <form id="selection" class="selection" onsubmit="return false">
+    <input type="hidden" name="scid" value="{{ scid }}">
+    {% include "_selection.html" %}
+  </form>
+  <h2>Edit the dynamic list</h2>
+  <form id="list-add" class="list-edit" hx-post="/actions/spacecraft/{{ scid }}/dynamic-list/activities" hx-include="#action-reason" hx-target="#action-status" hx-swap="innerHTML">
+    <label for="list-add-procedure">Procedure</label>
+    <input id="list-add-procedure" name="procedure_id" required maxlength="128">
+    <label for="list-add-position">Position</label>
+    <input id="list-add-position" name="position" type="number" min="0" placeholder="end">
+    <button type="submit" id="act-list-add">Add</button>
+  </form>
+  <p class="note">Move or remove a listed activity with the buttons on its row.</p>
+</section>
 {% endblock %}

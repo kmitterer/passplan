@@ -21,7 +21,9 @@ KEEP_FINISHED_S = 3600
 ALERTS_KEPT = 200
 FORECAST_TTL_S = 300
 FORECAST_JITTER = 0.1
-CONTACT_SKIP = ("tasks", "activities", "refusals")
+CONTACT_SKIP = ("tasks",)
+"""Kept apart, one hash per task; a contact's activities (with their approvals) and refusals
+stay on the contact: its panel offers their Start, Cancel, Approve and Deny."""
 
 
 def _encode(values: dict[str, Any]) -> dict[str, str]:
@@ -243,11 +245,19 @@ class UiStore:
         fields = await self.redis.hgetall(Keys.spacecraft_status(scid))
         return _decode(fields) if fields else None
 
-    async def put_list(self, scid: str, update: dict[str, Any]) -> None:
+    async def put_list(self, scid: str, update: dict[str, Any]) -> bool:
+        """Store a dynamic list unless an older version than the one stored: an edit's
+        answer may reach the UI before the topic's update. Returns whether it was written."""
+        before = await self.dynamic_list(scid)
+        if before is not None and (before.get("list_version") or 0) > (
+            update.get("list_version") or 0
+        ):
+            return False
         async with self.redis.pipeline(transaction=True) as pipe:
             pipe.set(Keys.spacecraft_dynamic_list(scid), json.dumps(update))
             pipe.sadd(Keys.SCIDS, scid)
             await pipe.execute()
+        return True
 
     async def dynamic_list(self, scid: str) -> dict[str, Any] | None:
         raw = await self.redis.get(Keys.spacecraft_dynamic_list(scid))
