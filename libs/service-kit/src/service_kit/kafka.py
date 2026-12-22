@@ -11,10 +11,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
-from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
+from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, ConsumerRebalanceListener
 from aiokafka.client import AIOKafkaClient
 from aiokafka.structs import TopicPartition
 from contracts import CloudEvent
@@ -185,9 +185,14 @@ class EventConsumer:
     - ``start_offsets`` set (state in Redis): every partition is assigned to this consumer,
       which starts from the positions that the application saved with its state; partitions
       without one start at ``auto_offset_reset`` (``latest``: from now).
-    - neither: every partition from ``auto_offset_reset``, nothing saved (the clock follower).
+    - neither: every partition is assigned to this consumer and starts at
+      ``auto_offset_reset``; nothing is saved (the clock follower).
 
     The handler runs in a consumer span that continues the event's trace.
+
+    Once its partitions are assigned (and again after a rebalance), the consumer logs
+    ``consumer-resumed`` once per topic, with ``labels.topic`` and ``details.offsets``: each
+    partition (a string) and the offset of the first event it reads there (design.md §6.8).
 
     ``caught_up`` is set once the handler has seen every event that was on the assigned
     partitions when the consumer started (with ``start_offsets``), or once it has started
@@ -238,9 +243,7 @@ class EventConsumer:
 
     async def _run(self) -> None:
         async def start() -> None:
-            subscribe = self._topics if self._start_offsets is None else []
             consumer = AIOKafkaConsumer(
-                *subscribe,
                 bootstrap_servers=self._bootstrap,
                 client_id=self._client_id,
                 group_id=self._group_id,
@@ -251,7 +254,9 @@ class EventConsumer:
             )
             try:
                 await consumer.start()
-                if self._start_offsets is not None:
+                if self._group_id is not None:
+                    consumer.subscribe(self._topics, listener=_ResumeLogger(self.name, consumer))
+                else:
                     await self._assign_from_saved(consumer)
             except BaseException:
                 await consumer.stop()
@@ -279,7 +284,8 @@ class EventConsumer:
                 self.caught_up.set()
 
     async def _assign_from_saved(self, consumer: AIOKafkaConsumer) -> None:
-        assert self._start_offsets is not None
+        """Assign every partition of the topics, from the saved positions if any, else from
+        ``auto_offset_reset``; then log where each starts."""
         # consumer.topics() fetches the metadata but keeps it to itself, and
         # partitions_for_topic() only knows subscribed topics: read the fetched metadata.
         cluster = await consumer._client.fetch_all_metadata()
@@ -289,7 +295,11 @@ class EventConsumer:
             partitions = sorted(cluster.partitions_for_topic(topic) or ())
             if not partitions:
                 raise LookupError("topic has no partitions yet")
-            positions = await self._start_offsets(topic, partitions)
+            positions = (
+                await self._start_offsets(topic, partitions)
+                if self._start_offsets is not None
+                else {}
+            )
             for partition in partitions:
                 tp = TopicPartition(topic, partition)
                 assignment.append(tp)
@@ -304,10 +314,13 @@ class EventConsumer:
             else:
                 await consumer.seek_to_beginning(tp)
         ends = await consumer.end_offsets(assignment)
+        starts = {tp: await consumer.position(tp) for tp in assignment}
         self._catch_up = {}
-        for tp in assignment:
-            if ends[tp] > await consumer.position(tp):
-                self._catch_up[(tp.topic, tp.partition)] = ends[tp]
+        if self._start_offsets is not None:
+            for tp in assignment:
+                if ends[tp] > starts[tp]:
+                    self._catch_up[(tp.topic, tp.partition)] = ends[tp]
+        log_resumed(self.name, starts)
 
     async def _commit(self, record: Any) -> None:
         assert self._consumer is not None
@@ -372,6 +385,56 @@ class EventConsumer:
                         },
                     },
                 )
+
+
+def log_resumed(consumer_name: str, starts: Mapping[TopicPartition, int]) -> None:
+    """Log ``consumer-resumed`` once per topic: ``details.offsets`` maps each partition (as a
+    string) to the offset of the first event the consumer reads there (design.md §6.8)."""
+    by_topic: dict[str, dict[str, int]] = {}
+    for tp in sorted(starts, key=lambda tp: (tp.topic, tp.partition)):
+        by_topic.setdefault(tp.topic, {})[str(tp.partition)] = starts[tp]
+    for topic, offsets in by_topic.items():
+        log.info(
+            "Consumer resumed",
+            extra={
+                "event.action": actions.CONSUMER_RESUMED,
+                "labels": {"topic": topic},
+                "details": {"consumer": consumer_name, "offsets": offsets},
+            },
+        )
+
+
+class _ResumeLogger(ConsumerRebalanceListener):  # type: ignore[misc]
+    """Logs where a consumer group's partitions start, after each assignment."""
+
+    def __init__(self, name: str, consumer: AIOKafkaConsumer) -> None:
+        self._name = name
+        self._consumer = consumer
+
+    async def on_partitions_revoked(self, revoked: Any) -> None:
+        return None
+
+    async def on_partitions_assigned(self, assigned: Any) -> None:
+        if not assigned:
+            return
+        starts: dict[TopicPartition, int] = {}
+        try:
+            # aiokafka refreshes the committed offsets before it calls this, so position()
+            # may be awaited here (see its group coordinator's _on_join_complete).
+            async with asyncio.timeout(REQUEST_TIMEOUT_MS / 1000):
+                for tp in assigned:
+                    starts[tp] = await self._consumer.position(tp)
+        except Exception:
+            log.warning(
+                "Consumer resumed; starting offsets unknown",
+                extra={
+                    "event.action": actions.CONSUMER_RESUMED,
+                    "event.outcome": "unknown",
+                    "details": {"consumer": self._name},
+                },
+            )
+            return
+        log_resumed(self._name, starts)
 
 
 async def _acknowledged(pending: Sequence[tuple[str, asyncio.Future[Any]]]) -> None:

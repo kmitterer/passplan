@@ -257,8 +257,14 @@ def _field_value(field: str, value: Any) -> Any:
 
 
 def _plain(value: Any) -> Any:
+    """A JSON value for ``details`` (ECS ``flattened``): scalars as they are, mappings and
+    sequences of them nested, anything else as its text."""
     if isinstance(value, str | int | float | bool) or value is None:
         return value
+    if isinstance(value, Mapping):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_plain(v) for v in value]
     return str(value)
 
 
