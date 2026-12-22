@@ -962,5 +962,5 @@ TC-57, TC-58 and TC-60 are deferred (BD-93, BD-94), and TC-61 with Kubernetes (B
 ## 14. Open items
 
 - Emulator faults (§6) are detailed before increment 7.
-- Verification cases in `model/verification.sysml` are added for each requirement as its
-  test lands.
+- `model/verification.sysml` has one verification case per active test case; keep it in
+  step with `docs/test-cases.md`.

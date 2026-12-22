@@ -20,6 +20,7 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | D-2 | 4 | A demo-only fault hook (`hold-outbox`) on passplan-executive makes TC-45 deterministic | design.md §4.8 |
 | D-3 | 5 | Forecasts, prompt publication and the watchdog move from increment 6 to 5, because TC-41 and TC-42 need them; TC-07 moves with forecasts | design.md §4.8, §13 |
 | D-4 | 5 | UI screens, live-update mechanism (SSE event per fragment), demo users, 7-day history retention, HTML-level tests (§7.1) | design.md §7.1 |
+| D-5 | all | One verification case per active test case in `model/verification.sysml`, so every requirement traces to a test | model |
 
 ## Test case corrections
 
