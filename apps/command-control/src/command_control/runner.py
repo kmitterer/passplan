@@ -10,6 +10,7 @@ its own asyncio task, any number at once. Every change of an execution is saved 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine
@@ -100,7 +101,9 @@ class Runner:
         self._by_scid: dict[str, set[Execution]] = {}
         self._acks: dict[str, AckWaiter] = {}
         self._background: set[asyncio.Task[Any]] = set()
-        self._saving: set[str] = set()
+        self._saving: dict[str, asyncio.Task[None]] = {}
+        """Background saves in flight, by execution ID."""
+        self._dirty: set[str] = set()
         self._task: asyncio.Task[None] | None = None
         self.stopping = False
         self.ready = asyncio.Event()
@@ -136,19 +139,35 @@ class Runner:
         self.ready.set()
 
     async def reconcile(self) -> None:
-        """Finish what a previous process left incomplete (design.md §6.3, Restart)."""
+        """Finish what a previous process left incomplete (design.md §6.3, Restart).
+
+        A record already complete wasn't published yet: its ``task.finish`` is published
+        as recorded. Any other is finished as ``fail``, ``interrupted by restart``.
+        """
         for execution_id in await self._store.active():
             record = await self._store.load(execution_id)
-            if record is None or record.get("state") == "complete":
-                await self._store.forget_active(execution_id)
+            if record is None:
+                await self._store.published(execution_id)
                 continue
+            interrupted = record.get("state") != "complete"
+            if interrupted:
+                record |= {
+                    "state": "complete",
+                    "result": "fail",
+                    "failed_step": None,
+                    "message": INTERRUPTED,
+                    "prompt": None,
+                    "finished_at": format_time(self.clock.now()),
+                }
+                await self._store.save(execution_id, record)
             finish = TaskFinish(
                 scid=record["scid"],
                 task_id=record["task_id"],
                 execution_id=execution_id,
-                result="fail",
+                result=record["result"],
                 step=record.get("step") or 0,
-                message=INTERRUPTED,
+                failed_step=record.get("failed_step"),
+                message=record["message"],
             )
             await retrying(
                 "kafka",
@@ -160,28 +179,33 @@ class Runner:
                     record.get("traceparent"),
                 ),
             )
-            record |= {
-                "state": "complete",
-                "result": "fail",
-                "message": INTERRUPTED,
-                "prompt": None,
-                "finished_at": format_time(self.clock.now()),
+            await self._store.published(execution_id)
+            metrics.EXECUTIONS.labels(record["result"]).inc()
+            labels = {
+                "scid": record["scid"],
+                "task_id": record["task_id"],
+                "execution_id": execution_id,
             }
-            await self._store.save(execution_id, record)
-            metrics.EXECUTIONS.labels("fail").inc()
-            log.warning(
-                "Execution interrupted by restart",
-                extra={
-                    "event.action": actions.EXECUTION_INTERRUPTED,
-                    "event.outcome": "failure",
-                    "event.reason": "interrupted",
-                    "labels": {
-                        "scid": record["scid"],
-                        "task_id": record["task_id"],
-                        "execution_id": execution_id,
+            if interrupted:
+                log.warning(
+                    "Execution interrupted by restart",
+                    extra={
+                        "event.action": actions.EXECUTION_INTERRUPTED,
+                        "event.outcome": "failure",
+                        "event.reason": "interrupted",
+                        "labels": labels,
                     },
-                },
-            )
+                )
+            else:
+                log.info(
+                    "Execution finish published after restart",
+                    extra={
+                        "event.action": actions.EXECUTION_FINISHED,
+                        "event.reason": "published-after-restart",
+                        "labels": labels,
+                        "details": {"result": record["result"]},
+                    },
+                )
 
     # ------------------------------------------------------------------ task events
 
@@ -383,7 +407,9 @@ class Runner:
         *,
         failed_step: int | None = None,
     ) -> None:
-        """Publish ``task.finish`` once, then save the record as complete."""
+        """Finish once: save the record as complete, publish ``task.finish``, then forget the
+        execution. Until it is published the record stays in the active set, so a restart
+        publishes it then (at least once)."""
         if ex.finished:
             return
         ex.finished = True
@@ -391,7 +417,8 @@ class Runner:
         ex.message = message[:MESSAGE_LENGTH]
         ex.finish_failed_step = failed_step
         ex.finished_at = self.clock.now()
-        self._forget(ex)
+        await self._saved(ex)
+        await retrying("redis", partial(self._save, ex))
         finish = TaskFinish(
             scid=ex.scid,
             task_id=ex.task_id,
@@ -402,7 +429,8 @@ class Runner:
             message=ex.message,
         )
         await self.publish(ex, events.TASK_FINISH, finish)
-        await retrying("redis", partial(self._save, ex))
+        await retrying("redis", partial(self._store.published, ex.execution_id))
+        self._forget(ex)
         metrics.EXECUTIONS.labels(result).inc()
         log.log(
             logging.INFO if result == "pass" else logging.WARNING,
@@ -520,19 +548,33 @@ class Runner:
         return ack
 
     def save_soon(self, ex: Execution) -> None:
-        """Save in the background (``ctx.log`` isn't async); one save at a time."""
+        """Save in the background (``ctx.log`` isn't async); one save at a time, repeated
+        while there are changes it didn't include."""
+        self._dirty.add(ex.execution_id)
         if ex.execution_id in self._saving:
             return
-        self._saving.add(ex.execution_id)
 
         async def save() -> None:
             try:
                 await asyncio.sleep(0)
-                await retrying("redis", partial(self._save, ex))
+                while ex.execution_id in self._dirty and not ex.finished:
+                    self._dirty.discard(ex.execution_id)
+                    await retrying("redis", partial(self._save, ex))
             finally:
-                self._saving.discard(ex.execution_id)
+                self._dirty.discard(ex.execution_id)
+                self._saving.pop(ex.execution_id, None)
 
-        self._spawn(save())
+        task = asyncio.create_task(save())
+        self._saving[ex.execution_id] = task
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def _saved(self, ex: Execution) -> None:
+        """Wait for a background save in flight, so it can't land after the final one."""
+        task = self._saving.get(ex.execution_id)
+        if task is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.shield(task)
 
     # ------------------------------------------------------------------ telemetry
 

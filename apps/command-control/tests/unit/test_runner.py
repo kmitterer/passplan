@@ -966,3 +966,72 @@ async def test_many_executions_at_once_for_one_spacecraft() -> None:
     assert sorted(f.execution_id for f in h.finishes()) == [f"e-{n}" for n in range(5)]
     assert {f.result for f in h.finishes()} == {"pass"}
     await h.stop()
+
+
+# ---------------------------------------------------------------------- final state first (#10)
+
+
+async def test_the_final_state_is_saved_before_task_finish_is_published() -> None:
+    h = await started({"p": script("ctx.log('a')\nctx.log('b')\nawait ctx.send('NOOP')")})
+    seen: list[tuple[str, dict[str, Any], bool]] = []
+    publish = h.recorder.publish
+
+    async def checking(topic: str, key: str, event: CloudEvent) -> None:
+        if event.type == events.TASK_FINISH:
+            stored = h.redis.hashes[CommandControl.execution("e-1")]
+            seen.append(
+                (
+                    json.loads(stored["state"]),
+                    await h.record(),
+                    "e-1" in h.redis.sets.get(CommandControl.EXECUTIONS_ACTIVE, set()),
+                )
+            )
+        await publish(topic, key, event)
+
+    h.recorder.publish = checking  # type: ignore[method-assign]
+    await h.execute("p")
+    await until(lambda: len(h.uplinked()) == 1)
+    h.ack()
+    await settle()
+    ((stored_state, view, active),) = seen
+    assert stored_state == "complete"
+    assert (view["state"], view["result"]) == ("complete", "pass")
+    assert active  # until published
+    assert not h.redis.sets.get(CommandControl.EXECUTIONS_ACTIVE)
+    assert h.runner.executions == {}
+    record = await h.record()
+    assert [entry["text"] for entry in record["log"]] == ["a", "b"]
+    assert h.redis.ttls[CommandControl.execution("e-1")] == KEEP_FINISHED_S
+    await h.stop()
+
+
+async def test_a_restart_publishes_a_saved_but_unpublished_finish() -> None:
+    h = Harness({})
+    key = CommandControl.execution("e-7")
+    fields = {
+        "execution_id": "e-7",
+        "task_id": "t-7",
+        "scid": SCID,
+        "procedure_id": "p",
+        "state": "complete",
+        "step": 1,
+        "step_count": 2,
+        "result": "fail",
+        "failed_step": 2,
+        "message": "condition not met within 10 s",
+        "requested_at": "2027-01-04T00:09:00.000Z",
+        "finished_at": "2027-01-04T00:09:30.000Z",
+        "traceparent": None,
+    }
+    h.redis.hashes[key] = {name: json.dumps(value) for name, value in fields.items()}
+    h.redis.sets[CommandControl.EXECUTIONS_ACTIVE] = {"e-7"}
+    await h.start()
+    finish = h.finish()
+    assert (finish.result, finish.step, finish.failed_step, finish.message) == (
+        "fail",
+        1,
+        2,
+        "condition not met within 10 s",
+    )
+    assert not h.redis.sets[CommandControl.EXECUTIONS_ACTIVE]
+    await h.stop()
