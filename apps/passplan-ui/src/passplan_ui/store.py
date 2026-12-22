@@ -202,9 +202,21 @@ class UiStore:
 
     async def put_upcoming(self, scid: str, items: list[dict[str, Any]]) -> None:
         """Replace the spacecraft's upcoming contacts (scheduled and rejected) with
-        ``items`` as ``GET /v1/contacts`` lists them."""
+        ``items`` as ``GET /v1/contacts`` lists them.
+
+        A rejected contact is kept while it is listed; one no longer listed expires 1 h later
+        (redis-keys.md §4), like a finished one."""
         key = Keys.spacecraft_contacts(scid)
+        listed = {item["contact_id"] for item in items if item["state"] in UPCOMING}
+        dropped = [c for c in await self.redis.zrange(key, 0, -1) if c not in listed]
+        rejected = []
+        for contact_id in dropped:
+            state = await self.redis.hget(Keys.contact(contact_id), "state")
+            if state is not None and json.loads(state) == "rejected":
+                rejected.append(contact_id)
         async with self.redis.pipeline(transaction=True) as pipe:
+            for contact_id in rejected:
+                pipe.expire(Keys.contact(contact_id), KEEP_FINISHED_S)
             pipe.delete(key)
             pipe.sadd(Keys.SCIDS, scid)
             upcoming = [item for item in items if item["state"] in UPCOMING]

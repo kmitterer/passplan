@@ -227,6 +227,16 @@ async def test_upcoming_contacts_are_listed_by_aos_within_the_range(rig: Rig) ->
     assert await rig.store.scids() == {"SC-1", "SC-2"}
 
 
+async def test_a_rejected_contact_expires_once_it_leaves_the_upcoming_list(rig: Rig) -> None:
+    """TC-59: no passplan-ui contact key is kept for ever."""
+    rejected = contact("C3", state="rejected", aos=at(1500))
+    await rig.store.put_upcoming("SC-1", [rejected, contact("C4", state="scheduled")])
+    assert "passplan-ui:contact:C3" not in rig.redis.ttls
+    await rig.store.put_upcoming("SC-1", [contact("C4", state="scheduled")])
+    assert rig.redis.ttls["passplan-ui:contact:C3"] == 3600
+    assert "passplan-ui:contact:C4" not in rig.redis.ttls
+
+
 async def test_a_forecast_is_replaced_only_once_cached(rig: Rig) -> None:
     """TC-42: a forecast is loaded when a contact is opened, not before."""
     assert not await rig.store.put_forecast("SC-1", {"v": 1}, only_cached=True)

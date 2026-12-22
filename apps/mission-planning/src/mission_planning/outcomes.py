@@ -110,9 +110,9 @@ def _contact_request(event: CloudEvent) -> None:
         "Contact request received",
         extra={
             "event.action": actions.CONTACT_REQUEST_RECEIVED,
-            "event.reason": request.reason,
             "labels": {"scid": request.scid, "cloudevent_id": event.id},
             "details": {
+                "reason": request.reason,
                 "window_start": format_time(request.window_start),
                 "window_end": format_time(request.window_end),
             },

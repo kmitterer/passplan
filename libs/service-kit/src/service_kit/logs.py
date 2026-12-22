@@ -64,6 +64,7 @@ LABEL_KEYS = frozenset(
         "execution_id",
         "procedure_id",
         "prompt_id",
+        "approval_id",
         "cloudevent_id",
         "cloudevent_type",
         "topic",
@@ -72,6 +73,17 @@ LABEL_KEYS = frozenset(
 """``labels.*``: IDs only."""
 
 OUTCOMES = frozenset({"success", "failure", "unknown"})
+
+
+def failure_fields(exc: BaseException, **details: Any) -> dict[str, Any]:
+    """``event.reason`` as a short code made from the exception's class (``ExecutiveError``
+    gives ``executive-error``) and its text in ``details.error`` (logging.md §2: a reason is
+    a code, never free text)."""
+    name = type(exc).__name__
+    code = re.sub(r"(?<!^)(?=[A-Z])", "-", name).lower()
+    return {"event.reason": code, "details": {**details, "error": str(exc)[:500]}}
+
+
 _INT_FIELDS = frozenset({"event.duration", "http.response.status_code"})
 
 

@@ -51,6 +51,7 @@ from contracts import (
     format_time,
 )
 from service_kit import actions
+from service_kit.logs import LABEL_KEYS
 
 from passplan_executive import codes
 from passplan_executive import machines as m
@@ -215,8 +216,9 @@ def _alert(
         refs=refs,
     )
     ctx.emit(events.ALERT_RAISE, alert, traceparent)
-    labels = {"scid": ctx.sc.scid} | refs
-    _warn("Alert raised", actions.ALERT_RAISED, labels, code, alert_id=alert.alert_id)
+    labels = {"scid": ctx.sc.scid} | {k: v for k, v in refs.items() if k in LABEL_KEYS}
+    others = {k: v for k, v in refs.items() if k not in LABEL_KEYS}
+    _warn("Alert raised", actions.ALERT_RAISED, labels, code, alert_id=alert.alert_id, **others)
 
 
 def ref(contact: ContactExecution) -> dict[str, str]:

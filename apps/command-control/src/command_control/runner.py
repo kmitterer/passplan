@@ -201,7 +201,8 @@ class Runner:
                     },
                 )
             else:
-                log.info(
+                log.log(
+                    logging.INFO if record["result"] == "pass" else logging.WARNING,
                     "Execution finish published after restart",
                     extra={
                         "event.action": actions.EXECUTION_FINISHED,

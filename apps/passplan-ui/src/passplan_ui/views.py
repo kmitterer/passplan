@@ -23,6 +23,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response, Streamin
 from fastapi.templating import Jinja2Templates
 from redis.exceptions import RedisError
 from service_kit import actions
+from service_kit.logs import failure_fields
 from simclock import SimClock
 
 from passplan_ui.executive import Executive, ExecutiveError, NotFoundError
@@ -141,8 +142,7 @@ def _unavailable(request: Request, what: str, exc: Exception) -> Response:
         extra={
             "event.action": actions.VIEW_NOT_LOADED,
             "event.outcome": "failure",
-            "event.reason": str(exc),
-            "labels": {"view": what},
+            **failure_fields(exc, view=what),
         },
     )
     return HTMLResponse(
@@ -403,9 +403,9 @@ async def _statuses(request: Request) -> list[dict[str, Any]]:
         for view in await executive.spacecraft():
             await store.put_status(view)
     except ExecutiveError as exc:
-        log.info(
+        log.warning(
             "Spacecraft status not read; showing the cached one",
-            extra={"event.action": actions.VIEW_NOT_LOADED, "event.reason": str(exc)},
+            extra={"event.action": actions.VIEW_NOT_LOADED, **failure_fields(exc)},
         )
     return [await store.status(scid) or {"scid": scid} for scid in sorted(await store.scids())]
 

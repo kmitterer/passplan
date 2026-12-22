@@ -53,6 +53,7 @@ from contracts import (
 )
 from redis.exceptions import RedisError
 from service_kit import actions
+from service_kit.logs import failure_fields
 from simclock import Anchor, SimClock
 
 from passplan_ui.executive import Executive, ExecutiveError, NotFoundError
@@ -149,7 +150,7 @@ class Updater:
                     extra={
                         "event.action": actions.VIEW_NOT_LOADED,
                         "event.outcome": "failure",
-                        "event.reason": str(exc),
+                        **failure_fields(exc),
                     },
                 )
                 await asyncio.sleep(LOAD_RETRY_S * (1 + random.random()))
@@ -193,7 +194,7 @@ class Updater:
                     extra={
                         "event.action": actions.VIEW_NOT_LOADED,
                         "event.outcome": "failure",
-                        "event.reason": str(exc),
+                        **failure_fields(exc),
                         "labels": {"cloudevent_type": event.type},
                     },
                 )
@@ -222,7 +223,7 @@ class Updater:
                             extra={
                                 "event.action": actions.VIEW_NOT_LOADED,
                                 "event.outcome": "failure",
-                                "event.reason": str(exc),
+                                **failure_fields(exc),
                             },
                         )
                     if key not in self._again:

@@ -48,7 +48,7 @@ application → stdout (ECS JSON) → Filebeat → Elasticsearch → Kibana
 | `http.request.method`, `http.response.status_code`, `url.path` | keyword, long, keyword | HTTP requests |
 | `error.type`, `error.message`, `error.stack_trace` | keyword, text, text | Exceptions. The whole stack trace is one field, so one exception is one entry |
 | `user.name`, `user.roles` | keyword | Operator actions. `user.name` is the demo user, never a real name or email |
-| `labels.*` | keyword | IDs only: `scid`, `contact_id`, `contact_execution_id`, `activity_id`, `task_id`, `execution_id`, `procedure_id`, `prompt_id`, `cloudevent_id`, `cloudevent_type`, `topic` |
+| `labels.*` | keyword | IDs only: `scid`, `contact_id`, `contact_execution_id`, `activity_id`, `task_id`, `execution_id`, `procedure_id`, `prompt_id`, `approval_id`, `cloudevent_id`, `cloudevent_type`, `topic`. Other IDs (such as `overlapped_contact_id`) go in `details` |
 | `details` | flattened | Anything free-form. Never searched by default |
 
 A new field is added here first. IDs are strings in every application, including SCID.

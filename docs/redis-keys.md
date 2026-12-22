@@ -42,9 +42,9 @@ A cache in front of PostgreSQL, except where the last column says otherwise.
 
 | Pattern | Type | TTL | Written by | If lost |
 |---|---|---|---|---|
-| `passplan-executive:contact:{contact_id}` | hash: one contact execution | 1 h once complete | outbox relay | Reload from PostgreSQL |
-| `passplan-executive:contact:{contact_id}:tasks` | sorted set: task IDs by start time | 1 h once complete | outbox relay | Reload from PostgreSQL |
-| `passplan-executive:task:{task_id}` | hash: state, step progress, result | 1 h once its contact is complete | outbox relay | Reload from PostgreSQL |
+| `passplan-executive:contact:{contact_id}` | hash: one contact execution | 1 h once complete, rejected or cancelled | outbox relay | Reload from PostgreSQL |
+| `passplan-executive:contact:{contact_id}:tasks` | sorted set: task IDs by start time | 1 h once complete, rejected or cancelled | outbox relay | Reload from PostgreSQL |
+| `passplan-executive:task:{task_id}` | hash: state, step progress, result | 1 h once its contact is complete, rejected or cancelled | outbox relay | Reload from PostgreSQL |
 | `passplan-executive:contacts:active` | set: contact IDs | None | outbox relay | Reload from PostgreSQL |
 | `passplan-executive:spacecraft:{scid}:dynamic-list` | sorted set: activity IDs in priority order | None | outbox relay | Reload from PostgreSQL |
 | `passplan-executive:spacecraft:{scid}:state` | hash: latest telemetry values and their times | None | spacecraft-state consumer | Read the compacted topic |
@@ -70,9 +70,9 @@ of the compacted topic.
 
 | Pattern | Type | TTL | Written by | If lost |
 |---|---|---|---|---|
-| `passplan-ui:contact:{contact_id}` | hash: schedule details and status, ground AOS and LOS, `held`, its activities (with approvals) and refusals, for the operator controls | 1 h once complete, rejected or cancelled | contact and task consumers | passplan-executive's API |
-| `passplan-ui:contact:{contact_id}:tasks` | sorted set: task IDs in start order | 1 h once complete | contact and task consumers | passplan-executive's API |
-| `passplan-ui:task:{task_id}` | hash: state, step k of N, result, stall, open prompt, `contact_id` | 1 h once its contact is complete | contact and task consumers | passplan-executive's API |
+| `passplan-ui:contact:{contact_id}` | hash: schedule details and status, ground AOS and LOS, `held`, its activities (with approvals) and refusals, for the operator controls | 1 h once complete or cancelled; a rejected one 1 h after it leaves the upcoming list | contact and task consumers | passplan-executive's API |
+| `passplan-ui:contact:{contact_id}:tasks` | sorted set: task IDs in start order | 1 h once complete, rejected or cancelled | contact and task consumers | passplan-executive's API |
+| `passplan-ui:task:{task_id}` | hash: state, step k of N, result, stall, open prompt, `contact_id` | 1 h once its contact is complete, rejected or cancelled | contact and task consumers | passplan-executive's API |
 | `passplan-ui:contacts:active` | set: contact IDs | None | contact consumer | passplan-executive's API |
 | `passplan-ui:spacecraft:{scid}:contacts` | sorted set: upcoming (scheduled and rejected) contact IDs by AOS | None | schedule and forecast consumers (they read passplan-executive's API) | passplan-executive's API |
 | `passplan-ui:spacecraft:{scid}:dynamic-list` | string (JSON): the list; never replaced by an older `list_version` (an edit's answer may arrive before the topic's update) | None | list consumer | Read the compacted topic |

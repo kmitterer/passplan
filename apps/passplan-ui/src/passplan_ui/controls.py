@@ -22,6 +22,7 @@ from fastapi import APIRouter, Path, Request
 from fastapi.responses import Response
 from redis.exceptions import RedisError
 from service_kit import actions
+from service_kit.logs import failure_fields
 
 from passplan_ui.updater import Updater
 from passplan_ui.upstream import Upstream, UpstreamError, quote
@@ -120,8 +121,8 @@ async def _send(
                 extra={
                     "event.action": actions.REQUEST_FAILED,
                     "event.outcome": "failure",
-                    "event.reason": exc.detail,
-                    "labels": {"operator_action": action},
+                    "event.reason": f"status-{exc.status}",
+                    "details": {"operator_action": action, "error": exc.detail},
                 },
             )
         return _answer(request, action, what, exc)
@@ -135,8 +136,7 @@ async def _send(
                 extra={
                     "event.action": actions.VIEW_NOT_LOADED,
                     "event.outcome": "failure",
-                    "event.reason": str(exc),
-                    "labels": {"operator_action": action},
+                    **failure_fields(exc, operator_action=action),
                 },
             )
     return _answer(request, action, what, None)

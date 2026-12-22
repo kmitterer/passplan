@@ -19,9 +19,12 @@ from aiokafka.client import AIOKafkaClient
 from aiokafka.structs import TopicPartition
 from contracts import CloudEvent
 from opentelemetry import trace
+from pydantic import ValidationError
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from service_kit import actions, tracing
-from service_kit.backoff import retry_until_started
+from service_kit.backoff import backoff_delays, retry_until_started
 from service_kit.metrics import CONSUMER_LAG, EVENTS_CONSUMED, EVENTS_PUBLISHED
 
 log = logging.getLogger(__name__)
@@ -33,6 +36,12 @@ leaves partitions with buffered records out of the next fetch, so events for the
 for the fetch in flight: its wait bounds the latency, and at 30x 500 ms is 15 s simulated."""
 LINGER_MS = 0
 """Producers send at once (design.md §6.6)."""
+TRANSIENT_ERRORS: tuple[type[BaseException], ...] = (
+    OSError,
+    RedisConnectionError,
+    RedisTimeoutError,
+)
+"""Handler failures that mean a dependency is away for a moment, not a bad event."""
 TOMBSTONE = "tombstone"
 """The ``type`` label of a tombstone in ``events_published_total``."""
 
@@ -368,23 +377,59 @@ class EventConsumer:
             context=tracing.extract(carrier),
             kind=trace.SpanKind.CONSUMER,
         ):
+            labels = {
+                "topic": record.topic,
+                "cloudevent_id": event.id,
+                "cloudevent_type": event.type,
+            }
+            await self._call_handler(event, record, labels)
+
+    async def _call_handler(self, event: CloudEvent, record: Any, labels: dict[str, str]) -> None:
+        """Run the handler. A payload that doesn't validate is rejected (warn). Redis or the
+        network away for a moment (a restart, TC-46) doesn't lose the event: it is handled
+        again with backoff and jitter until that works; handlers are idempotent (inbox, saved
+        offsets). Any other failure is a bug: the event is skipped (warn with the stack
+        trace) so that the partition isn't stuck."""
+        attempt = 0
+        for delay in backoff_delays():
             try:
                 await self._handler(event, record)
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                log.exception(
-                    "Event handler failed",
+            except ValidationError:
+                log.warning(
+                    "Event rejected: its payload doesn't validate",
+                    extra={"event.action": actions.EVENT_REJECTED, "labels": labels},
+                )
+            except TRANSIENT_ERRORS as exc:
+                attempt += 1
+                log.log(
+                    logging.WARNING if attempt == 1 else logging.DEBUG,
+                    "Event not handled: a dependency is away; trying again",
                     extra={
-                        "event.action": actions.EVENT_IGNORED,
-                        "event.reason": "handler-failed",
-                        "labels": {
-                            "topic": record.topic,
-                            "cloudevent_id": event.id,
-                            "cloudevent_type": event.type,
+                        "event.action": actions.DEPENDENCY_UNAVAILABLE,
+                        "event.outcome": "failure",
+                        "labels": labels,
+                        "details": {
+                            "dependency": f"{self.name}-handler",
+                            "attempt": attempt,
+                            "error": type(exc).__name__,
                         },
                     },
                 )
+                await asyncio.sleep(delay)
+                continue
+            except Exception:
+                log.warning(
+                    "Event handler failed; event skipped",
+                    exc_info=True,
+                    extra={
+                        "event.action": actions.EVENT_IGNORED,
+                        "event.reason": "handler-failed",
+                        "labels": labels,
+                    },
+                )
+            return
 
 
 def log_resumed(consumer_name: str, starts: Mapping[TopicPartition, int]) -> None:
