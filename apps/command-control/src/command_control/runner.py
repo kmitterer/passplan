@@ -107,8 +107,8 @@ class Runner:
         self._dirty: set[str] = set()
         self._task: asyncio.Task[None] | None = None
         self.faults = FaultRegistry()
-        self.held_cancels: dict[str, Execution] = {}
-        """Executions cancelled while an ``ignore-cancel`` fault holds the confirmation."""
+        self.held_cancels: dict[str, tuple[Execution, str]] = {}
+        """Cancels ignored by an ``ignore-cancel`` fault, with their reasons."""
         self.stopping = False
         self.ready = asyncio.Event()
 
@@ -305,17 +305,22 @@ class Runner:
             return
         if ex.cancel_reason is not None:
             return  # already being cancelled
-        ex.cancel_reason = request.reason
+        if ex.faults.ignore_cancel:
+            # The script carries on to its natural end and reports its real result; the
+            # cancel is applied only if the faults are cleared first.
+            if execution_id not in self.held_cancels:
+                self.held_cancels[execution_id] = (ex, request.reason)
+                log.info(
+                    "Cancel held by a fault",
+                    extra={"event.action": actions.CANCEL_HELD, "labels": ex.labels()},
+                )
+            return
+        self._apply_cancel(ex, request.reason)
+
+    def _apply_cancel(self, ex: Execution, reason: str) -> None:
+        ex.cancel_reason = reason
         if ex.task is not None:
             ex.task.cancel()
-        if ex.faults.ignore_cancel:
-            # The script stops, but the cancel is not confirmed until the faults are cleared.
-            self.held_cancels[execution_id] = ex
-            log.info(
-                "Cancel held by a fault",
-                extra={"event.action": actions.CANCEL_HELD, "labels": ex.labels()},
-            )
-            return
         self._spawn(self._complete_cancel(ex))
 
     def _cancel_after_finish(self, request: TaskCancel) -> None:
@@ -438,6 +443,7 @@ class Runner:
         if ex.finished:
             return
         ex.finished = True
+        self.held_cancels.pop(ex.execution_id, None)
         ex.result = result
         ex.message = message[:MESSAGE_LENGTH]
         ex.finish_failed_step = failed_step
@@ -490,13 +496,14 @@ class Runner:
         return self.faults.add(fault)
 
     def clear_faults(self) -> tuple[int, int]:
-        """Drop the pending faults and confirm every cancel held back; how many of each."""
+        """Drop the pending faults and apply every cancel still ignored (its execution
+        hasn't finished); how many of each."""
         dropped = self.faults.clear()
-        held = list(self.held_cancels.values())
+        held = [(ex, reason) for ex, reason in self.held_cancels.values() if not ex.finished]
         self.held_cancels.clear()
-        for ex in held:
+        for ex, reason in held:
             ex.faults.ignore_cancel = False
-            self._spawn(self._complete_cancel(ex))
+            self._apply_cancel(ex, reason)
         return dropped, len(held)
 
     async def _stall(self, ex: Execution, phase: Phase) -> None:

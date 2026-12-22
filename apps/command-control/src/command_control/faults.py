@@ -12,8 +12,11 @@ kind does once bound is up to the runner and ``ctx``:
 - ``stall``: ``task.begin``, the first ``task.advance`` or ``task.finish`` is held back
   ``seconds`` of simulated time;
 - ``overrun``: after ``run`` returns, the execution waits ``seconds`` before it finishes;
-- ``ignore-cancel``: a ``task.cancel`` stops the script but no ``task.finish`` is
-  published until the faults are cleared.
+- ``ignore-cancel``: a ``task.cancel`` is ignored: the script runs to its natural end and
+  reports its real result (``clear`` applies a cancel still ignored).
+
+A ``prompt`` fault applies to the next execution only (it has no ``count``). Faults of
+different kinds bound to one execution all apply.
 
 When two faults of one kind bind to the same execution (for ``fail-step`` and ``prompt``,
 the same step; for ``stall``, the same phase), the older one applies; both are used up.
@@ -55,12 +58,19 @@ class FailStepFault(_ProcedureFault):
     step: Step
 
 
-class PromptFault(_ProcedureFault):
-    """Prompt with ``text`` when step ``step`` would begin."""
+class PromptFault(RequestBody):
+    """Prompt with ``text`` when step ``step`` would begin (the next execution only)."""
 
     kind: Literal["prompt"]
+    scid: Id
+    procedure_id: Id
     step: Step
     text: Text
+
+    @property
+    def count(self) -> int:
+        """Always the next execution only."""
+        return 1
 
 
 class StallFault(_ProcedureFault):
@@ -79,13 +89,13 @@ class OverrunFault(_ProcedureFault):
 
 
 class IgnoreCancelFault(_ProcedureFault):
-    """Never confirm a cancel (until the faults are cleared)."""
+    """Ignore a cancel: the script runs to its end and reports its real result."""
 
     kind: Literal["ignore-cancel"]
 
 
 class ClearFaults(RequestBody):
-    """Drop the pending faults and confirm the cancels held back."""
+    """Drop the pending faults and apply the cancels still ignored."""
 
     kind: Literal["clear"]
 
@@ -101,8 +111,8 @@ class FaultRequest(RequestBody):
 
     ``fail-step``: scid, procedure_id, step. ``prompt``: scid, procedure_id, step, text.
     ``stall``: scid, procedure_id, phase, seconds. ``overrun``: scid, procedure_id,
-    seconds. ``ignore-cancel``: scid, procedure_id. Each of these may add ``count``
-    (default 1). ``clear``: nothing else.
+    seconds. ``ignore-cancel``: scid, procedure_id. Each of these but ``prompt`` may add
+    ``count`` (default 1). ``clear``: nothing else.
     """
 
     kind: Kind

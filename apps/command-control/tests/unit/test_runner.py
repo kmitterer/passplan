@@ -1260,8 +1260,8 @@ async def test_fault_overrun_runs_longer_and_can_be_cancelled_meanwhile() -> Non
     await h.stop()
 
 
-async def test_fault_ignore_cancel_holds_the_confirmation_until_clear() -> None:
-    h = await started({"p": script("await ctx.wait_for('x == 1', 600)")})
+async def test_fault_ignore_cancel_lets_the_script_finish_with_its_real_result() -> None:
+    h = await started({"p": script("await ctx.wait_for('x == 1', 20)")})
     inject(h, kind="ignore-cancel")
     await h.execute("p")
     await settle()
@@ -1269,9 +1269,22 @@ async def test_fault_ignore_cancel_holds_the_confirmation_until_clear() -> None:
     await h.run_for(10)
     assert h.finishes() == []
     assert (await h.record())["state"] == "running"
-    assert h.runner.executions["e-1"].task.done()  # type: ignore[union-attr]
     await h.cancel(reason="second")  # still ignored
-    await h.run_for(1)
+    await h.run_for(10.25)
+    finish = h.finish()
+    assert (finish.result, finish.message) == ("fail", "condition not met within 20 s")
+    assert h.runner.held_cancels == {}
+    assert h.runner.clear_faults() == (0, 0)
+    await h.stop()
+
+
+async def test_fault_clear_applies_a_cancel_still_ignored() -> None:
+    h = await started({"p": script("await ctx.wait_for('x == 1', 600)")})
+    inject(h, kind="ignore-cancel")
+    await h.execute("p")
+    await settle()
+    await h.cancel(reason="first")
+    await h.run_for(10)
     assert h.finishes() == []
     assert h.runner.clear_faults() == (0, 1)
     await until(lambda: bool(h.finishes()))
@@ -1335,6 +1348,7 @@ def test_faults_api_accepts(body: dict[str, Any]) -> None:
         {"kind": "ignore-cancel", "scid": "101", "procedure_id": "p", "colour": "red"},
         {"kind": "clear", "scid": "101"},
         {"kind": "clear", "count": 2},
+        {"kind": "prompt", "scid": "101", "procedure_id": "p", "step": 1, "text": "t", "count": 2},
     ],
 )
 def test_faults_api_rejects(body: dict[str, Any]) -> None:
