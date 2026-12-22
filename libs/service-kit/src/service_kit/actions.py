@@ -37,6 +37,7 @@ SCHEDULE_PUBLISHED = "schedule-published"
 LOAD_FILE_WRITTEN = "load-file-written"
 ACTIVITY_ISSUED = "activity-issued"
 ACTIVITY_OUTCOME_RECORDED = "activity-outcome-recorded"
+CONTACT_REQUEST_RECEIVED = "contact-request-received"
 CYCLE_STEP_COMPLETED = "cycle-step-completed"
 EVENT_REJECTED = "event-rejected"
 # command-control (design.md §6.3)

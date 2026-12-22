@@ -11,7 +11,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from contracts import ActivityAdd, ActivityComplete, ActivityRemove, CloudEvent, events
+from contracts import (
+    ActivityAdd,
+    ActivityComplete,
+    ActivityRemove,
+    CloudEvent,
+    ContactRequest,
+    events,
+)
 from mission_planning.outcomes import OutcomeHandler
 from mission_planning.planner import Planner
 from mission_planning.state import PlanningState
@@ -248,3 +255,29 @@ async def test_outcomes_of_issued_activities_are_recorded_with_the_offset() -> N
     assert json.loads(outcomes["spc-load-101-2027-01-05"])["outcome"] == "completed"
     assert redis.strings["mission-planning:offset:passplan.activity.v1:1"] == "42"
     assert await state.next_offsets("passplan.activity.v1", [0, 1]) == {1: 43}
+
+
+@pytest.mark.req("REQ-045")
+async def test_a_contact_request_is_logged_and_its_offset_saved(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    redis = FakeRedis()
+    handler = OutcomeHandler(PlanningState(redis))  # type: ignore[arg-type]
+    request = CloudEvent.build(
+        type=events.CONTACT_REQUEST,
+        source="passplan-executive",
+        time=T0,
+        data=ContactRequest(
+            scid="101",
+            reason="spc-load L1 is listed and no contact is left",
+            window_start=T0,
+            window_end=T0 + timedelta(hours=5),
+        ),
+    )
+    record = SimpleNamespace(topic="passplan.contact-request.v1", partition=0, offset=7)
+    with caplog.at_level("WARNING"):
+        await handler(request, record)
+    logged = [r for r in caplog.records if r.message == "Contact request received"]
+    assert [getattr(r, "event.action") for r in logged] == ["contact-request-received"]
+    assert redis.strings["mission-planning:offset:passplan.contact-request.v1:0"] == "7"
+    assert redis.hashes == {}
