@@ -27,6 +27,16 @@ def test_reject_for_missing_template_leaves_out_the_overlapped_contact() -> None
     assert "overlapped_contact_id" not in wire
 
 
+@pytest.mark.parametrize(
+    ("reason", "overlapped"), [("overlap", None), ("template-missing", "C-101-0000")]
+)
+def test_reject_names_the_overlapped_contact_for_an_overlap_only(
+    reason: str, overlapped: str | None
+) -> None:
+    with pytest.raises(ValidationError):
+        ContactReject(**REF, reason=reason, overlapped_contact_id=overlapped)  # type: ignore[arg-type]
+
+
 def test_reject_refuses_an_unknown_reason() -> None:
     with pytest.raises(ValidationError):
         ContactReject(**REF, reason="other")  # type: ignore[arg-type]
@@ -66,7 +76,7 @@ def test_task_complete_leaves_out_failed_step_unless_set() -> None:
         contact_execution_id="ce-1",
         result="pass",
         reason="completed 2 steps",
-        executions=["e-1"],
+        executions=1,
     )
     assert "failed_step" not in done.to_wire()
 

@@ -888,7 +888,7 @@ def _complete_task(
             result=result,
             failed_step=failed_step,
             reason=reason[:500],
-            executions=list(task.executions),
+            executions=len(task.executions),
         ),
     )
     labels = _labels(contact, activity_id=task.activity_id, task_id=task.task_id)
