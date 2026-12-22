@@ -613,6 +613,35 @@ def test_spec_execution_record_unknown_is_404(stack_ready: None) -> None:
     )
 
 
+FINISH_THEN_READ_RUNS = 20
+
+
+@pytest.mark.req("REQ-031")
+def test_spec_record_is_complete_once_task_finish_is_seen(
+    scid: str, cc_procs: procs.Procedures, speed10: None
+) -> None:
+    """§6.3 API (#10): once `task.finish` can be seen, `GET /v1/executions/{id}` shows the
+    execution complete with the finish's result and message, never an earlier state. Read
+    at once on seeing the finish, for 20 executions in a row."""
+    problems: list[str] = []
+    with cc.tap() as t:
+        for _ in range(FINISH_THEN_READ_RUNS):
+            exe = cc.Execution(scid, cc_procs["pass-ground"])
+            cc.execute(exe)
+            fin = cc.wait_finish(t, exe, simtime.real_s(FINISH_SIM_S))
+            assert fin is not None, "no task.finish"
+            body = _record(exe)
+            got = {k: body.get(k) for k in ("state", "result", "message")}
+            want = {
+                "state": "complete",
+                "result": fin.data.get("result"),
+                "message": fin.data.get("message"),
+            }
+            if got != want:
+                problems.append(f"{exe.execution_id[:8]}…: record {got} right after {want}")
+    assert not problems, "\n".join(problems)
+
+
 @pytest.mark.req("REQ-030", "REQ-031")
 def test_spec_ctx_ids_arguments_and_log(
     scid: str, cc_procs: procs.Procedures, speed10: None

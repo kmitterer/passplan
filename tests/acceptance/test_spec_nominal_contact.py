@@ -7,7 +7,10 @@ of Mission Planning's schedule: in order, one at a time, each at its earliest st
 the one before finishes (TC-11), by publishing `task.execute` as passplan-executive will.
 Everything else is real: the demo procedures, command-control, ground and spacecraft.
 
-At 10x, 30x and while the speed changes (never above 30x, BD-99), it checks:
+At 10x, 30x and while the speed changes (never above 30x, BD-99), it checks the list below.
+The speed changes in a fixed cycle, and in three more cycles drawn from seeds 1 to 3
+(speeds between 1x and 30x, a change every 0.7 to 1.9 s real; the same seed gives the same
+cycle, so a failure can be repeated):
 
 - every activity begins no earlier than its time, with `step_count` from §6.2, advances
   through every step and finishes pass, `completed N steps`;
@@ -25,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import random
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -37,6 +41,19 @@ pytestmark = [pytest.mark.spec("design §6.3")]
 
 TOL = cc.TOL_SIM_S
 CHANGING = [10, 30, 4, 20]
+CHANGING_PERIOD_REAL_S = 1.3
+SEEDS = [1, 2, 3]
+
+
+def _cycle(speed: str) -> tuple[list[float], float]:
+    """The speeds and period (real) of a changing-speed run: the fixed cycle, or one drawn
+    from the seed in `changing-seedN`."""
+    if speed == "changing":
+        return [float(s) for s in CHANGING], CHANGING_PERIOD_REAL_S
+    rng = random.Random(int(speed.removeprefix("changing-seed")))
+    return [round(rng.uniform(1, 30), 1) for _ in range(6)], round(rng.uniform(0.7, 1.9), 2)
+
+
 STORAGE_LIMIT = 95  # §6.2: health-check's `storage_used_pct < 95`
 # Their step 1 is a command the spacecraft acknowledges at once (the transmitter is on).
 ROUND_TRIP_ACTIVITIES = ("no-operation", "tx-off")
@@ -65,15 +82,18 @@ def _at(a: Activity, c: rf.Contact) -> datetime:
 
 
 @pytest.mark.req("REQ-030", "REQ-031", "REQ-701", "REQ-702")
-@pytest.mark.parametrize("speed", ["10", "30", "changing"])
+@pytest.mark.parametrize("speed", ["10", "30", "changing", *(f"changing-seed{n}" for n in SEEDS)])
 def test_spec_nominal_contact_end_to_end(
     speed: str,
     cc_procs: procs.Procedures,
     report: list[str],
     restore_clock: tuple[float, bool],
 ) -> None:
-    changing = speed == "changing"
-    slowest = float(min(CHANGING)) if changing else float(speed)
+    changing = speed.startswith("changing")
+    speeds, period = _cycle(speed) if changing else ([float(speed)], 0.0)
+    slowest = min(speeds)
+    if changing:
+        report.append(f"nominal contact ({speed}): speeds {speeds}, changed every {period} s")
     now = simtime.now()
     off = {s for s, v in rf.vehicles().items() if v.get("tx_state") == "off"}
     c = rf.next_contact(now + timedelta(seconds=90), pred=lambda c: c.scid in off)
@@ -102,7 +122,7 @@ def test_spec_nominal_contact_end_to_end(
     with kafka.Tap(*topics) as t:
         if not changing:
             simtime.set_speed(float(speed))
-        cycle = simtime.SpeedCycle(CHANGING, 1.3) if changing else contextlib.nullcontext()
+        cycle = simtime.SpeedCycle(speeds, period) if changing else contextlib.nullcontext()
         links_mid: list[dict] | None = None
         with cycle:
             for a in NOMINAL:
