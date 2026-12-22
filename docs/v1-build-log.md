@@ -36,6 +36,8 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | D-18 | 4 | Issue #24: `ctx.wait_for` accepts frames sampled from the start of the execution's latest `send` step, not from the wait step's own start; at 30x the ack through ground could arrive after the one frame that showed the result | design.md §6.3 |
 | D-19 | 5 | CPU limits: passplan-ui 0.25 → 0.5, kafka 1.0 → 0.75 (total stays 4.0); passplan-ui re-reads passplan-executive in background tasks so a slow read doesn't delay later events (TC-41) | design.md §10.1, compose |
 | D-20 | 7 | Scenario faults are `{at, target, fault}` entries posted once by sim-clock (state in Redis); `POST /v1/scenario/faults` adds entries at run time so TC-52 needs no scenario edit; consumers log `consumer-resumed` with offsets; determinism is compared on IDs from the schedule, results and grades | design.md §6.8 |
+| D-21 | 7 | The verifier's 14 assumptions accepted; a read-only Redis `inspector` user (key metadata only, no values) is added for TC-59 instead of copying the Redis volume | design.md §6.8 |
+| D-22 | 6 | `ignore-cancel` lets the procedure run to its natural end and report its real result; the builder's first version held the finish until `clear`, which would leave TC-22's task unfinished | design.md §4.9 |
 
 ## Test case corrections
 
@@ -45,3 +47,8 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | TC-22 | "never confirms its cancel at LOS … once the confirmation arrives" became "confirms its cancel only after the first contact's `contact.stop`" | The old wording contradicted itself |
 | TC-25 | "The task doesn't fail" became "no task fails because of the stall; the one being cancelled completes as cancelled" | The stall after a cancel ends in cancelled, not pass |
 | TC-32 | "As TC-31 for the tasks after the drop" now says spacecraft tasks; ground tasks may still pass | Ground tasks don't need the link |
+| TC-46 | "after at least 1,000 events … measured from its first position" made measurable: topics hold ≥1,000 events; resume offset between the end offsets before and after the kill | The old wording had no measurable bound |
+| TC-47 | "Redis is emptied" became "every key of passplan-executive and passplan-ui is deleted" | Emptying the emulators' keys restarts the scenario by design |
+| TC-51 | Run length (45 simulated min at 30x) and the compared window stated | A start-up race made the first contacts differ |
+| TC-62 | Seeds must be recorded; "arbitrary moments" names the moments | Reproducibility |
+| TC-56, TC-59 | Also apply when run alone | They read TC-62's window only when it ran |
