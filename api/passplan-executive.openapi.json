@@ -2818,7 +2818,20 @@
                 "type": "null"
               }
             ],
-            "title": "Schedule Version"
+            "title": "Schedule Version",
+            "description": "The active schedule_version: the one the spacecraft reports (REQ-011, BD-36), so a load counts only once it reached the spacecraft"
+          },
+          "contact_schedule_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contact Schedule Version",
+            "description": "The latest contact schedule from Mission Planning"
           },
           "list_version": {
             "anyOf": [

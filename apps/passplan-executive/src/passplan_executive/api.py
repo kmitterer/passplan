@@ -131,7 +131,14 @@ class SpacecraftView(BaseModel):
     passplan_mode: Literal["operating", "paused"]
     dynamic_list_mode: Literal["automated", "manual"]
     paused: bool
-    schedule_version: int | None = None
+    schedule_version: int | None = Field(
+        default=None,
+        description="The active schedule_version: the one the spacecraft reports (REQ-011, "
+        "BD-36), so a load counts only once it reached the spacecraft",
+    )
+    contact_schedule_version: int | None = Field(
+        default=None, description="The latest contact schedule from Mission Planning"
+    )
     list_version: int | None = None
     commanding: str
     expired_loads: list[str] = Field(
@@ -355,13 +362,22 @@ async def list_spacecraft(request: Request) -> SpacecraftList:
     )
 
 
+def active_schedule_version(sc: Spacecraft) -> int | None:
+    """The schedule_version in the spacecraft's latest state report (REQ-011, BD-36)."""
+    if sc.telemetry is None:
+        return None
+    value = sc.telemetry.values.get("schedule_version")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def spacecraft_view(sc: Spacecraft, now: datetime | None) -> SpacecraftView:
     return SpacecraftView(
         scid=sc.scid,
         passplan_mode=sc.passplan_mode,
         dynamic_list_mode=sc.dynamic_list_mode,
         paused=sc.paused,
-        schedule_version=sc.schedule_version,
+        schedule_version=active_schedule_version(sc),
+        contact_schedule_version=sc.schedule_version,
         list_version=sc.list_version,
         commanding=sc.commanding,
         expired_loads=[

@@ -20,7 +20,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from passplan_executive import engine, reconcile
 from passplan_executive.api import faults_router, router
-from passplan_executive.domain import Catalog, Procedure, Spacecraft, Template
+from passplan_executive.domain import Catalog, Procedure, Spacecraft, Telemetry, Template
 from passplan_executive.forecaster import Forecaster
 from service_kit.fakes import FakeRedis
 from service_kit.problem import install_problem_handlers
@@ -253,6 +253,7 @@ def test_an_active_contact_has_its_time_to_los(
     assert "los_remaining_s" not in client.get("/v1/contacts/C-101-0002").json()
 
 
+@pytest.mark.req("REQ-011")
 def test_spacecraft_list(built: tuple[Spacecraft, Catalog, engine.Ctx]) -> None:
     sc, catalog, _ = built
     body = _client(sc, catalog).get("/v1/spacecraft").json()
@@ -263,12 +264,15 @@ def test_spacecraft_list(built: tuple[Spacecraft, Catalog, engine.Ctx]) -> None:
                 "passplan_mode": "operating",
                 "dynamic_list_mode": "automated",
                 "paused": False,
-                "schedule_version": 1,
+                "contact_schedule_version": 1,
                 "commanding": "free",
                 "expired_loads": [],
             }
         ]
     }
+    sc.telemetry = Telemetry(sampled_at=T0, values={"schedule_version": 4})
+    (view,) = _client(sc, catalog).get("/v1/spacecraft").json()["spacecraft"]
+    assert (view["schedule_version"], view["contact_schedule_version"]) == (4, 1)
 
 
 def test_the_fault_hook_holds_and_releases_the_outbox(
