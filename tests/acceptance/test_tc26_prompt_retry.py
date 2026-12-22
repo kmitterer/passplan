@@ -12,7 +12,7 @@ so the old execution's `task.finish` comes visibly after the `task.cancel`.
   earlier than the old execution's `task.finish` (BD-56);
 - no `task.execute` of another activity between the `task.cancel` and the new one;
 - `ask` completes pass (the retry doesn't prompt; the fault applies once), with
-  `executions` 2 (a count, or a list of two); `next` then runs and passes.
+  `executions` 2 (a count, design §4.9); `next` then runs and passes.
 """
 
 from __future__ import annotations

@@ -78,13 +78,8 @@ def after(rec: kafka.Record, ref: kafka.Record) -> bool:
 
 
 def executions_count(complete: kafka.Record) -> int | None:
-    """`task.complete`'s `executions`: a count or a list of executions (the catalog doesn't
-    say which) [assumed either]."""
+    """`task.complete`'s `executions`: the number of executions (design §4.9, settled)."""
     v = complete.data.get("executions")
-    if isinstance(v, bool):
-        return None
-    if isinstance(v, int):
+    if isinstance(v, int) and not isinstance(v, bool):
         return v
-    if isinstance(v, list):
-        return len(v)
     return None
