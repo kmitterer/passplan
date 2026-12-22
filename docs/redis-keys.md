@@ -82,18 +82,27 @@ restarted, except where stated.
 
 | Pattern | Type | TTL | Written by | If lost |
 |---|---|---|---|---|
-| `command-control:execution:{execution_id}` | hash: task, SCID, step k of N, state | 24 h once finished | procedure runner | Execution can't be reported; the watchdog flags it |
-| `command-control:executions:active` | set: execution IDs | None | procedure runner | As above |
-| `command-control:spacecraft:{scid}:state` | hash: decoded telemetry | None | telemetry decoder | Rebuilt from the next telemetry |
+| `command-control:execution:{execution_id}` | hash: task, SCID, procedure, arguments, step k of N, state, result, prompt, log; one JSON value per field | None while it runs; 24 h once finished (design.md §6.3) | procedure runner | Execution can't be reported; the watchdog flags it; a repeated `task.execute` with its ID would run again |
+| `command-control:executions:active` | set: execution IDs not yet complete | None | procedure runner | As above |
+| `command-control:spacecraft:{scid}:state` | hash: `sampled_at` and `values` (JSON) of the latest frame | None | telemetry decoder | Rebuilt from the next telemetry |
 | `mission-planning:spacecraft:{scid}:schedule` | string (JSON): latest schedule, its version and the daily-cycle step that published it | None | scheduler | Rebuilt from the visibility files; the cycle starts again |
 | `mission-planning:spacecraft:{scid}:activities` | set: activity IDs it issued (BD-83) | None | scheduler | Restart the scenario |
 | `mission-planning:spacecraft:{scid}:outcomes` | hash: activity ID → what became of it (`completed` or `removed`, JSON with time and IDs) | None | activity consumer | Lost; later outcomes are still recorded |
-| `spacecraft:vehicle:{scid}` | hash: transmitter, battery, storage, on-board load | None | vehicle model | Restart the scenario |
-| `ground:contact:{contact_id}` | hash: link state | 1 h once over | link model | Rebuilt from the schedule |
+| `spacecraft:vehicle:{scid}` | hash: telemetry values and the time they hold for, effects under way, acknowledgements not yet sent, frame sequence, next frame time; one JSON value per field | None | vehicle model | Restart the scenario |
+| `ground:schedules` | hash: SCID → latest contact schedule (JSON) | None | schedule consumer | Read the compacted topic again |
+| `ground:contact:{contact_id}` | hash: SCID, antenna, AOS, LOS and when the signal was acquired and lost | 1 h once lost | link model | A signal may be published again |
+| `ground:contacts:acquired` | set: contact IDs acquired and not yet lost | None | link model | A lose signal may be missed after a restart |
 | `sim-clock:clock:anchor` | hash: epoch, wall-clock anchor, speed, paused | None | clock | Restart the scenario |
 | `{service}:offset:{topic}:{partition}` | string: last event applied | None | every consumer | Read compacted topics again; continue others from now |
 
 A Python procedure can't resume halfway through. When command-control restarts, it
-publishes `task.finish` with result fail and message "interrupted by restart" for every
-execution in `executions:active`. That also confirms any cancel passplan-executive is
-waiting for.
+publishes `task.finish` with result fail and message "interrupted by restart" (design.md
+§6.3) for every execution in `executions:active`. That also confirms any cancel
+passplan-executive is waiting for.
+
+Each emulator saves the offset of every partition it consumes (`{service}:offset:...`) in the
+same `MULTI`/`EXEC` as the state the event changed (ground's gates save it after forwarding), and starts after it: command-control for
+`passplan.task.v1` and `ground.downlink.v1`, spacecraft for `ground.space-uplink.v1`, ground
+for `mission-planning.contact-schedule.v1`, `command-control.uplink.v1` and
+`spacecraft.space-downlink.v1`. A partition without a saved offset starts at the end, except
+ground's schedule topic, which is compacted and read from its start.

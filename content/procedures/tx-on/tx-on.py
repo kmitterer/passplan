@@ -1,10 +1,8 @@
-"""Turn on the transmitter.
+"""Turn on the transmitter (design.md §6.2)."""
 
-A placeholder that follows command-control's procedure API (design.md §6);
-increment 3 makes it run.
-"""
+STEPS = 2
 
 
 async def run(ctx, args):
     await ctx.send("TX_ON")
-    await ctx.wait_for("tx_state == 'on'", timeout_s=15)
+    await ctx.wait_for("tx_state == 'on'", timeout_s=10)

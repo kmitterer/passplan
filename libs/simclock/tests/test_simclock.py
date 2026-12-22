@@ -194,3 +194,38 @@ class TestSimClock:
         clock.on_anchor(lambda a: seen.append(a.clock_version))
         clock.set_anchor(anchor(version=4))
         assert seen == [4]
+
+
+class TestWaitEvent:
+    async def test_returns_when_the_event_is_set(self) -> None:
+        wall = ManualWallClock(WALL0)
+        clock = SimClock(wall)
+        clock.set_anchor(anchor(10))
+        event = asyncio.Event()
+        waiter = asyncio.ensure_future(clock.wait_event(event, SIM0 + timedelta(seconds=100)))
+        await settle()
+        assert not waiter.done()
+        event.set()
+        await settle()
+        assert waiter.result() is True
+
+    async def test_returns_false_at_the_simulated_deadline(self) -> None:
+        wall = ManualWallClock(WALL0)
+        clock = SimClock(wall)
+        clock.set_anchor(anchor(10))
+        event = asyncio.Event()
+        waiter = asyncio.ensure_future(clock.wait_event(event, SIM0 + timedelta(seconds=30)))
+        await settle()
+        wall.advance(2.9)
+        await settle()
+        assert not waiter.done()
+        wall.advance(0.1)
+        await settle()
+        assert waiter.result() is False
+        assert wall.sleepers == 0
+
+    async def test_already_set_and_no_deadline(self) -> None:
+        clock = SimClock(ManualWallClock(WALL0))
+        event = asyncio.Event()
+        event.set()
+        assert await clock.wait_event(event) is True

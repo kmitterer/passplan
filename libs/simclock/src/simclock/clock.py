@@ -97,6 +97,26 @@ class SimClock:
         """Wait for ``sim_seconds`` of simulated time from now."""
         await self.sleep_until(self.now() + timedelta(seconds=sim_seconds))
 
+    async def wait_event(self, event: asyncio.Event, until: datetime | None = None) -> bool:
+        """Wait until ``event`` is set or simulated time reaches ``until`` (``None``: no limit).
+
+        Returns whether the event is set.
+        """
+        if event.is_set():
+            return True
+        waiters: set[asyncio.Future[object]] = {asyncio.ensure_future(event.wait())}
+        if until is not None:
+            waiters.add(asyncio.ensure_future(self.sleep_until(until)))
+        try:
+            await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in waiters:
+                if not waiter.done():
+                    waiter.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await waiter
+        return event.is_set()
+
     def call_at(self, target: datetime, callback: Callable[[], Awaitable[None] | None]) -> SimTimer:
         """Run ``callback`` when simulated time reaches ``target``."""
         return SimTimer(self, target, callback)

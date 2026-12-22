@@ -5,6 +5,8 @@ Keys come only from :mod:`service_kit.redis_keys`.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import redis.asyncio as aioredis
 from redis.asyncio.retry import Retry
 from redis.backoff import ExponentialWithJitterBackoff
@@ -44,3 +46,24 @@ class RedisStore:
 
     async def check(self) -> bool:
         return bool(await self.client.ping())
+
+
+async def next_offsets(
+    client: aioredis.Redis,
+    key: Callable[[str, int], str],
+    topic: str,
+    partitions: list[int],
+) -> dict[int, int]:
+    """The offset to read next on each partition of ``topic`` that has a saved position.
+
+    ``key`` builds the offset key (``redis_keys.<Service>.offset``); the saved value is the
+    last offset applied (design.md §2.2, ADR 0008).
+    """
+    if not partitions:
+        return {}
+    saved = await client.mget([key(topic, partition) for partition in partitions])
+    return {
+        partition: int(value) + 1
+        for partition, value in zip(partitions, saved, strict=True)
+        if value is not None
+    }

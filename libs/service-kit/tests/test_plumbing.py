@@ -87,6 +87,21 @@ class TestRedisKeys:
         )
         assert redis_keys.Spacecraft.vehicle("7") == "spacecraft:vehicle:7"
         assert redis_keys.Ground.contact("C-1") == "ground:contact:C-1"
+        assert redis_keys.Ground.SCHEDULES == "ground:schedules"
+        assert redis_keys.Ground.CONTACTS_ACQUIRED == "ground:contacts:acquired"
+        assert redis_keys.CommandControl.execution("e-1") == "command-control:execution:e-1"
+        assert redis_keys.CommandControl.spacecraft_state("7") == (
+            "command-control:spacecraft:7:state"
+        )
+        assert redis_keys.CommandControl.offset("passplan.task.v1", 0) == (
+            "command-control:offset:passplan.task.v1:0"
+        )
+        assert redis_keys.Spacecraft.offset("ground.space-uplink.v1", 1) == (
+            "spacecraft:offset:ground.space-uplink.v1:1"
+        )
+        assert redis_keys.Ground.offset("spacecraft.space-downlink.v1", 2) == (
+            "ground:offset:spacecraft.space-downlink.v1:2"
+        )
         assert (
             redis_keys.offset("ground", "sim-clock.clock.v1", 2)
             == "ground:offset:sim-clock.clock.v1:2"

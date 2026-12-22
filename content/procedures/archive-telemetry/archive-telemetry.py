@@ -1,11 +1,12 @@
-"""Archive the contact's telemetry on the ground.
+"""Archive the contact's telemetry on the ground (design.md §6.2).
 
-A placeholder that follows command-control's procedure API (design.md §6);
-increment 3 makes it run.
+A ground command: command-control's ground-equipment mock accepts it at once and reports
+the archive done 10 s later.
 """
+
+STEPS = 2
 
 
 async def run(ctx, args):
-    ctx.log("archiving telemetry")
     await ctx.send("ARCHIVE_TELEMETRY")
-    await ctx.wait_for("archive_done == true", timeout_s=18)
+    await ctx.wait_for("archive_done == true", timeout_s=15)
