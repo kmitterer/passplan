@@ -36,6 +36,8 @@ ACK_TIMEOUT_S = 30.0
 LOG_ENTRIES = 50
 LOG_LENGTH = 200
 PROMPT_LENGTH = 500
+MAX_FRAMES_SINCE_SEND = 100
+"""Frames kept between a send and the next wait_for (one every 2 s while transmitting)."""
 GROUND_COMMANDS: dict[str, tuple[str, float]] = {
     "GEP_CHECK": ("gep_ready", 5.0),
     "ARCHIVE_TELEMETRY": ("archive_done", 10.0),
@@ -105,17 +107,31 @@ class Execution:
     ground: dict[str, bool] = field(default_factory=_ground_values)
     waiters: set[Waiter] = field(default_factory=set)
     timers: list[asyncio.Task[None]] = field(default_factory=list)
+    sent_at: datetime | None = None
+    """When the latest ``send`` step began: a later ``wait_for`` accepts frames sampled from
+    then on (design.md §6.3, issue #24)."""
+    since_send: list[dict[str, TelemetryValue]] = field(default_factory=list)
+    """Frames sampled at or after ``sent_at``, received before a ``wait_for`` began."""
 
     @property
     def status(self) -> Status:
         return self.machine.status
 
     def on_frame(self, sampled_at: datetime, values: dict[str, TelemetryValue]) -> None:
-        """A frame for this execution's spacecraft: offered to the steps that wait."""
+        """A frame for this execution's spacecraft: kept if sampled since the latest send
+        began, and offered to the steps that wait."""
+        if self.sent_at is not None and sampled_at >= self.sent_at:
+            self.since_send.append(values)
+            del self.since_send[:-MAX_FRAMES_SINCE_SEND]
         for waiter in self.waiters:
             if sampled_at >= waiter.began:
                 waiter.frames.append(values)
                 waiter.changed.set()
+
+    def begin_send(self, now: datetime) -> None:
+        """A ``send`` step begins: the window of the next ``wait_for`` starts now."""
+        self.sent_at = now
+        self.since_send = []
 
     def set_ground(self, name: str) -> None:
         self.ground[name] = True
@@ -179,6 +195,7 @@ class Context:
     async def send(self, command: str, **params: Any) -> None:
         """One step: send a command; verified when accepted (a ground command at once)."""
         step = self._begin_step()
+        self._ex.begin_send(self._runner.clock.now())
         if not isinstance(command, str) or not COMMAND_RE.fullmatch(command):
             self._fail(step, INVALID_COMMAND)
         try:
@@ -204,8 +221,10 @@ class Context:
         await self._verified(step)
 
     async def wait_for(self, condition: str, timeout_s: float) -> None:
-        """One step: wait until ``condition`` holds on values sampled at or after the step
-        began, or on the execution's ground values."""
+        """One step: wait until ``condition`` holds on the execution's ground values or on
+        frames sampled at or after the start of the execution's latest ``send`` step (or of
+        this step if it has sent nothing), so that a value from before the command never
+        verifies it and a frame it caused isn't missed when the ack is late (issue #24)."""
         step = self._begin_step()
         clock = self._runner.clock
         began = clock.now()
@@ -216,7 +235,10 @@ class Context:
         if not _is_number(timeout_s) or timeout_s <= 0:
             self._fail(step, INVALID_CONDITION)
         deadline = began + timedelta(seconds=timeout_s)
-        waiter = Waiter(began=began)
+        if self._ex.sent_at is None:
+            waiter = Waiter(began=began)
+        else:
+            waiter = Waiter(began=self._ex.sent_at, frames=list(self._ex.since_send))
         self._ex.waiters.add(waiter)
         try:
             while True:

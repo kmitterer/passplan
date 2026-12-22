@@ -552,6 +552,90 @@ async def test_values_sampled_before_the_step_began_never_verify_it() -> None:
     await h.stop()
 
 
+TX_OFF = b"""
+STEPS = 2
+
+async def run(ctx, args):
+    await ctx.send("TX_OFF")
+    await ctx.wait_for("tx_state == 'off'", 10)
+"""
+
+
+@pytest.mark.parametrize("frame_first", [False, True])
+async def test_a_frame_between_the_send_and_its_late_ack_verifies_the_wait(
+    frame_first: bool,
+) -> None:
+    """Issue #24: the only tx_state off frame is sampled after TX_OFF was sent but reaches
+    command-control after the ack (or before it): the wait window starts at the send."""
+    h = await started({"tx-off": TX_OFF})
+    await h.execute("tx-off")
+    await until(lambda: len(h.uplinked()) == 1)
+    await h.run_for(3)
+    sampled = h.clock.now()  # on board: the off frame, 3 s after the command
+    await h.run_for(3)  # ground's lag
+    if frame_first:
+        h.runner.on_frame(SCID, sampled, {"tx_state": "off"}, [])
+        h.ack()
+    else:
+        h.ack()
+        await settle()
+        assert h.advances() == [1]
+        h.runner.on_frame(SCID, sampled, {"tx_state": "off"}, [])
+    await settle()
+    assert (h.finish().result, h.finish().step) == ("pass", 2)
+    await h.stop()
+
+
+async def test_a_frame_sampled_before_the_send_never_verifies_the_wait() -> None:
+    h = await started({"tx-off": TX_OFF})
+    await h.execute("tx-off")
+    await until(lambda: len(h.uplinked()) == 1)
+    before = h.clock.now() - timedelta(seconds=1)
+    await h.run_for(2)
+    h.ack()
+    await settle()
+    h.runner.on_frame(SCID, before, {"tx_state": "off"}, [])
+    await h.run_for(5)
+    assert h.finishes() == []
+    await h.run_for(6)
+    assert h.finish().message == "condition not met within 10 s"
+    await h.stop()
+
+
+async def test_without_a_send_the_window_starts_at_the_wait_step() -> None:
+    body = "await ctx.sleep(2)\nawait ctx.wait_for('tx_state == \"off\"', 5)"
+    h = await started({"p": script(body)})
+    await h.execute("p")
+    await settle()
+    h.frame(tx_state="off")  # after the execution began, before the wait step
+    await h.run_for(2.5)
+    assert h.finishes() == []
+    h.frame(tx_state="off")
+    await settle()
+    assert h.finish().result == "pass"
+    await h.stop()
+
+
+async def test_the_window_moves_to_the_latest_send() -> None:
+    body = (
+        "await ctx.send('TX_ON')\n"
+        "await ctx.sleep(2)\n"
+        "await ctx.send('TX_OFF')\n"
+        "await ctx.wait_for('tx_state == \"on\"', 5)"
+    )
+    h = await started({"p": script(body, steps=3)})
+    await h.execute("p")
+    await until(lambda: len(h.uplinked()) == 1)
+    h.frame(tx_state="on")  # after TX_ON, before TX_OFF
+    h.ack()
+    await h.run_for(2.5)
+    await until(lambda: len(h.uplinked()) == 2)
+    h.ack()
+    await h.run_for(6)
+    assert h.finish().message == "condition not met within 5 s"
+    await h.stop()
+
+
 async def test_a_frame_sampled_as_the_step_begins_counts() -> None:
     h = await started({"p": script("await ctx.wait_for('battery_soc >= 20', 5)")})
     await h.execute("p")
