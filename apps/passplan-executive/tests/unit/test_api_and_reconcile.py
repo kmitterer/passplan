@@ -20,7 +20,11 @@ from fastapi.testclient import TestClient
 from passplan_executive import engine, reconcile
 from passplan_executive.api import faults_router, router
 from passplan_executive.domain import Catalog, Procedure, Spacecraft, Template
+from passplan_executive.forecaster import Forecaster
+from service_kit.fakes import FakeRedis
 from service_kit.problem import install_problem_handlers
+from service_kit.redis_keys import Executive as Keys
+from simclock import Anchor, ManualWallClock, SimClock
 
 T0 = datetime(2030, 1, 1, tzinfo=UTC)
 AOS = T0 + timedelta(hours=1)
@@ -131,8 +135,42 @@ def built() -> tuple[Spacecraft, Catalog, engine.Ctx]:
     return sc, catalog, ctx
 
 
+class FakeProducer:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str, Any]] = []
+        self.fail = False
+
+    async def publish(self, topic: str, key: str, event: Any) -> None:
+        if self.fail:
+            raise ConnectionError("broker down")
+        self.sent.append((topic, key, event))
+
+
+def _clock(at: datetime = T0) -> SimClock:
+    clock = SimClock(ManualWallClock(at))
+    clock.set_anchor(Anchor(sim_epoch=at, wall_anchor=at, speed=1, paused=True, clock_version=1))
+    return clock
+
+
+def _forecaster(
+    sc: Spacecraft, catalog: Catalog, producer: FakeProducer | None = None, redis: Any = None
+) -> Forecaster:
+    ready = asyncio.Event()
+    ready.set()
+    return Forecaster(
+        lambda: {sc.scid: sc},
+        lambda: catalog,
+        ready,
+        producer or FakeProducer(),
+        _clock(),
+        redis=redis,
+        settle_s=0,
+    )
+
+
 def _client(sc: Spacecraft, catalog: Catalog, *, faults: bool = False) -> TestClient:
     app = FastAPI()
+    app.state.forecaster = _forecaster(sc, catalog)
     install_problem_handlers(app)
     app.include_router(router)
     if faults:
@@ -285,3 +323,67 @@ def test_reconcile_moves_a_running_task_on_and_skips_unknown_ones(
     reconcile.apply(engine.Ctx(sc, catalog, AOS, _ids()), asyncio.run(reconcile.fetch(sc, lookup)))
     assert task.state == "running.executing"
     assert contact.executions[task.current_execution_id].step == 1
+
+
+@pytest.mark.req("REQ-055")
+@pytest.mark.req("REQ-056")
+@pytest.mark.tc("TC-42")
+def test_the_forecast_route(built: tuple[Spacecraft, Catalog, engine.Ctx]) -> None:
+    sc, catalog, _ = built
+    client = _client(sc, catalog)
+    body = client.get("/v1/spacecraft/101/forecast").json()
+    assert body["scid"] == "101"
+    assert [c["contact_id"] for c in body["contacts"]] == ["C-101-0001", "C-101-0002"]
+    first = body["contacts"][0]["activities"][0]
+    assert first == {
+        "activity_id": "gep-check",
+        "kind": "template",
+        "procedure_id": "gep-check",
+        "projected_start": "2030-01-01T00:59:30.000Z",
+        "projected_end": "2030-01-01T00:59:40.000Z",
+        "running": False,
+        "hazardous": False,
+    }
+    missing = client.get("/v1/spacecraft/999/forecast")
+    assert missing.status_code == 404
+
+
+@pytest.mark.req("REQ-055")
+@pytest.mark.req("REQ-056")
+def test_the_forecaster_publishes_marked_spacecraft_on_the_forecast_topic(
+    built: tuple[Spacecraft, Catalog, engine.Ctx],
+) -> None:
+    sc, catalog, _ = built
+    producer, redis = FakeProducer(), FakeRedis()
+    forecaster = _forecaster(sc, catalog, producer, redis)
+
+    async def scenario() -> None:
+        await forecaster.start()
+        for _ in range(50):
+            if producer.sent:
+                break
+            await asyncio.sleep(0.01)
+        await forecaster.stop()
+
+    asyncio.run(scenario())
+    assert len(producer.sent) == 1  # every spacecraft once at start-up
+    topic, key, event = producer.sent[0]
+    assert (topic, key) == ("passplan.forecast.v1", "101")
+    assert event.type == events.FORECAST_UPDATE
+    assert event.data["scid"] == "101"
+    assert redis.strings[Keys.forecast_cache("101")]
+    assert forecaster.latest["101"].contacts
+
+
+def test_a_forecast_that_cant_be_published_stays_marked(
+    built: tuple[Spacecraft, Catalog, engine.Ctx],
+) -> None:
+    sc, catalog, _ = built
+    producer = FakeProducer()
+    producer.fail = True
+    forecaster = _forecaster(sc, catalog, producer)
+    forecaster.mark("101")
+    assert asyncio.run(forecaster.publish_marked()) is False
+    producer.fail = False
+    assert asyncio.run(forecaster.publish_marked()) is True
+    assert [k for _, k, _ in producer.sent] == ["101"]

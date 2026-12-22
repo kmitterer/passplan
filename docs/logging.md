@@ -107,7 +107,12 @@ A new field is added here first. IDs are strings in every application, including
 | `task-completed` | info for pass, warn otherwise | `task.complete` published |
 | `activity-completed` | info | A dynamic activity passed; `activity.complete` published |
 | `activity-refused` | info | A template activity was not started (it completes cancelled), or a dynamic one stays listed; `event.reason` says why |
-| `prompt-received` | info | command-control prompted; until increment 5 the task waits for its bound |
+| `prompt-received` | info | command-control prompted; `task.prompt` is published and the task waits for a response (increment 6) or its bound |
+| `task-stalled` | warn | The watchdog found no `task.begin`, progress or cancel confirmation for 30 s simulated; `task.stall` published; `event.reason` says what it waits for |
+| `task-recovered` | info | A stalled task progressed; `task.recover` published |
+| `contact-deleted` | info | A contact execution finished 7 simulated days ago was deleted (REQ-052) |
+| `forecast-published` | debug | A spacecraft's forecast was published on `passplan.forecast.v1`; `details.contacts` counts its contacts |
+| `forecast-not-published` | warn | Kafka refused a forecast; it is computed and tried again 1 s later |
 | `transition-refused` | debug | An event the task's state machine refuses in its state (e.g. a late `task.begin`) |
 | `event-duplicate` | info | An event already in the inbox is skipped (TC-48) |
 | `event-ignored` | warn | A task event for an unknown execution, or one that isn't current (BD-56) |
@@ -116,6 +121,16 @@ A new field is added here first. IDs are strings in every application, including
 | `execution-reconciled` | info (warn if command-control can't tell) | Startup asked command-control about an unfinished execution |
 | `cache-not-written` | warn | A Redis write failed; PostgreSQL still has the change |
 | `fault-injected` | warn | `POST /v1/faults` held or released the outbox relay (`details.effect`: `outbox-held`, `outbox-released`) |
+
+### 3.3 Actions of passplan-ui (increment 5)
+
+| `event.action` | Level | When |
+|---|---|---|
+| `state-loaded` | info | The UI's Redis cache was filled from passplan-executive's API at start-up |
+| `view-loaded` | debug | A screen or fragment was rendered |
+| `view-not-loaded` | warn | A screen couldn't be rendered (passplan-executive or Redis unreachable); the page says so |
+| `event-ignored` | warn | An event the UI can't read |
+| `cache-not-written` | warn | A Redis write failed; the next event or reload repairs it |
 
 **Never logged:** passwords, tokens, connection strings, request or event bodies, and the
 values of procedure arguments (their names are fine). The shared logger accepts only the

@@ -98,6 +98,10 @@ task_table = sa.Table(
     sa.Column("cancel_reason", sa.Text),
     sa.Column("started_at", TS),
     sa.Column("finished_at", TS),
+    sa.Column("watch_since", TS),
+    sa.Column("prompt_id", sa.Text),
+    sa.Column("prompt_text", sa.Text),
+    sa.Column("prompt_failed_step", sa.Integer),
 )
 execution_table = sa.Table(
     "task_execution",
@@ -206,6 +210,10 @@ def _task_row(t: Task) -> dict[str, Any]:
         "cancel_reason": t.cancel_reason,
         "started_at": t.started_at,
         "finished_at": t.finished_at,
+        "watch_since": t.watch_since,
+        "prompt_id": t.prompt_id,
+        "prompt_text": t.prompt_text,
+        "prompt_failed_step": t.prompt_failed_step,
     }
 
 
@@ -418,6 +426,10 @@ async def load(connection: AsyncConnection, *, scid: str | None = None) -> dict[
                 cancel_reason=row["cancel_reason"],
                 started_at=row["started_at"],
                 finished_at=row["finished_at"],
+                watch_since=row["watch_since"],
+                prompt_id=row["prompt_id"],
+                prompt_text=row["prompt_text"],
+                prompt_failed_step=row["prompt_failed_step"],
             )
         )
     for row in (await connection.execute(select(execution_table))).mappings():

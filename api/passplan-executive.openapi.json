@@ -310,6 +310,69 @@
           }
         }
       }
+    },
+    "/v1/spacecraft/{scid}/forecast": {
+      "get": {
+        "tags": [
+          "spacecraft"
+        ],
+        "summary": "The spacecraft's latest forecast: a prediction, never a result (REQ-055)",
+        "operationId": "get_forecast_v1_spacecraft__scid__forecast_get",
+        "parameters": [
+          {
+            "name": "scid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,64}$",
+              "title": "Scid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForecastUpdate"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown spacecraft",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "State not loaded yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -508,7 +571,8 @@
                 "type": "string",
                 "enum": [
                   "pass",
-                  "fail"
+                  "fail",
+                  "skipped"
                 ]
               },
               {
@@ -543,6 +607,11 @@
             "type": "integer",
             "title": "Schedule Version"
           },
+          "held": {
+            "type": "boolean",
+            "title": "Held",
+            "default": false
+          },
           "dynamic_window": {
             "anyOf": [
               {
@@ -552,6 +621,18 @@
                 "type": "null"
               }
             ]
+          },
+          "remaining_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining S",
+            "description": "Simulated seconds to LOS (active contacts only)"
           },
           "activities": {
             "items": {
@@ -649,7 +730,8 @@
                 "type": "string",
                 "enum": [
                   "pass",
-                  "fail"
+                  "fail",
+                  "skipped"
                 ]
               },
               {
@@ -718,6 +800,224 @@
         ],
         "title": "ContactList"
       },
+      "ForecastActivity": {
+        "properties": {
+          "activity_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,64}$",
+            "title": "Activity Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "template",
+              "dynamic"
+            ],
+            "title": "Kind"
+          },
+          "procedure_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,64}$",
+            "title": "Procedure Id"
+          },
+          "projected_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Projected Start"
+          },
+          "projected_end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Projected End"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "running": {
+            "type": "boolean",
+            "title": "Running",
+            "default": false
+          },
+          "hazardous": {
+            "type": "boolean",
+            "title": "Hazardous",
+            "default": false
+          },
+          "approval": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "required",
+                  "granted",
+                  "denied"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "activity_id",
+          "kind",
+          "procedure_id"
+        ],
+        "title": "ForecastActivity",
+        "description": "One activity of a forecast contact: projected times, or ``reason`` it won't run."
+      },
+      "ForecastContact": {
+        "properties": {
+          "contact_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,64}$",
+            "title": "Contact Id"
+          },
+          "contact_execution_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,64}$",
+            "title": "Contact Execution Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "scheduled",
+              "active"
+            ],
+            "title": "State"
+          },
+          "aos": {
+            "type": "string",
+            "title": "Aos"
+          },
+          "los": {
+            "type": "string",
+            "title": "Los"
+          },
+          "dynamic_window_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dynamic Window Start"
+          },
+          "dynamic_window_end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dynamic Window End"
+          },
+          "activities": {
+            "items": {
+              "$ref": "#/components/schemas/ForecastActivity"
+            },
+            "type": "array",
+            "title": "Activities"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "contact_id",
+          "contact_execution_id",
+          "state",
+          "aos",
+          "los",
+          "activities"
+        ],
+        "title": "ForecastContact",
+        "description": "One upcoming or active contact of the forecast."
+      },
+      "ForecastUpdate": {
+        "properties": {
+          "scid": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,64}$",
+            "title": "Scid"
+          },
+          "computed_at": {
+            "type": "string",
+            "title": "Computed At"
+          },
+          "schedule_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Version"
+          },
+          "list_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "List Version"
+          },
+          "contacts": {
+            "items": {
+              "$ref": "#/components/schemas/ForecastContact"
+            },
+            "type": "array",
+            "title": "Contacts"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scid",
+          "computed_at",
+          "contacts"
+        ],
+        "title": "ForecastUpdate",
+        "description": "``passplan.forecast.update.v1``: the spacecraft's whole forecast, contacts by AOS.\n\n``truncated`` is set when there were more future contacts than the forecast carries."
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -779,6 +1079,36 @@
         ],
         "title": "Problem",
         "description": "An RFC 9457 problem document, as served by every application."
+      },
+      "PromptView": {
+        "properties": {
+          "prompt_id": {
+            "type": "string",
+            "title": "Prompt Id"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "failed_step": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Step"
+          }
+        },
+        "type": "object",
+        "required": [
+          "prompt_id",
+          "text"
+        ],
+        "title": "PromptView",
+        "description": "An open prompt: the task waits for an Operator's response (REQ-042)."
       },
       "Readiness": {
         "properties": {
@@ -993,6 +1323,48 @@
               }
             ],
             "title": "Finished At"
+          },
+          "stalled": {
+            "type": "boolean",
+            "title": "Stalled",
+            "default": false
+          },
+          "waiting_for": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "begin",
+                  "advance",
+                  "finish"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waiting For"
+          },
+          "stalled_since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stalled Since"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
