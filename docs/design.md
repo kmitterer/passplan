@@ -246,7 +246,7 @@ executions that use it (REQ-007). 1,000 contacts must build within 5 s (REQ-008)
   value older than 10 s (simulated) counts as false.
 - **Time fit** (REQ-022): `now + expected_duration_s` must be no later than the task's bound.
 - **Approval** (REQ-023): a hazardous activity needs a granted approval.
-- **Expired load** (REQ-027): an `spc-load` whose day has started is never started.
+- **Expired load** (REQ-027): an `spc-load` whose day has ended is never started; during its day a late load is allowed (BD-54).
 
 ### 4.5 Approvals and alerts
 
@@ -351,6 +351,38 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
   checks each event is published exactly once.
 - The stand-in for passplan-executive in the acceptance tests is removed; the Nominal contact
   is run by passplan-executive (TC-11).
+
+### 4.9 Operator requests (increment 6)
+
+- Every operator `POST`/`PUT` of §2.3 answers **200** with the resulting state of what it
+  changed (the contact, task, prompt, approval or the spacecraft list), **403** problem for a
+  role that may not do it (REQ-054), **404** for an unknown ID, and **409** problem when the
+  request is refused by a rule, with `detail` giving the reason code (for example
+  `held`, `does-not-fit`, `constraint-false`, `approval-missing`, `cancel-pending`,
+  `not-running`, `another-contact-commanding`, `expired-load`). Codes are listed in
+  `docs/logging.md`. A refused request changes nothing.
+- Each accepted request publishes one `passplan.operator-action.record` per spacecraft
+  (REQ-063); a refused one is logged only.
+- An `Idempotency-Key` makes a repeated request return the first answer.
+
+- **Settled with the verifier (increment 6, phase 1):** request bodies, read shapes, reason
+  codes, record fields, fault semantics and UI names are those in
+  `tests/acceptance/support/operator.py`, `support/faults.py` and `support/ui.py`
+  (`ASSUMED`). In short: respond `{"response": "retry"|"cancel", "reason"?}`; mode
+  `{"scids", "mode": "manual"|"automated", "reason"?}`; pause and resume `{"scids",
+  "reason"?}`; others `{"reason"?}`. A 409's `detail` starts with its code. Records carry
+  `scid`, `action`, `actor` (`X-Demo-User`), `reason`, and `selection_id` for a selection.
+  An operator start is evaluated by the pre-start checks in any mode; `expired-load` wins
+  over `held`, and `another-contact-commanding` over the rest. A dynamic activity started by
+  an operator must still be inside the dynamic window. `contact-held-up` may come at once.
+  `contact.request` is sent once per at-risk load, `window_start` about the request time and
+  `window_end` the load's day start. An expired load is left out of the forecast entirely.
+  `approval.request` goes at `contact.start` − 15 min with `deadline` the earliest start.
+  `contact.complete` lists activities cancelled during a hold, and a skipped contact's, as
+  `cancelled` (reason `paused` for skipped). `task.complete.executions` is a count. Several
+  pending faults may apply to one execution; `fail-step` doesn't perform the step;
+  `ignore-cancel` lets the script run to its natural end and report its real result; a
+  `prompt` fault applies to the next execution only.
 
 ### 4.7 Scaling
 
@@ -775,6 +807,30 @@ from the offsets saved in Redis (ADR 0008).
   when passplan-executive runs contacts itself. Tests that move the clock far must stay within
   the scenario's three days of visibilities.
 
+### 6.7 Faults (increment 6 on demand, increment 7 from the scenario)
+
+Every emulator's `POST /v1/faults` takes `{"kind": ..., ...}` and answers 202 with
+`{fault_id, kind}`; an unknown kind or a missing or bad field is 422; `{"kind": "clear"}`
+removes the pending faults of that emulator. Faults are kept in memory only (a restart
+clears them) and each applies once unless it has `count`.
+
+| Emulator | Kind | Fields | Effect |
+|---|---|---|---|
+| command-control | `fail-step` | scid, procedure_id, step | The next execution of that procedure for that spacecraft fails at `step` with `injected failure at step <k>` |
+| command-control | `prompt` | scid, procedure_id, step, text | At `step` the execution prompts with `text` instead of going on (and never returns, like `ctx.prompt`) |
+| command-control | `stall` | scid, procedure_id, phase (`begin`, `advance`, `finish`), seconds | `task.begin`, the next `task.advance`, or `task.finish` is held back `seconds` (simulated) |
+| command-control | `overrun` | scid, procedure_id, seconds | The execution runs `seconds` (simulated) longer before it finishes |
+| command-control | `ignore-cancel` | scid, procedure_id | The execution never confirms a cancel: it publishes no `task.finish` after `task.cancel` |
+| ground | `no-link` | scid, contact_id | The link never comes up for that contact: no `signal.acquire`, RF dropped |
+| ground | `drop-early` | scid, contact_id, seconds_before_los | The link goes down that long before LOS: `signal.lose` then |
+| ground | `late-aos` | scid, contact_id, seconds | The link comes up that long after AOS |
+| spacecraft | `reject-command` | scid, command, reason | The next command of that name is rejected with `reason` |
+| spacecraft | `set-telemetry` | scid, values{} | As in §6.4 |
+
+Faults that name a procedure apply to that procedure's next execution for that spacecraft
+(after the fault is accepted). The scenario's `faults:` list (increment 7) holds the same
+bodies with an `at` time and the emulator's name; sim-clock's scenario runner posts them.
+
 ---
 
 ## 7. passplan-ui (ADR 0011)
@@ -797,7 +853,7 @@ by version with their SHA-256 in a comment, from the projects' official releases
 
 - **Layout.** Every page has a header with the simulated time and speed (ticking in the
   browser from the clock anchor, paused when the clock is), the demo user and role picker
-  (two fixed demo users, `operator` and `ops-lead`, kept in a cookie and sent as
+  (a free user name and a role, `operator` or `ops-lead`, kept in cookies and sent as
   `X-Demo-User` / `X-Demo-Role`), links to the four screens, and the count of open prompts
   and alerts.
 - **Active** (`/`, the default): one panel per active contact, all of them, no selection
@@ -813,8 +869,10 @@ by version with their SHA-256 in a comment, from the projects' official releases
   whole forecast panel is labelled **Predicted** and uses a dashed border; as-run results
   never appear in it (REQ-056).
 - **Spacecraft** (`/spacecraft/{scid}`): its dynamic list in order, PassplanMode,
-  DynamicListMode and active `schedule_version`. Read-only in increment 5; edits and mode
-  buttons come in increment 6.
+  DynamicListMode and the `schedule_version` the spacecraft reports (Mission Planning's
+  contact-schedule version is shown separately). From increment 6 it has list edits and
+  pause and mode buttons for a selection of spacecraft (§4.9). Buttons are never hidden:
+  a refused request shows the problem's status and `detail`.
 - **History** (`/history?scid=`): completed contacts newest first with grade; opening one
   shows every task's result and reason (REQ-052). passplan-executive keeps completed contacts
   for 7 simulated days and then deletes them.
@@ -824,6 +882,18 @@ by version with their SHA-256 in a comment, from the projects' official releases
   elements reload that fragment on the event. A browser that reconnects reloads the page.
 - **Loading.** On start, and on a cache miss, passplan-ui reads passplan-executive's API and
   then follows events. Pages render from Redis.
+- **Settled with the verifier (increment 5, phase 1):** routes, element ids, `data-`
+  attributes and SSE event names are those in `tests/acceptance/support/ui.py` (`ASSUMED`):
+  task changes go on `contact-{contact_id}`; a contact leaves `/` on `contact.complete`;
+  booleans are `"true"`/`"false"`; times are RFC 3339 with milliseconds. passplan-executive's
+  `GET /v1/contacts/{id}` adds `los_remaining_s`. Forecasts: a template activity starts at
+  max(earliest start, previous projected end) and ends `expected_duration_s` later; dynamic
+  activities follow in list order inside the dynamic window; an activity that won't fit has a
+  `reason` instead of times; `computed_at` is simulated time; `GET
+  /v1/spacecraft/{scid}/forecast` returns the latest forecast event's body. The watchdog doesn't
+  run while a task is prompting; `since` is the last progress (or `task.execute`); a stalled
+  task that completes or is cancelled gets no `recover`. Prompts are published only for the
+  task's current execution. `view=history` lists complete contacts, newest first.
 - **Tests** check the HTML over HTTP and the SSE stream; no browser is needed. Elements carry
   stable `id` and `data-` attributes (state, kind, predicted) for this.
 
@@ -982,7 +1052,7 @@ cases and all earlier ones passing ([ways-of-working.md](ways-of-working.md)).
 | 3 | **Emulated execution.** command-control's procedure runner, spacecraft, ground and the RF path (§6.3 to §6.5); the demo procedures and Nominal template | No TC of its own: spec tests of §6.3 to §6.5 driven by `task.execute` directly (begin, advance, prompt, finish, cancel), and one Nominal contact run by a stand-in for passplan-executive |
 | 4 | **passplan-executive core.** Contact building, overlap rejection, contact window, template and dynamic tasks, bounds, grading, outbox, inbox, Redis cache | TC-01 to TC-05, TC-10, TC-11 to TC-17, TC-21, TC-45, TC-48 |
 | 5 | **UI and forecasts.** The four screens with live updates, read-only; forecasts, prompt publication and the watchdog in passplan-executive (§4.8, §7.1) | TC-07, TC-41, TC-42, TC-43 |
-| 6 | **The rest of the behavior.** Prompt responses and retry, hold, manual mode, pause, approvals and roles, `spc-load` and contact requests, the remaining alerts, operator-action records, and their UI buttons | TC-06, TC-18 to TC-20, TC-22 to TC-40 |
+| 6 | **The rest of the behavior.** command-control's "never begins" and "never confirms a cancel" faults; prompt responses and retry, hold, manual mode, pause, approvals and roles, `spc-load` and contact requests, the remaining alerts, operator-action records, and their UI buttons | TC-06, TC-18 to TC-20, TC-22 to TC-40 |
 | 7 | **Hardening.** Restarts and Redis, scenarios and faults, clock-speed changes, memory | TC-44, TC-46, TC-47, TC-49, TC-51, TC-52, TC-56, TC-59, TC-62 |
 
 TC-57, TC-58 and TC-60 are deferred (BD-93, BD-94), and TC-61 with Kubernetes (BD-100).
@@ -991,6 +1061,5 @@ TC-57, TC-58 and TC-60 are deferred (BD-93, BD-94), and TC-61 with Kubernetes (B
 
 ## 14. Open items
 
-- Emulator faults (§6) are detailed before increment 7.
 - `model/verification.sysml` has one verification case per active test case; keep it in
   step with `docs/test-cases.md`.
