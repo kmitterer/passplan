@@ -211,7 +211,8 @@ contact executions of that spacecraft (BD-08):
 - a contact type with no template is rejected with an alert (REQ-004).
 
 A catalog change (template or procedure) rebuilds the upcoming, not active, contact
-executions that use it (REQ-007). 1,000 contacts must build within 5 s (REQ-008).
+executions that use it within 5 s (real, REQ-007). 1,000 contacts must build within 5 s
+(real, REQ-008).
 
 ### 4.3 Executing contacts (REQ-020 to REQ-047)
 

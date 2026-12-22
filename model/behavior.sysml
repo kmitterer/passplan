@@ -125,6 +125,11 @@ package PassPlanBehavior {
              * An activity of scope spacecraft is not due while the spacecraft is
              * commanded by an earlier task (SpacecraftCommanding), unless the wait has
              * used up its time; it then fails the fit check (BD-90).
+             * While its spacecraft is paused or its contact execution is held, an
+             * activity.due is ignored (guards spacecraftOperating and contactAutomated of
+             * TemplateActivityStates) and the activity stays planned; activity.due is
+             * raised again when the pause or hold ends, and REQ-033's late-start rule
+             * applies (BD-28, REQ-041, REQ-043).
              * Pre-start checks run now. */
     }
     item def ActivitySelect {
@@ -134,7 +139,10 @@ package PassPlanBehavior {
              * BD-53) and has not already had a task fail or be cancelled in this
              * contact (BD-77). An expired spc-load never passes them (BD-54). One of
              * scope spacecraft is not selected while the spacecraft is commanded by
-             * an earlier task (BD-90). */
+             * an earlier task (BD-90). Selection happens only while the spacecraft is
+             * operating, the contact execution is automated (not held) and the
+             * spacecraft's DynamicListMode is automated (guards of
+             * DynamicActivityStates; REQ-035, REQ-038, REQ-040, REQ-043). */
     }
     item def ActivityStartCommand :> OperatorAction {
         doc /* Operator command start: start a planned template activity or a dynamic
@@ -324,9 +332,12 @@ package PassPlanBehavior {
                  * BD-44). */
         }
         attribute gradedPass : Boolean {
-            doc /* Grade at contact.stop: every task that ran passed, no task completed
-                 * as cancelled, and at least one task ran or the template has no tasks
-                 * (BD-12, BD-34, REQ-047). */
+            doc /* Grade at contact.stop: every template activity completed as pass
+                 * (so a template activity cancelled without a task, by a failed check,
+                 * an Operator or contact.stop, makes the grade fail), every task that
+                 * ran passed, and at least one task ran or the template has no
+                 * activities. Dynamic activities that never started do not count
+                 * (BD-12, BD-34, BD-41, REQ-047). */
         }
 
         entry; then scheduled;
@@ -386,8 +397,8 @@ package PassPlanBehavior {
         doc /* One template activity in one contact execution (BD-41). Exists from the
              * moment its contact execution is built and must be resolved by
              * contact.stop. Its result is its task's result, or cancelled if no task
-             * ran (counts as fail, BD-34). Requirements: REQ-024, REQ-033, REQ-041,
-             * REQ-044, REQ-047. */
+             * ran (counts as fail, BD-34). Requirements: REQ-024, REQ-033, REQ-040,
+             * REQ-041, REQ-043, REQ-044, REQ-047. */
 
         attribute checksPass : Boolean {
             doc /* Pre-start checks pass: constraints, approval, scope bounds and
@@ -395,19 +406,35 @@ package PassPlanBehavior {
                  * (BD-17); and for scope spacecraft, SpacecraftCommanding is free
                  * (REQ-028). */
         }
+        attribute spacecraftOperating : Boolean {
+            doc /* The PassplanMode of the activity's spacecraft is operating. While it
+                 * is paused no task starts, whether automation or an Operator asks
+                 * (BD-42, REQ-040). */
+        }
+        attribute contactAutomated : Boolean {
+            doc /* The activity's contact execution is in active.automated, not held.
+                 * While held, automation starts nothing; an Operator may (BD-21,
+                 * REQ-043, REQ-044). */
+        }
 
         entry; then planned;
 
         state planned {
-            doc /* Waiting for its earliest start, for the task before it, or (when the
-                 * contact is held) for an Operator. Shown in the forecast. */
+            doc /* Waiting for its earliest start, for the task before it, for the
+                 * spacecraft to be resumed (paused), or for the contact to be resumed
+                 * or an Operator to act (held). Shown in the forecast. An activity.due
+                 * that arrives while paused or held matches no transition and is
+                 * ignored; it is raised again when the pause or hold ends. */
         }
         transition due first planned accept ActivityDue
-            if checksPass do action executeOnDue : TaskExecuteAction then executing;
+            if spacecraftOperating and contactAutomated and checksPass
+            do action executeOnDue : TaskExecuteAction then executing;
         transition dueFailsChecks first planned accept ActivityDue
-            if not checksPass then complete.cancelled;
+            if spacecraftOperating and contactAutomated and not checksPass
+            then complete.cancelled;
         transition operatorStart first planned accept ActivityStartCommand
-            if checksPass do action executeOnCommand : TaskExecuteAction then executing;
+            if spacecraftOperating and checksPass
+            do action executeOnCommand : TaskExecuteAction then executing;
         transition operatorCancel first planned accept CancelCommand then complete.cancelled;
         // At contact.stop a planned template activity completes as cancelled, with
         // reason "paused" if passplan is paused then (BD-42).
@@ -627,10 +654,24 @@ package PassPlanBehavior {
              * BD-39, BD-41, BD-52). Tied to no contact; it may be started in several contacts until
              * a task passes. A removal that arrives while its task runs takes effect
              * when the task completes. Requirements: REQ-005, REQ-035,
-             * REQ-037. */
+             * REQ-037, REQ-038, REQ-040, REQ-043. */
 
         attribute removalRequested : Boolean {
             doc /* An activity.delist arrived while the activity's task was running. */
+        }
+        attribute spacecraftOperating : Boolean {
+            doc /* The PassplanMode of the activity's spacecraft is operating. While it
+                 * is paused no task starts, whether automation or an Operator asks
+                 * (BD-42, REQ-040). */
+        }
+        attribute contactAutomated : Boolean {
+            doc /* The contact execution in whose dynamic phase the activity is
+                 * selected is in active.automated, not held (BD-21, REQ-043). */
+        }
+        attribute listAutomated : Boolean {
+            doc /* The spacecraft's DynamicListMode is automated. In manual, dynamic
+                 * activities start only on an Operator's start command (BD-44,
+                 * REQ-038). */
         }
 
         entry; then listed;
@@ -642,8 +683,10 @@ package PassPlanBehavior {
                  * contact; an Operator may still start it (BD-77). */
         }
         transition select first listed accept ActivitySelect
+            if spacecraftOperating and contactAutomated and listAutomated
             do action executeOnSelect : TaskExecuteAction then executing;
         transition operatorStart first listed accept ActivityStartCommand
+            if spacecraftOperating
             do action executeOnCommand : TaskExecuteAction then executing;
         transition removeListed first listed accept ActivityDelist then removed;
 

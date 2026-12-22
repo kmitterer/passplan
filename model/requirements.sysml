@@ -6,7 +6,9 @@ package PassPlanRequirements {
          *   REQ-7xx  demo environment requirements
          *   REQ-9xx  platform (Kubernetes readiness) requirements
          * Default values quoted here are configurable unless stated otherwise.
-         * Times are simulated time. Terms follow the CONOPS glossary (rev. 7);
+         * Times are simulated time unless marked wall clock: processing-latency
+         * limits (REQ-007, REQ-008, REQ-053, REQ-055) are wall clock, so that they
+         * hold at every clock speed (design.md section 3). Terms follow the CONOPS glossary (rev. 7);
          * decisions are in docs/behavior-decisions.md.
          * Retired IDs (not to be reused): REQ-034 (skip "after" dependants;
          * superseded by BD-16 and BD-27); REQ-020 (mode check) and REQ-046 (Contingency
@@ -81,7 +83,7 @@ package PassPlanRequirements {
 
     requirement <'REQ-007'> trackCatalog : ServiceRequirement {
         doc /* passplan-executive shall keep a read-only copy of the procedure and template catalog from
-             * passplan-administrator and, within 5 s of a catalog change (including
+             * passplan-administrator and, within 5 s (wall clock) of a catalog change (including
              * retirement), re-validate (and for templates re-forecast) the upcoming
              * contact executions and dynamic lists that use the changed item. */
         @ConopsTrace { refs = "CAP-12"; }
@@ -89,7 +91,7 @@ package PassPlanRequirements {
 
     requirement <'REQ-008'> buildPerformance : ServiceRequirement {
         doc /* passplan-executive shall build or rebuild all contact executions for a schedule
-             * of up to 1000 contacts within 5 s of receiving it. */
+             * of up to 1000 contacts within 5 s (wall clock) of receiving it. */
         @ConopsTrace { refs = "CAP-02"; }
     }
 
@@ -412,7 +414,7 @@ package PassPlanRequirements {
         doc /* passplan-executive shall maintain the passplan: for each future contact execution,
              * and for what is left of an active one, forecast start and end times for its template activities (from earliest
              * starts and expected_duration_s) and for the dynamic activities projected
-             * into its dynamic window (BD-39, BD-40), recomputed within 5 s of a change
+             * into its dynamic window (BD-39, BD-40), recomputed within 5 s (wall clock) of a change
              * to the contact schedule, a template, a dynamic list or a task result; for
              * past ones, the actual times and results. The forecast is provisional and
              * shall be presented as subject to change. It is computed in the background
