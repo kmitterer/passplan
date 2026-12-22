@@ -258,6 +258,23 @@ TICK = _HEADER + textwrap.dedent(
     """
 ).lstrip("\n")
 
+# Increment 7 (TC-62): as TICK, but a cancel takes 5 s (simulated) to unwind, so the cancel
+# stays pending a while; it is never stalled while it runs.
+TICK_SLOW_CANCEL = _HEADER + textwrap.dedent(
+    """
+    STEPS = 1000
+
+
+    async def run(ctx, args):
+        try:
+            while True:
+                await ctx.send("GEP_CHECK")
+                await ctx.sleep(float(args.get("sleep_s", 10)))
+        finally:
+            await ctx.sleep(5)
+    """
+).lstrip("\n")
+
 # As WORK, but a cancel takes 5 s (simulated) to unwind, so the execution's `task.finish`
 # comes visibly after the `task.cancel` (TC-26). At 10x that is 0.5 s real, within
 # command-control's 2 s (real) unwind limit (§6.3).
@@ -307,6 +324,8 @@ PROCS: dict[str, ProcSpec] = {
     "tick": ProcSpec("spacecraft", 20, script=TICK),
     "slowc": ProcSpec("spacecraft", 20, script=SLOW_CANCEL),
     "haz": ProcSpec("spacecraft", 10, hazardous=True),
+    # increment 7
+    "tickc": ProcSpec("spacecraft", 20, script=TICK_SLOW_CANCEL),
 }
 
 

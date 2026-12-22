@@ -74,5 +74,19 @@ and judge real `nominal` contacts (TC-18, TC-23, TC-31, TC-32), as TC-11 does. N
 procedures in `support/executive.py` step every 10 s until cancelled, take 5 s to unwind a
 cancel, or are hazardous.
 
+Since increment 7 the tests harden the stack (design.md §6.8). `support/hardening.py` holds
+everything the spec leaves open for it (its `ASSUMED`): sim-clock's scenario faults
+(`POST`/`GET /v1/scenario/faults`; the fixture `scenario_faults` waits until a test's entries
+are posted, then clears the emulators), the `consumer-resumed` offsets, Kafka end offsets,
+listing every Redis key from a copy of Redis's append-only file in a throwaway container of
+the same image (no network, nothing pulled), redis-keys.md read as patterns, the compared
+`(contact_id, activity_id, procedure_id, result, grade)` tuples, peak memory, clean
+restarts of the stack, and seeded speed plans. TC-44, TC-46 and TC-47 kill, stop or restart
+applications and TC-51 removes the stack's volumes twice (`destructive`; TC-51 is also
+`slow`, about 10 minutes). TC-62 runs five seeds of speed changes against a steady 10x run
+(7 to 9 minutes); the TC-56 and TC-59 checks that read what TC-62 left behind are in the
+same file, after it. A new procedure steps every 10 s until cancelled and takes 5 s to
+unwind (`tickc`).
+
 Overrides: `PASSPLAN_COMPOSE_FILE`, `PASSPLAN_COMPOSE_ENV_FILE`, `PASSPLAN_COMPOSE_PROJECT`,
 `PASSPLAN_HOST`, `PASSPLAN_KAFKA_BOOTSTRAP`, `PASSPLAN_CONTENT_DIR`, `PASSPLAN_LOADS_DIR`.
