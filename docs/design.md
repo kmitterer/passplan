@@ -788,8 +788,6 @@ from the offsets saved in Redis (ADR 0008).
   when passplan-executive runs contacts itself. Tests that move the clock far must stay within
   the scenario's three days of visibilities.
 
----
-
 ### 6.7 Faults (increment 6 on demand, increment 7 from the scenario)
 
 Every emulator's `POST /v1/faults` takes `{"kind": ..., ...}` and answers 202 with
@@ -813,6 +811,8 @@ clears them) and each applies once unless it has `count`.
 Faults that name a procedure apply to that procedure's next execution for that spacecraft
 (after the fault is accepted). The scenario's `faults:` list (increment 7) holds the same
 bodies with an `at` time and the emulator's name; sim-clock's scenario runner posts them.
+
+---
 
 ## 7. passplan-ui (ADR 0011)
 
