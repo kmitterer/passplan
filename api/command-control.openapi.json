@@ -528,7 +528,7 @@
           "kind"
         ],
         "title": "FaultRequest",
-        "description": "``POST /v1/faults``: ``kind`` and the fields of that kind, no others (design.md §6.7).\n\n``fail-step``: scid, procedure_id, step. ``prompt``: scid, procedure_id, step, text.\n``stall``: scid, procedure_id, phase, seconds. ``overrun``: scid, procedure_id,\nseconds. ``ignore-cancel``: scid, procedure_id. Each of these may add ``count``\n(default 1). ``clear``: nothing else."
+        "description": "``POST /v1/faults``: ``kind`` and the fields of that kind, no others (design.md §6.7).\n\n``fail-step``: scid, procedure_id, step. ``prompt``: scid, procedure_id, step, text.\n``stall``: scid, procedure_id, phase, seconds. ``overrun``: scid, procedure_id,\nseconds. ``ignore-cancel``: scid, procedure_id. Each of these but ``prompt`` may add\n``count`` (default 1). ``clear``: nothing else."
       },
       "HTTPValidationError": {
         "properties": {
