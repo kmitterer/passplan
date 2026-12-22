@@ -31,6 +31,8 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | D-13 | 5 | Accepted builder choices: forecasts are published directly (not through the outbox; they can be recomputed) and recomputed 0.1 s after a change; the UI re-reads a contact from passplan-executive on each contact or task event; htmx 2.0.4 and its SSE extension 2.2.2 are vendored from their official releases with SHA-256 | apps/passplan-ui |
 | D-14 | 6 | Operator request bodies, reason-code precedence, record fields, fault semantics and UI names fixed as the verifier proposed; §4.4 corrected: an `spc-load` expires when its day ends, not starts (REQ-027, BD-54) | design.md §4.4, §4.9 |
 
+## Test case corrections
+
 | TC | Change | Why |
 |---|---|---|
 | TC-43 | "A contact that completed 6 days ago" became "contacts that completed earlier in the run"; the 7-day retention moved to a unit test of the purge rule | Six simulated days take 4.8 h real at 30x, the scenario has 3 days of visibilities, and the clock can't jump |
