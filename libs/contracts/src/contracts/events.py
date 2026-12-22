@@ -6,7 +6,7 @@ Payload models are added with the increment that first needs them (:data:`PAYLOA
 
 from __future__ import annotations
 
-from contracts import catalog, contacts, lists, rf, schedule, status, tasks, topics
+from contracts import catalog, contacts, forecast, lists, rf, schedule, status, tasks, topics
 from contracts.clock import ClockSet
 from contracts.payload import Payload
 
@@ -128,7 +128,11 @@ PAYLOAD_MODELS: dict[str, type[Payload]] = {
     CONTACT_STOP: contacts.ContactStop,
     CONTACT_COMPLETE: contacts.ContactComplete,
     TASK_COMPLETE: contacts.TaskComplete,
+    TASK_PROMPT: contacts.TaskPromptNotice,
+    TASK_STALL: contacts.TaskStall,
+    TASK_RECOVER: contacts.TaskRecover,
     ALERT_RAISE: contacts.AlertRaise,
+    FORECAST_UPDATE: forecast.ForecastUpdate,
     TELECOMMAND_SEND: rf.Telecommand,
     TELECOMMAND_FORWARD: rf.Telecommand,
     TELEMETRY_SEND: rf.TelemetryFrame,

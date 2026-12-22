@@ -89,6 +89,8 @@ class Executive:
         self._wakes: dict[str, asyncio.Event] = {}
         self._runners: dict[str, asyncio.Task[None]] = {}
         self._task: asyncio.Task[None] | None = None
+        self.forecast_hook: Callable[[str], None] | None = None
+        """Called with the SCID after a committed change that affects its forecast."""
 
     # ------------------------------------------------------------ lifecycle
 
@@ -191,6 +193,8 @@ class Executive:
             self._relay.wake()
             if self._redis is not None:
                 await cache.write(self._redis, self.fleet[scid], fx)
+        if fx is not None and fx.forecast and self.forecast_hook is not None:
+            self.forecast_hook(scid)
         if not from_runner and self.ready.is_set():
             self._ensure_runner(scid)
             self.wake(scid)

@@ -53,21 +53,32 @@ The lock is **reserved**. It is needed only if contacts run in separate workers 
 
 ## 4. passplan-ui
 
-Its only store. Everything here can be rebuilt.
+Its only store. Everything here can be rebuilt. Hash fields hold one JSON value each, as
+passplan-executive's API returns them. Contact and task events make passplan-ui read the
+contact again from passplan-executive's API (the executive publishes after it commits, so
+the API is never behind the event); command-control's `task.begin` and `task.advance` update
+step k of N directly (increment 5).
+
+At start-up passplan-ui fixes the event consumer's position (saved offsets, else the end of
+each partition), then loads the spacecraft, upcoming and active contacts from
+passplan-executive's API; events wait until that load is done, and `/readyz` reports not
+ready until then. The dynamic-list consumer starts at the saved offsets, else the beginning
+of the compacted topic.
 
 | Pattern | Type | TTL | Written by | If lost |
 |---|---|---|---|---|
-| `passplan-ui:contact:{contact_id}` | hash: schedule details and status | 1 h once complete | contact consumers | passplan-executive's API |
-| `passplan-ui:contact:{contact_id}:tasks` | sorted set: task IDs by start time | 1 h once complete | task consumers | passplan-executive's API |
-| `passplan-ui:task:{task_id}` | hash: state, step k of N, result, stall | 1 h once its contact is complete | task consumers | passplan-executive's API |
+| `passplan-ui:contact:{contact_id}` | hash: schedule details and status, ground AOS and LOS | 1 h once complete, rejected or cancelled | contact and task consumers | passplan-executive's API |
+| `passplan-ui:contact:{contact_id}:tasks` | sorted set: task IDs in start order | 1 h once complete | contact and task consumers | passplan-executive's API |
+| `passplan-ui:task:{task_id}` | hash: state, step k of N, result, stall, open prompt, `contact_id` | 1 h once its contact is complete | contact and task consumers | passplan-executive's API |
 | `passplan-ui:contacts:active` | set: contact IDs | None | contact consumer | passplan-executive's API |
-| `passplan-ui:spacecraft:{scid}:contacts` | sorted set: upcoming contact IDs by AOS | None | schedule consumer | Read the compacted topic |
+| `passplan-ui:spacecraft:{scid}:contacts` | sorted set: upcoming (scheduled and rejected) contact IDs by AOS | None | schedule and forecast consumers (they read passplan-executive's API) | passplan-executive's API |
 | `passplan-ui:spacecraft:{scid}:dynamic-list` | string (JSON): the list | None | list consumer | Read the compacted topic |
-| `passplan-ui:spacecraft:{scid}:status` | hash: PassplanMode, DynamicListMode, active `schedule_version` | None | operator-action and state consumers | passplan-executive's API |
+| `passplan-ui:spacecraft:{scid}:status` | hash: PassplanMode, DynamicListMode, active `schedule_version` | None | schedule and forecast consumers (they read passplan-executive's API) | passplan-executive's API |
+| `passplan-ui:scids` | set: SCIDs seen | None | every consumer | passplan-executive's API |
 | `passplan-ui:prompt:{prompt_id}` | hash: an open prompt | None | task consumer | passplan-executive's API |
 | `passplan-ui:prompts:open` | set: prompt IDs | None | task consumer | passplan-executive's API |
-| `passplan-ui:alerts:recent` | list: the last 200 alerts | None | alert consumer | Lost; alerts still in the topic are read again |
-| `passplan-ui:cache:v1:forecast:{scid}` | string (JSON) | 5 min + jitter | forecast consumer | passplan-executive's API |
+| `passplan-ui:alerts:recent` | list: the last 200 alerts | None | alert consumer | Lost: without saved offsets the consumer starts from now |
+| `passplan-ui:cache:v1:forecast:{scid}` | string (JSON) | 5 min + jitter | written when a contact is opened; the forecast consumer replaces one that is cached | passplan-executive's API |
 | `passplan-ui:offset:{topic}:{partition}` | string: last event applied | None | every consumer | Rebuild as above, then continue from now |
 
 ## 5. passplan-administrator

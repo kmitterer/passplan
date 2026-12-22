@@ -10,7 +10,8 @@ transaction (outbox, REQ-061).
 - :func:`on_begin`, :func:`on_advance`, :func:`on_prompt`, :func:`on_finish`: command-control's
   task events for the current execution of a task (BD-56).
 - :func:`evaluate`: everything due at ``now``: contact start and stop, the three phases, one
-  task at a time, bounds, grading; :func:`next_due` says when to evaluate again.
+  task at a time, bounds, the watchdog, grading, and deleting contact executions finished
+  7 days ago; :func:`next_due` says when to evaluate again.
 """
 
 from __future__ import annotations
@@ -41,6 +42,9 @@ from contracts import (
     TaskExecute,
     TaskFinish,
     TaskPrompt,
+    TaskPromptNotice,
+    TaskRecover,
+    TaskStall,
     events,
 )
 from service_kit import actions
@@ -52,6 +56,7 @@ from passplan_executive.domain import (
     CONTACT_STOPPED,
     NO_LONGER_FITS,
     SCHEDULE_REPLACED,
+    WATCHED,
     Activity,
     Catalog,
     ContactExecution,
@@ -94,6 +99,9 @@ class Effects:
     """Contact executions replaced by a new one for the same contact."""
     spacecraft: bool = False
     dynamic_list: bool = False
+    forecast: bool = False
+    """The spacecraft's forecast must be computed again (REQ-055): a schedule, template,
+    list or task result changed, or a contact started or stopped. Not saved."""
 
     def emit(self, event_type: str, payload: Payload, traceparent: str | None = None) -> None:
         self.events.append(Outgoing(event_type, payload, traceparent))
@@ -211,6 +219,7 @@ def apply_schedule(ctx: Ctx, update: ContactScheduleUpdate) -> None:
     sc = ctx.sc
     sc.schedule_version = update.schedule_version
     ctx.fx.spacecraft = True
+    ctx.fx.forecast = True
     incoming = {c.contact_id for c in update.contacts}
     for contact in list(sc.contacts.values()):
         if contact.phase == "scheduled" and contact.contact_id not in incoming:
@@ -369,6 +378,7 @@ def apply_catalog(
     """A template or procedure changed: rebuild the scheduled contact executions that use it
     (REQ-007). Active ones are unchanged. A contact rejected for want of a template gets a
     new contact execution once one exists. Listed dynamic activities are checked again."""
+    ctx.fx.forecast = True
     for contact in list(ctx.sc.contacts.values()):
         uses = (contact_type is not None and contact.contact_type == contact_type) or (
             procedure_id is not None
@@ -410,6 +420,7 @@ def apply_dynamic_list(ctx: Ctx, update: DynamicListUpdate) -> None:
         return  # an older list
     sc.list_version = update.list_version
     ctx.fx.dynamic_list = True
+    ctx.fx.forecast = True
     incoming = [a for a in update.activities if a.activity_id not in sc.removed]
     incoming_ids = {a.activity_id for a in update.activities}
     sc.removed = [a for a in sc.removed if a in incoming_ids]
@@ -515,7 +526,10 @@ def on_begin(ctx: Ctx, begin: TaskBegin) -> None:
     _mirror(execution, "ScriptLoad")
     execution.step_count = begin.step_count
     execution.last_progress_at = ctx.now
-    _task_fire(contact, task, "TaskBegin")
+    since = task.watch_since
+    if _task_fire(contact, task, "TaskBegin") == "begunAfterStall":
+        _recover(ctx, contact, task, since)
+    task.watch_since = ctx.now
     ctx.touch(contact)
 
 
@@ -530,27 +544,108 @@ def on_advance(ctx: Ctx, advance: TaskAdvance) -> None:
     execution.step = advance.step
     execution.step_count = advance.step_count
     execution.last_progress_at = ctx.now
-    if task.state == "starting.waiting":
-        _task_fire(contact, task, "TaskBegin")
-    _task_fire(contact, task, "TaskAdvance")
+    since = task.watch_since
+    recovered = False
+    if m.top(task.state) == "starting":  # its task.begin was not seen
+        recovered = _task_fire(contact, task, "TaskBegin") == "begunAfterStall"
+    if _task_fire(contact, task, "TaskAdvance") == "recover":
+        recovered = True
+    if recovered:
+        _recover(ctx, contact, task, since)
+    task.watch_since = ctx.now
     ctx.touch(contact)
 
 
 def on_prompt(ctx: Ctx, prompt: TaskPrompt) -> None:
-    """Prompts are published from increment 5 and answered from increment 6; until then the
-    task waits for its bound."""
+    """The current execution prompts: publish ``task.prompt`` for the UI (REQ-042). Prompts
+    are answered from increment 6; until then the task waits for its bound. A prompt while
+    the task isn't running (a cancel is under way) isn't published."""
     found = _current(ctx.sc, prompt.execution_id, events.TASK_PROMPT_REQUEST)
     if found is None:
         return
     contact, task, execution = found
     _mirror(execution, "StepFail", promptDefined=True)
     execution.last_progress_at = ctx.now
-    _task_fire(contact, task, "TaskPrompt")
+    since = task.watch_since
+    name = _task_fire(contact, task, "TaskPrompt")
+    if name is None:
+        return
+    if name == "promptAfterStall":
+        _recover(ctx, contact, task, since)
+    task.watch_since = ctx.now
+    task.prompt_id, task.prompt_text = prompt.prompt_id, prompt.text
+    task.prompt_failed_step = prompt.failed_step
     ctx.touch(contact)
+    ctx.emit(
+        events.TASK_PROMPT,
+        TaskPromptNotice(
+            scid=prompt.scid,
+            task_id=task.task_id,
+            execution_id=prompt.execution_id,
+            prompt_id=prompt.prompt_id,
+            failed_step=prompt.failed_step,
+            text=prompt.text,
+        ),
+        task_traceparent(ctx, contact, task),
+    )
     _info(
-        "Prompt received; the task waits for its bound",
+        "Prompt published; the task waits for a response or its bound",
         actions.PROMPT_RECEIVED,
-        _labels(contact, task_id=task.task_id, execution_id=prompt.execution_id),
+        _labels(
+            contact,
+            task_id=task.task_id,
+            execution_id=prompt.execution_id,
+            prompt_id=prompt.prompt_id,
+        ),
+    )
+
+
+def _recover(ctx: Ctx, contact: ContactExecution, task: Task, since: datetime | None) -> None:
+    """A stalled task goes on: ``task.recover`` with the stall's ``since`` (BD-43)."""
+    ctx.emit(
+        events.TASK_RECOVER,
+        TaskRecover(
+            scid=contact.scid,
+            task_id=task.task_id,
+            execution_id=task.current_execution_id,
+            since=since or ctx.now,
+        ),
+        task_traceparent(ctx, contact, task),
+    )
+    _info(
+        "Task recovered",
+        actions.TASK_RECOVERED,
+        _labels(contact, task_id=task.task_id, execution_id=task.current_execution_id),
+    )
+
+
+def _watch(ctx: Ctx, contact: ContactExecution, task: Task) -> None:
+    """The watchdog (REQ-031): 30 s (simulated) without task.begin, progress or the
+    task.finish that confirms a cancel makes the task stalled and publishes ``task.stall``
+    once. The task doesn't fail and its bound still applies (BD-43)."""
+    due = task.watchdog_due()
+    if due is None or ctx.now < due:
+        return
+    waiting_for = WATCHED[task.state]
+    if _task_fire(contact, task, "Watchdog") is None:
+        return
+    ctx.touch(contact)
+    ctx.emit(
+        events.TASK_STALL,
+        TaskStall(
+            scid=contact.scid,
+            task_id=task.task_id,
+            execution_id=task.current_execution_id,
+            since=task.watch_since or due,
+            waiting_for=waiting_for,
+        ),
+        task_traceparent(ctx, contact, task),
+    )
+    _warn(
+        "Task stalled",
+        actions.TASK_STALLED,
+        _labels(contact, task_id=task.task_id, execution_id=task.current_execution_id),
+        f"waiting-for-{waiting_for}",
     )
 
 
@@ -614,6 +709,17 @@ def evaluate(ctx: Ctx) -> None:
     for contact in sorted(ctx.sc.contacts.values(), key=lambda c: (c.aos, c.contact_id)):
         if contact.phase in ("scheduled", "active"):
             _evaluate_contact(ctx, contact)
+    purge(ctx)
+
+
+def purge(ctx: Ctx) -> None:
+    """Delete contact executions that finished 7 days (simulated) ago (REQ-052)."""
+    for contact in list(ctx.sc.contacts.values()):
+        if contact.finished and ctx.now >= contact.delete_at:
+            del ctx.sc.contacts[contact.contact_execution_id]
+            ctx.fx.deleted.add(contact.contact_execution_id)
+            ctx.fx.contacts.discard(contact.contact_execution_id)
+            _info("Contact execution deleted", actions.CONTACT_DELETED, _labels(contact))
 
 
 def next_due(sc: Spacecraft, now: datetime) -> datetime | None:
@@ -629,6 +735,11 @@ def next_due(sc: Spacecraft, now: datetime) -> datetime | None:
             task = contact.open_task()
             if task is not None and m.top(task.state) != "cancelling":
                 times.append(task.bound)
+            watchdog = task.watchdog_due() if task is not None else None
+            if watchdog is not None:
+                times.append(watchdog)
+        else:
+            times.append(contact.delete_at)
     later = [t for t in times if t > now]
     return min(later) if later else None
 
@@ -639,6 +750,7 @@ def _evaluate_contact(ctx: Ctx, contact: ContactExecution) -> None:
             return
         contact.state = m.CONTACT.fire(contact.state, "ContactStart")[1]
         ctx.touch(contact)
+        ctx.fx.forecast = True
         ctx.emit(events.CONTACT_START, ContactStart(**_ref(contact)))
         _info("Contact started", actions.CONTACT_STARTED, _labels(contact))
     if ctx.now >= contact.stop_at:
@@ -649,6 +761,7 @@ def _evaluate_contact(ctx: Ctx, contact: ContactExecution) -> None:
         if task is not None:
             if m.top(task.state) != "cancelling" and ctx.now >= task.bound:
                 _cancel(ctx, contact, task, BOUND_REACHED)
+            _watch(ctx, contact, task)
             return  # one task at a time per contact (REQ-032)
         if not _start_next(ctx, contact):
             return
@@ -834,6 +947,7 @@ def _start_task(
         scope=scope,
         bound=bound,
         started_at=now,
+        watch_since=now,
         trace_id=ctx.new_trace_id(),
     )
     execution = Execution(
@@ -883,6 +997,7 @@ def _cancel(ctx: Ctx, contact: ContactExecution, task: Task, reason: str) -> Non
     if _task_fire(contact, task, "CancelCommand") is None:
         return
     task.cancel_reason = reason
+    task.watch_since = ctx.now
     ctx.touch(contact)
     _publish_cancel(ctx, contact, task, reason)
 
@@ -914,6 +1029,7 @@ def _complete_task(
     task.result, task.reason, task.failed_step = result, reason, failed_step
     task.finished_at = ctx.now
     ctx.touch(contact)
+    ctx.fx.forecast = True
     ctx.emit(
         events.TASK_COMPLETE,
         TaskComplete(
@@ -984,6 +1100,7 @@ def _stop(ctx: Ctx, contact: ContactExecution) -> None:
     """``contact.stop`` at LOS + 2 min: unfinished tasks complete as cancelled, planned
     activities are unresolved, and the contact is graded (REQ-036, REQ-047)."""
     ctx.touch(contact)
+    ctx.fx.forecast = True
     ctx.emit(events.CONTACT_STOP, ContactStop(**_ref(contact)))
     task = contact.open_task()
     if task is not None:

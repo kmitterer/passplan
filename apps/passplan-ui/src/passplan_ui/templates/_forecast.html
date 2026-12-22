@@ -1,0 +1,27 @@
+<section id="forecast" class="forecast" data-predicted="true" data-contact-id="{{ contact.contact_id }}">
+  <h2 class="predicted-label">Predicted</h2>
+  {% if forecast %}
+  <p class="note">A prediction, not a result: computed {{ forecast.computed_at|hm }} UTC; telemetry constraints assumed to hold.</p>
+  <table class="forecast-activities">
+    <thead><tr><th>Activity</th><th>Procedure</th><th>Kind</th><th>Scope</th><th>Predicted start</th><th>Predicted end</th><th>Note</th></tr></thead>
+    <tbody>
+    {% for a in forecast.activities %}
+    <tr id="forecast-{{ a.activity_id }}" class="forecast-{{ a.kind }}{% if a.running %} running{% endif %}"
+      data-activity-id="{{ a.activity_id }}" data-procedure-id="{{ a.procedure_id }}" data-kind="{{ a.kind }}" data-predicted="true"
+      {% if a.projected_start %}data-projected-start="{{ a.projected_start|t }}" {% endif %}{% if a.projected_end %}data-projected-end="{{ a.projected_end|t }}" {% endif %}
+      data-scope="{{ a.scope or '' }}" data-hazardous="{{ a.hazardous|b }}" data-running="{{ a.running|b }}">
+      <td>{{ a.activity_id }}{% if a.kind == "dynamic" %} <span class="label dynamic">dynamic</span>{% endif %}</td>
+      <td>{{ a.procedure_id }}</td>
+      <td>{{ a.kind }}</td>
+      <td>{{ a.scope or "" }}</td>
+      <td>{{ a.projected_start|hm }}</td>
+      <td>{{ a.projected_end|hm }}</td>
+      <td>{% if a.hazardous %}hazardous{% if a.approval %}, approval {{ a.approval }}{% endif %}{% endif %}{% if a.running %} running now{% endif %}{% if a.reason %} {{ a.reason }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No forecast for this contact (it is not upcoming).</p>
+  {% endif %}
+</section>

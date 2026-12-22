@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 import random
+import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 from contracts import ClockSet, CloudEvent, events
-from service_kit import kafka, redis_keys
+from service_kit import actions, kafka, redis_keys
 from service_kit.backoff import backoff_delays, retry_with_backoff
 from service_kit.clock import clock_follower
+from service_kit.loop_lag import watch_loop_lag
 from service_kit.settings import Settings
 from simclock import ManualWallClock, SimClock
 
@@ -250,3 +254,23 @@ async def test_publish_many_raises_the_first_failure_after_all_acks() -> None:
     fake.queued[1][2].set_result(None)
     with pytest.raises(ConnectionError, match="broker gone"):
         await publishing
+
+
+async def test_loop_lag_is_logged_when_the_loop_was_blocked(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A blocking call holds the loop past the threshold: one `event-loop-lag` warning with
+    the lag as `event.duration`; short sleeps log nothing (#27)."""
+    caplog.set_level(logging.WARNING, logger="service_kit.loop_lag")
+    task = asyncio.create_task(watch_loop_lag(interval_s=0.01, threshold_s=0.1))
+    await asyncio.sleep(0.05)
+    assert not caplog.records
+    time.sleep(0.2)  # noqa: ASYNC251 - blocks the loop on purpose
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    lags = [r for r in caplog.records if getattr(r, "event.action", None) == actions.EVENT_LOOP_LAG]
+    assert len(lags) == 1
+    assert lags[0].levelno == logging.WARNING
+    assert getattr(lags[0], "event.duration") > 0.09e9

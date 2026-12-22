@@ -150,11 +150,31 @@ the host against the Compose stack's host ports.
 | `LOADS_DIR` | `data/loads` | mission-planning (writes), command-control (reads) | Load files `<scid>/<date>.json`; `/data/loads` in Compose. `LOAD_SPC` only reads files inside it |
 | `ADMINISTRATOR_URL` | `http://127.0.0.1:8102` | command-control | passplan-administrator, for procedure scripts; `http://passplan-administrator:8080` in Compose |
 | `COMMAND_CONTROL_URL` | `http://127.0.0.1:8105` | executive | command-control, to reconcile executions at startup; `http://command-control:8080` in Compose |
+| `EXECUTIVE_URL` | `http://127.0.0.1:8101` | ui | passplan-executive's API, to load the screens at start-up and read history and forecasts; `http://passplan-executive:8080` in Compose |
 | `FAULTS_ENABLED` | unset | executive | `true` adds `POST /v1/faults` (`hold-outbox`, `release-outbox`, TC-45); Compose sets it |
 
 Compose reads its secrets from `deploy/compose/.env`, which git ignores. `make up` creates
 it from `deploy/compose/.env.example` (placeholders only) when it is missing; change the
 values there. Never commit real credentials.
+
+## The operator UI
+
+Open <http://127.0.0.1:8100/> once `make up` reports the stack healthy. The UI is read-only
+and server-rendered; HTMX reloads a fragment when the server's event stream (`GET /events`)
+names it, so changes show within a second without a page reload.
+
+| Page | What it shows |
+|---|---|
+| `/` | Every active contact: antenna, AOS and LOS (scheduled and ground-reported), a LOS countdown, each task's state, step k of N, result, stalled flag and open prompt; the latest alerts below |
+| `/upcoming` | Upcoming contacts by AOS, by default the next 24 h; `?scid=`, `?from=`, `?to=` filter |
+| `/upcoming/{contact_id}` | One upcoming contact and its forecast, marked "Predicted" (dashed border; dynamic activities italic) |
+| `/spacecraft/{scid}` | The dynamic list in order, PassplanMode, DynamicListMode and the active schedule version |
+| `/history`, `/history/{contact_id}` | Completed contacts newest first with their grade; one contact's task and activity results and reasons |
+
+The header shows the simulated time, speed and pause state, the open prompt and alert counts,
+and a demo user picker (`operator` or `ops-lead`) whose choice is sent to passplan-executive
+as `X-Demo-User` and `X-Demo-Role`. htmx 2.0.4 and its SSE extension 2.2.2 are vendored in
+`apps/passplan-ui/src/passplan_ui/static/` (version and SHA-256 at the top of each file).
 
 ## Content and the scenario
 

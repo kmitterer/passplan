@@ -16,13 +16,18 @@ from contracts.contacts import (
     ActivityGrade,
     AlertRaise,
     ContactComplete,
+    ContactExecutionRef,
     ContactReject,
     ContactStart,
     ContactStop,
     TaskComplete,
+    TaskPromptNotice,
+    TaskRecover,
+    TaskStall,
 )
 from contracts.envelope import CloudEvent, new_event_id
 from contracts.fields import Id, Timestamp, format_time, is_valid_id, parse_time
+from contracts.forecast import ForecastActivity, ForecastContact, ForecastUpdate
 from contracts.lists import (
     ActivityAdd,
     ActivityComplete,
@@ -46,6 +51,7 @@ from contracts.tasks import (
     TaskBegin,
     TaskCancel,
     TaskExecute,
+    TaskExecution,
     TaskFinish,
     TaskPrompt,
 )
@@ -64,6 +70,7 @@ __all__ = [
     "CloudEvent",
     "CommandAck",
     "ContactComplete",
+    "ContactExecutionRef",
     "ContactReject",
     "ContactScheduleUpdate",
     "ContactSignal",
@@ -72,6 +79,9 @@ __all__ = [
     "DownlinkFrame",
     "DynamicListUpdate",
     "DynamicWindow",
+    "ForecastActivity",
+    "ForecastContact",
+    "ForecastUpdate",
     "Horizon",
     "Id",
     "ListChange",
@@ -88,8 +98,12 @@ __all__ = [
     "TaskCancel",
     "TaskComplete",
     "TaskExecute",
+    "TaskExecution",
     "TaskFinish",
     "TaskPrompt",
+    "TaskPromptNotice",
+    "TaskRecover",
+    "TaskStall",
     "Telecommand",
     "TelemetryFrame",
     "TelemetryValue",
