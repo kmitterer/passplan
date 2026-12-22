@@ -824,6 +824,18 @@ by version with their SHA-256 in a comment, from the projects' official releases
   elements reload that fragment on the event. A browser that reconnects reloads the page.
 - **Loading.** On start, and on a cache miss, passplan-ui reads passplan-executive's API and
   then follows events. Pages render from Redis.
+- **Settled with the verifier (increment 5, phase 1):** routes, element ids, `data-`
+  attributes and SSE event names are those in `tests/acceptance/support/ui.py` (`ASSUMED`):
+  task changes go on `contact-{contact_id}`; a contact leaves `/` on `contact.complete`;
+  booleans are `"true"`/`"false"`; times are RFC 3339 with milliseconds. passplan-executive's
+  `GET /v1/contacts/{id}` adds `los_remaining_s`. Forecasts: a template activity starts at
+  max(earliest start, previous projected end) and ends `expected_duration_s` later; dynamic
+  activities follow in list order inside the dynamic window; an activity that won't fit has a
+  `reason` instead of times; `computed_at` is simulated time; `GET
+  /v1/spacecraft/{scid}/forecast` returns the latest forecast event's body. The watchdog doesn't
+  run while a task is prompting; `since` is the last progress (or `task.execute`); a stalled
+  task that completes or is cancelled gets no `recover`. Prompts are published only for the
+  task's current execution. `view=history` lists complete contacts, newest first.
 - **Tests** check the HTML over HTTP and the SSE stream; no browser is needed. Elements carry
   stable `id` and `data-` attributes (state, kind, predicted) for this.
 
@@ -982,7 +994,7 @@ cases and all earlier ones passing ([ways-of-working.md](ways-of-working.md)).
 | 3 | **Emulated execution.** command-control's procedure runner, spacecraft, ground and the RF path (§6.3 to §6.5); the demo procedures and Nominal template | No TC of its own: spec tests of §6.3 to §6.5 driven by `task.execute` directly (begin, advance, prompt, finish, cancel), and one Nominal contact run by a stand-in for passplan-executive |
 | 4 | **passplan-executive core.** Contact building, overlap rejection, contact window, template and dynamic tasks, bounds, grading, outbox, inbox, Redis cache | TC-01 to TC-05, TC-10, TC-11 to TC-17, TC-21, TC-45, TC-48 |
 | 5 | **UI and forecasts.** The four screens with live updates, read-only; forecasts, prompt publication and the watchdog in passplan-executive (§4.8, §7.1) | TC-07, TC-41, TC-42, TC-43 |
-| 6 | **The rest of the behavior.** Prompt responses and retry, hold, manual mode, pause, approvals and roles, `spc-load` and contact requests, the remaining alerts, operator-action records, and their UI buttons | TC-06, TC-18 to TC-20, TC-22 to TC-40 |
+| 6 | **The rest of the behavior.** command-control's "never begins" and "never confirms a cancel" faults; prompt responses and retry, hold, manual mode, pause, approvals and roles, `spc-load` and contact requests, the remaining alerts, operator-action records, and their UI buttons | TC-06, TC-18 to TC-20, TC-22 to TC-40 |
 | 7 | **Hardening.** Restarts and Redis, scenarios and faults, clock-speed changes, memory | TC-44, TC-46, TC-47, TC-49, TC-51, TC-52, TC-56, TC-59, TC-62 |
 
 TC-57, TC-58 and TC-60 are deferred (BD-93, BD-94), and TC-61 with Kubernetes (BD-100).
