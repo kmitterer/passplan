@@ -352,7 +352,9 @@ class Runner:
             if ex.cancel_reason is not None or ex.finished or self.stopping:
                 raise
             await self._failed(ex, "script error: CancelledError", "script-error")
-        except Exception as exc:
+        except BaseException as exc:  # SystemExit, KeyboardInterrupt and the like (§6.6)
+            # Caught here, inside the execution's task: if it left the task, asyncio would
+            # re-raise SystemExit or KeyboardInterrupt in the event loop and stop the service.
             await self._failed(ex, f"script error: {type(exc).__name__}", "script-error")
         else:
             if ex.verified_step == steps:

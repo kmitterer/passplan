@@ -287,12 +287,23 @@ async def test_uncaught_step_failure_carries_failed_step_and_message() -> None:
         ("raise ValueError('secret argument 42')", "ValueError"),
         ("1 / 0", "ZeroDivisionError"),
         ("raise asyncio.CancelledError", "CancelledError"),
+        ("raise SystemExit(3)", "SystemExit"),
+        ("raise KeyboardInterrupt", "KeyboardInterrupt"),
+        ("raise GeneratorExit", "GeneratorExit"),
+        ("class Odd(BaseException):\n    pass\nraise Odd", "Odd"),
+        ("import sys\nsys.exit()", "SystemExit"),
+        (
+            "try:\n    await ctx.wait_for('x == 1', 1)\n"
+            "except ctx.StepFailed:\n    raise SystemExit",
+            "SystemExit",
+        ),
     ],
 )
 async def test_any_other_exception_is_a_script_error(body: str, name: str) -> None:
     source = b"import asyncio\n" + script(body)
     h = await started({"p": source})
     await h.execute("p")
+    await h.run_for(1.25)
     await until(lambda: bool(h.finishes()))
     finish = h.finish()
     assert (finish.result, finish.message, finish.failed_step) == (
@@ -300,6 +311,14 @@ async def test_any_other_exception_is_a_script_error(body: str, name: str) -> No
         f"script error: {name}",
         None,
     )
+    assert h.runner.executions == {}
+    # The service carries on: the next execution runs.
+    h.scripts["q"] = script("await ctx.send('NOOP')")
+    await h.execute("q", "e-2")
+    await until(lambda: len(h.uplinked()) == 1)
+    h.ack()
+    await settle()
+    assert [f.result for f in h.finishes()] == ["fail", "pass"]
     await h.stop()
 
 
@@ -339,6 +358,8 @@ async def test_fetch_failures(error: Exception, message: str) -> None:
         b"STEPS = (\n",
         b"\xff\xfe",
         b"raise SystemExit\n",
+        b"raise KeyboardInterrupt\n",
+        b"class Odd(BaseException): pass\nraise Odd\n",
     ],
 )
 async def test_invalid_scripts(source: bytes) -> None:
