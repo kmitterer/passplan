@@ -246,7 +246,7 @@ executions that use it (REQ-007). 1,000 contacts must build within 5 s (REQ-008)
   value older than 10 s (simulated) counts as false.
 - **Time fit** (REQ-022): `now + expected_duration_s` must be no later than the task's bound.
 - **Approval** (REQ-023): a hazardous activity needs a granted approval.
-- **Expired load** (REQ-027): an `spc-load` whose day has started is never started.
+- **Expired load** (REQ-027): an `spc-load` whose day has ended is never started; during its day a late load is allowed (BD-54).
 
 ### 4.5 Approvals and alerts
 
@@ -364,6 +364,25 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
 - Each accepted request publishes one `passplan.operator-action.record` per spacecraft
   (REQ-063); a refused one is logged only.
 - An `Idempotency-Key` makes a repeated request return the first answer.
+
+- **Settled with the verifier (increment 6, phase 1):** request bodies, read shapes, reason
+  codes, record fields, fault semantics and UI names are those in
+  `tests/acceptance/support/operator.py`, `support/faults.py` and `support/ui.py`
+  (`ASSUMED`). In short: respond `{"response": "retry"|"cancel", "reason"?}`; mode
+  `{"scids", "mode": "manual"|"automated", "reason"?}`; pause and resume `{"scids",
+  "reason"?}`; others `{"reason"?}`. A 409's `detail` starts with its code. Records carry
+  `scid`, `action`, `actor` (`X-Demo-User`), `reason`, and `selection_id` for a selection.
+  An operator start is evaluated by the pre-start checks in any mode; `expired-load` wins
+  over `held`, and `another-contact-commanding` over the rest. A dynamic activity started by
+  an operator must still be inside the dynamic window. `contact-held-up` may come at once.
+  `contact.request` is sent once per at-risk load, `window_start` about the request time and
+  `window_end` the load's day start. An expired load is left out of the forecast entirely.
+  `approval.request` goes at `contact.start` − 15 min with `deadline` the earliest start.
+  `contact.complete` lists activities cancelled during a hold, and a skipped contact's, as
+  `cancelled` (reason `paused` for skipped). `task.complete.executions` is a count. Several
+  pending faults may apply to one execution; `fail-step` doesn't perform the step;
+  `ignore-cancel` lets the script run to its natural end and report its real result; a
+  `prompt` fault applies to the next execution only.
 
 ### 4.7 Scaling
 
