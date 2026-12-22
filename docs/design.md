@@ -145,6 +145,13 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
   use 1x to 60x (BD-94).
 - **Pause:** the pause anchor carries the frozen time as `sim_epoch` and the moment of
   pausing as `wall_anchor`, so while paused every application shows exactly `sim_epoch`.
+- **A change takes effect 250 ms (real) after it is made** (#17). For every anchor after the
+  first, sim-clock sets `wall_anchor` to now + 250 ms and `sim_epoch` to the simulated time
+  at that moment by the current anchor. Each application keeps the current anchor until
+  `wall_anchor` and then switches, so all switch at the same instant although the event
+  reaches them up to tens of milliseconds apart. Without this, an anchor arriving 80 ms late
+  at 60x moves a timer by almost 5 s simulated. `PUT /v1/clock` returns the new anchor;
+  `GET /v1/clock` shows the old speed until it takes effect.
 - sim-clock keeps the anchor in Redis and publishes it again when it restarts, so time
   continues rather than jumping.
 - `GET /v1/clock` on every application returns its own view: `sim_time`, `speed`,
