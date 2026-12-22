@@ -19,7 +19,7 @@ new `approval_id`, and `deadline` = its `contact.start` (§4.5, §4.9).
   `hz` gets no `task.execute` (battery 5 fails the constraint) and stays listed.
 - Contact 2: a new request (the grant doesn't carry over). Deny → 200; a grant after it →
   409 `approval-closed`. `hz` is not selected; an operator start in the dynamic window →
-  409 `approval-missing` [assumed code] with no `task.execute`; `hz` stays listed.
+  409 `approval-missing` (design §4.9, D-30) with no `task.execute`; `hz` stays listed.
 - Contact 3: a new request; grant → 200. `hz` is selected at the window start (it is the
   only activity), passes, gets one `activity.complete`, and leaves the list.
 - No `approval-missing` alert is raised for this spacecraft at any time (contacts 1 and 3

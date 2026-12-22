@@ -111,8 +111,6 @@ ASSUMED = (
     "operator: record data {scid, action, actor, reason, selection_id (selections)}; "
     "time is the envelope time",
     "operator: GET /v1/contacts/{id} has held (boolean)",
-    "operator: an operator start of a hazardous dynamic activity without a grant for that "
-    "contact (denied or missing) is refused 409 approval-missing (TC-64)",
     "operator: GET /v1/spacecraft items {scid, passplan_mode, dynamic_list_mode, schedule_version}",
 )
 
