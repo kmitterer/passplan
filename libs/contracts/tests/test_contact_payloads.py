@@ -66,7 +66,7 @@ def test_task_complete_leaves_out_failed_step_unless_set() -> None:
         contact_execution_id="ce-1",
         result="pass",
         reason="completed 2 steps",
-        executions=["e-1"],
+        executions=1,
     )
     assert "failed_step" not in done.to_wire()
 

@@ -93,8 +93,8 @@ class ContactComplete(ContactExecutionRef):
 class TaskComplete(Payload):
     """``passplan.task.complete.v1``.
 
-    ``failed_step`` only when a step failed (BD-78); ``executions`` lists the task's
-    execution IDs in order (one per attempt, BD-56).
+    ``failed_step`` only when a step failed (BD-78); ``executions`` counts the task's
+    executions (one per attempt, BD-56; design.md §4.9).
     """
 
     scid: Id
@@ -106,7 +106,7 @@ class TaskComplete(Payload):
     result: ExecutionResult
     failed_step: int | None = Field(default=None, ge=1)
     reason: str = Field(max_length=REASON_MAX_LENGTH)
-    executions: list[Id]
+    executions: int = Field(ge=1)
 
 
 class AlertRaise(Payload):

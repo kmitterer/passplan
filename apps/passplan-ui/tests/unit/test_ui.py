@@ -37,7 +37,7 @@ def task(task_id: str, activity_id: str, **extra: Any) -> dict[str, Any]:
         "procedure_id": f"proc-{activity_id}",
         "state": "running",
         "execution_id": f"{task_id}-x1",
-        "executions": [f"{task_id}-x1"],
+        "executions": 1,
         "step": 0,
         "bound": at(600),
         "stalled": False,

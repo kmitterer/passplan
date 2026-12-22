@@ -36,6 +36,13 @@ from contracts.lists import (
     ListChange,
     ListedActivity,
 )
+from contracts.operations import (
+    ApprovalRequest,
+    ContactHoldNotice,
+    ContactRequest,
+    ContactResumeNotice,
+    OperatorActionRecord,
+)
 from contracts.payload import Payload
 from contracts.rf import CommandAck, DownlinkFrame, Telecommand, TelemetryFrame, TelemetryValue
 from contracts.schedule import (
@@ -64,6 +71,7 @@ __all__ = [
     "ActivityGrade",
     "ActivityRemove",
     "AlertRaise",
+    "ApprovalRequest",
     "ArgumentValue",
     "Arguments",
     "ClockSet",
@@ -71,7 +79,10 @@ __all__ = [
     "CommandAck",
     "ContactComplete",
     "ContactExecutionRef",
+    "ContactHoldNotice",
     "ContactReject",
+    "ContactRequest",
+    "ContactResumeNotice",
     "ContactScheduleUpdate",
     "ContactSignal",
     "ContactStart",
@@ -88,6 +99,7 @@ __all__ = [
     "ListedActivity",
     "LoadContact",
     "LoadFile",
+    "OperatorActionRecord",
     "Payload",
     "ProcedureRetire",
     "ProcedureUpdate",
