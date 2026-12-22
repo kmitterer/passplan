@@ -266,7 +266,7 @@ executions that use it (REQ-007). 1,000 contacts must build within 5 s (REQ-008)
 | `contact-held-up` | warning | A contact's spacecraft tasks wait for an earlier contact's task to confirm its cancel (BD-90, REQ-028) |
 | `approval-missing` | warning | A hazardous activity reached its deadline without a grant |
 
-### 4.6 Persistence (ADR 0006) — *tables detailed before increment 4*
+### 4.6 Persistence (ADR 0006)
 
 PostgreSQL database `passplan_executive`, migrations with Alembic. Each state change and its
 events are written in **one transaction** with `outbox` rows; a relay publishes them and
@@ -278,6 +278,40 @@ dynamic list copies, outbox, inbox.
 On startup passplan-executive loads its state from PostgreSQL and Redis, continues each
 topic from its saved position (REQ-705), applies contact times that passed while it was down,
 and asks command-control about running executions with `GET /v1/executions/{id}` (REQ-062).
+
+**Tables** (increment 4; the builder may add columns and indexes, and prompts and approvals
+get their tables in increment 6). Times are `timestamptz` in simulated time; documents are
+`jsonb`; IDs are text.
+
+| Table | Key | Main columns |
+|---|---|---|
+| `contact_execution` | `contact_execution_id` (UUID); unique (`scid`, `contact_id`) | scid, contact_id, schedule_version, contact_type, antenna, aos, los, start_at (AOS − 2 min), stop_at (LOS + 2 min), state (model names), result, reason, held |
+| `activity` | `activity_id` | contact_execution_id, kind (`template`/`dynamic`), procedure_id, arguments, position, earliest_start, expected_duration_s, bound, constraints, hazardous, state, result, reason |
+| `task` | `task_id` | activity_id, scid, state, current_execution_id, result, failed_step, reason |
+| `task_execution` | `execution_id` | task_id, state, step, step_count, result, message, last_progress_at (real and simulated), started_at, finished_at |
+| `spacecraft` | `scid` | passplan_mode, dynamic_list_mode, paused, schedule_version, telemetry (name → value and `sampled_at`) |
+| `procedure`, `template` | ID / contact type | document, retired |
+| `dynamic_list` | `scid` | version, activities (ordered) |
+| `outbox` | `id` (bigserial) | event_id, topic, key, type, data, created_at, sent_at |
+| `inbox` | `event_id` | topic, handled_at |
+
+The outbox relay publishes unsent rows in `id` order and marks them sent. Without a pending
+row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
+[redis-keys.md §3](redis-keys.md); PostgreSQL stays the source of truth.
+
+### 4.8 What increment 4 covers
+
+- **In:** §4.2 in full; §4.3 except the watchdog and prompts; §4.4 scope, constraints and
+  time fit; alerts `contact-rejected`, `template-missing` and `activity-invalid`; outbox,
+  inbox and the Redis cache; startup that reloads state and reconciles with
+  `GET /v1/executions/{id}`; the read routes `GET /v1/contacts`, `GET /v1/contacts/{id}` and
+  `GET /v1/spacecraft`; `passplan.activity.complete`.
+- **Increment 6:** the watchdog, prompts and retry, hold, manual mode, pause, approvals,
+  roles, `spc-load` checks, contact requests, forecasts, operator-action records and every
+  operator `POST`/`PUT` route. Until then a `command-control.task.prompt` is logged and the
+  task waits for its bound.
+- The stand-in for passplan-executive in the acceptance tests is removed; the Nominal contact
+  is run by passplan-executive (TC-11).
 
 ### 4.7 Scaling
 
@@ -804,7 +838,8 @@ spacecraft's dynamic list** (edit, modes), and **history**.
 Kustomize base plus `dev` and `prod` overlays under `deploy/k8s/`: Deployment (replicas 1,
 `Recreate`) with probes, resources and securityContext; Service; ConfigMap; Secret reference;
 PodDisruptionBudget; NetworkPolicy (default deny); ServiceAccount without RBAC; standard
-labels. Checked on a local kind cluster (TC-61). The emulators are Compose-only.
+labels. The emulators are Compose-only. **Deferred to v2** (owner, 2026-12-22, BD-100):
+the manifests and the kind check (TC-61) are not part of v1.
 
 ---
 
@@ -871,15 +906,14 @@ cases and all earlier ones passing ([ways-of-working.md](ways-of-working.md)).
 | 4 | **passplan-executive core.** Contact building, overlap rejection, contact window, template and dynamic tasks, bounds, grading, outbox, inbox, Redis cache | TC-01 to TC-05, TC-10, TC-11 to TC-17, TC-21, TC-45, TC-48 |
 | 5 | **UI.** The four screens with live updates and the operator's requests | TC-41, TC-42, TC-43 |
 | 6 | **The rest of the behavior.** Prompts and retry, watchdog, hold, manual mode, pause, approvals and roles, `spc-load` and contact requests, alerts, forecasts, operator-action records | TC-06, TC-07, TC-18 to TC-20, TC-22 to TC-40 |
-| 7 | **Hardening.** Restarts and Redis, scenarios and faults, clock-speed changes, memory, Kubernetes on kind | TC-44, TC-46, TC-47, TC-49, TC-51, TC-52, TC-56, TC-59, TC-61, TC-62 |
+| 7 | **Hardening.** Restarts and Redis, scenarios and faults, clock-speed changes, memory | TC-44, TC-46, TC-47, TC-49, TC-51, TC-52, TC-56, TC-59, TC-62 |
 
-TC-57, TC-58 and TC-60 are deferred (BD-93, BD-94).
+TC-57, TC-58 and TC-60 are deferred (BD-93, BD-94), and TC-61 with Kubernetes (BD-100).
 
 ---
 
 ## 14. Open items
 
-- passplan-executive's tables (§4.6) and the UI (§7) are detailed before the increment that
-  needs them. Emulator faults (§6) are detailed before increment 7.
+- The UI (§7) is detailed before increment 5. Emulator faults (§6) are detailed before increment 7.
 - Verification cases in `model/verification.sysml` are added for each requirement as its
   test lands.
