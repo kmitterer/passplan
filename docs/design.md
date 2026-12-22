@@ -668,8 +668,10 @@ every timeout.
     It uplinks {load_date, schedule_version, contact_count}.
 - `await ctx.wait_for(condition, timeout_s)`: one step. The condition uses the constraint
   grammar of §4.4 (`contracts.constraints`). It is checked against the execution's ground
-  values and the telemetry of frames **sampled at or after the step began**, so an old value
-  never verifies a step. A name with no such value doesn't hold. The step is verified as soon
+  values and the telemetry of frames **sampled at or after the start of the execution's
+  latest `send` step** (or of this step if none was sent), so a value from before the command
+  never verifies it, and the frame a command causes is not missed when the ack arrives late
+  (issue #24). A name with no such value doesn't hold. The step is verified as soon
   as the condition holds, and fails with `condition not met within <t> s` at the timeout, or
   `invalid condition` if it doesn't parse.
 - `await ctx.prompt(text)`: not a step. Publishes `task.prompt` and moves the execution to
