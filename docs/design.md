@@ -352,6 +352,19 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
 - The stand-in for passplan-executive in the acceptance tests is removed; the Nominal contact
   is run by passplan-executive (TC-11).
 
+### 4.9 Operator requests (increment 6)
+
+- Every operator `POST`/`PUT` of §2.3 answers **200** with the resulting state of what it
+  changed (the contact, task, prompt, approval or the spacecraft list), **403** problem for a
+  role that may not do it (REQ-054), **404** for an unknown ID, and **409** problem when the
+  request is refused by a rule, with `detail` giving the reason code (for example
+  `held`, `does-not-fit`, `constraint-false`, `approval-missing`, `cancel-pending`,
+  `not-running`, `another-contact-commanding`, `expired-load`). Codes are listed in
+  `docs/logging.md`. A refused request changes nothing.
+- Each accepted request publishes one `passplan.operator-action.record` per spacecraft
+  (REQ-063); a refused one is logged only.
+- An `Idempotency-Key` makes a repeated request return the first answer.
+
 ### 4.7 Scaling
 
 One active instance, because two would run the same timers. On Kubernetes: `replicas: 1`,
@@ -775,6 +788,30 @@ from the offsets saved in Redis (ADR 0008).
   when passplan-executive runs contacts itself. Tests that move the clock far must stay within
   the scenario's three days of visibilities.
 
+### 6.7 Faults (increment 6 on demand, increment 7 from the scenario)
+
+Every emulator's `POST /v1/faults` takes `{"kind": ..., ...}` and answers 202 with
+`{fault_id, kind}`; an unknown kind or a missing or bad field is 422; `{"kind": "clear"}`
+removes the pending faults of that emulator. Faults are kept in memory only (a restart
+clears them) and each applies once unless it has `count`.
+
+| Emulator | Kind | Fields | Effect |
+|---|---|---|---|
+| command-control | `fail-step` | scid, procedure_id, step | The next execution of that procedure for that spacecraft fails at `step` with `injected failure at step <k>` |
+| command-control | `prompt` | scid, procedure_id, step, text | At `step` the execution prompts with `text` instead of going on (and never returns, like `ctx.prompt`) |
+| command-control | `stall` | scid, procedure_id, phase (`begin`, `advance`, `finish`), seconds | `task.begin`, the next `task.advance`, or `task.finish` is held back `seconds` (simulated) |
+| command-control | `overrun` | scid, procedure_id, seconds | The execution runs `seconds` (simulated) longer before it finishes |
+| command-control | `ignore-cancel` | scid, procedure_id | The execution never confirms a cancel: it publishes no `task.finish` after `task.cancel` |
+| ground | `no-link` | scid, contact_id | The link never comes up for that contact: no `signal.acquire`, RF dropped |
+| ground | `drop-early` | scid, contact_id, seconds_before_los | The link goes down that long before LOS: `signal.lose` then |
+| ground | `late-aos` | scid, contact_id, seconds | The link comes up that long after AOS |
+| spacecraft | `reject-command` | scid, command, reason | The next command of that name is rejected with `reason` |
+| spacecraft | `set-telemetry` | scid, values{} | As in §6.4 |
+
+Faults that name a procedure apply to that procedure's next execution for that spacecraft
+(after the fault is accepted). The scenario's `faults:` list (increment 7) holds the same
+bodies with an `at` time and the emulator's name; sim-clock's scenario runner posts them.
+
 ---
 
 ## 7. passplan-ui (ADR 0011)
@@ -1003,6 +1040,5 @@ TC-57, TC-58 and TC-60 are deferred (BD-93, BD-94), and TC-61 with Kubernetes (B
 
 ## 14. Open items
 
-- Emulator faults (§6) are detailed before increment 7.
 - `model/verification.sysml` has one verification case per active test case; keep it in
   step with `docs/test-cases.md`.
