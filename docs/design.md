@@ -691,7 +691,10 @@ from the offsets saved in Redis (ADR 0008).
   real for new events (`fetch_max_wait_ms`), producers send at once, and the RF round trip
   must stay under 300 ms real. This is a latency fix, not a looser tolerance.
 - **spacecraft** sends a tick's frames without waiting for each in turn and saves
-  every changed vehicle in one Redis pipeline, so frames stay on time with all twelve
+  every changed vehicle in one Redis pipeline. A tick doesn't wait for the acks or the save:
+  a commit per tick, in order, waits for the acks and then saves, so a vehicle is saved only
+  after its frames are acknowledged; at most 8 commits are outstanding, then ticks wait.
+  This keeps frames on time with all twelve
   vehicles transmitting (a frame period is 67 ms real at 30x) (#18).
 - **The stand-in for passplan-executive** in the acceptance tests is replaced in increment 4,
   when passplan-executive runs contacts itself. Tests that move the clock far must stay within
@@ -769,6 +772,12 @@ spacecraft's dynamic list** (edit, modes), and **history**.
 - Every container has CPU and memory limits, `depends_on` with health conditions, runs as
   non-root with a read-only root filesystem (plus a tmpfs for `/tmp`), and drops all
   capabilities.
+- **Healthchecks** request `/readyz` with bash's `/dev/tcp` and pass only on 200. A Python
+  process every 10 s cost about 0.3 s of CPU inside the container's quota and delayed
+  spacecraft frames by up to 100 ms (#18).
+- **CPU limits** add up to at most 4 cores (REQ-701). spacecraft has 0.5 (its frame bursts are throttled at
+  0.25) and postgres 0.25 (it uses under 5% of a core until passplan-executive stores
+  state; measure it again from increment 4).
 - **Mounts:** `content/` read-only into passplan-administrator, mission-planning and
   sim-clock (scenarios); `data/loads/` read-write into mission-planning and read-only into
   command-control, at the same path (ADR 0010).
