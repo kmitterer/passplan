@@ -381,20 +381,28 @@ async def load(connection: AsyncConnection, *, scid: str | None = None) -> dict[
     def of(scid: str) -> Spacecraft:
         return fleet.setdefault(scid, Spacecraft(scid))
 
-    for row in (await connection.execute(select(spacecraft_table))).mappings():
+    # Every read is ordered: what is loaded, and so what is evaluated first after a restart,
+    # must not depend on how PostgreSQL happens to return rows (TC-51).
+    spacecraft_rows = select(spacecraft_table).order_by(spacecraft_table.c.scid)
+    for row in (await connection.execute(spacecraft_rows)).mappings():
         sc = of(row["scid"])
         sc.passplan_mode = row["passplan_mode"]
         sc.dynamic_list_mode = row["dynamic_list_mode"]
         sc.commanding = row["commanding"]
         sc.commanding_execution_id = row["commanding_execution_id"]
         sc.schedule_version = row["schedule_version"]
-    for row in (await connection.execute(select(list_table))).mappings():
+    for row in (
+        await connection.execute(select(list_table).order_by(list_table.c.scid))
+    ).mappings():
         sc = of(row["scid"])
         sc.list_version = row["version"]
         sc.dynamic = [DynamicActivity.from_doc(d) for d in row["activities"]]
         sc.removed = list(row["removed"])
     contacts: dict[str, ContactExecution] = {}
-    for row in (await connection.execute(select(contact_table))).mappings():
+    contact_rows = select(contact_table).order_by(
+        contact_table.c.aos, contact_table.c.contact_id, contact_table.c.contact_execution_id
+    )
+    for row in (await connection.execute(contact_rows)).mappings():
         contact = ContactExecution(
             contact_execution_id=row["contact_execution_id"],
             scid=row["scid"],
@@ -447,7 +455,8 @@ async def load(connection: AsyncConnection, *, scid: str | None = None) -> dict[
     tasks = select(task_table).order_by(task_table.c.started_at, task_table.c.task_id)
     for row in (await connection.execute(tasks)).mappings():
         contacts[row["contact_execution_id"]].tasks.append(_task_from_row(row))
-    for row in (await connection.execute(select(execution_table))).mappings():
+    execution_rows = select(execution_table).order_by(execution_table.c.execution_id)
+    for row in (await connection.execute(execution_rows)).mappings():
         contacts[row["contact_execution_id"]].executions[row["execution_id"]] = Execution(
             execution_id=row["execution_id"],
             task_id=row["task_id"],

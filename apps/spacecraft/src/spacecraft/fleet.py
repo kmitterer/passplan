@@ -277,9 +277,13 @@ class Fleet:
             metrics.COMMANDS.labels("unknown-scid").inc()
             return None  # design.md §6.4: ignored
         rejection = self._rejection(telecommand.scid, telecommand.command)
+        # Received when ground sent it (the event's simulated time), not when this consumer
+        # got to it: the hop takes real time, which would be more simulated time the faster
+        # the clock runs (TC-51, TC-62). Never before the vehicle's own present.
+        received_at = min(max(event.time, vehicle.as_of), self._clock.now())
         ack, frames = vehicle.receive(
             telecommand,
-            self._clock.now(),
+            received_at,
             reject=None if rejection is None else rejection.reason,
         )
         metrics.COMMANDS.labels(ack.result).inc()

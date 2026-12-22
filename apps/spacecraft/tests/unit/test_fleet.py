@@ -133,6 +133,19 @@ async def test_telecommand_effect_frames_and_offset(caplog: pytest.LogCaptureFix
         runner.cancel()
 
 
+async def test_a_telecommand_takes_effect_from_when_ground_sent_it() -> None:
+    """TC-51, TC-62: a late delivery (real time, more simulated time at a higher speed)
+    doesn't move the command's effect."""
+    clock, wall = clock_at(T0)
+    redis, recorder = FakeRedis(), Recorder()
+    fleet = make_fleet(clock, redis, recorder)
+    await fleet.load(["101"])
+    wall.advance(0.3)  # 3 s simulated in flight
+    await fleet.handle(uplink("TX_ON", "c-1"), record(1))  # sent at T0
+    vehicle = fleet.vehicles["101"]
+    assert vehicle.effects["TX_ON"].due == T0 + timedelta(seconds=5)
+
+
 async def test_unknown_scid_and_other_events_only_move_the_offset() -> None:
     clock, _ = clock_at(T0)
     redis, recorder = FakeRedis(), Recorder()

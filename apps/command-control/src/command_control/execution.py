@@ -66,11 +66,21 @@ class TooManyStepsError(BaseException):
     script doesn't catch it."""
 
 
+FRAME_GRACE_REAL_S = 0.3
+"""At a step's deadline, how long (real) to wait for frames sampled before it that are still
+on their way (spacecraft -> ground -> command-control). The hops take real time, which at 30x
+is 30 times as much simulated time: without this a deadline would race them and a result
+could depend on the speed (TC-51, TC-62). It ends as soon as a frame sampled at or after the
+deadline arrives; at 30x it is at most 9 s simulated, under the 30 s stall watchdog."""
+
+
 @dataclass(eq=False)
 class Waiter:
     """A ``wait_for`` step waiting for frames or ground values."""
 
     began: datetime
+    until: datetime | None = None
+    """Set at the deadline: frames sampled later don't count."""
     frames: list[dict[str, TelemetryValue]] = field(default_factory=list)
     changed: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -127,7 +137,7 @@ class Execution:
             self.since_send.append(values)
             del self.since_send[:-MAX_FRAMES_SINCE_SEND]
         for waiter in self.waiters:
-            if sampled_at >= waiter.began:
+            if sampled_at >= waiter.began and (waiter.until is None or sampled_at <= waiter.until):
                 waiter.frames.append(values)
                 waiter.changed.set()
 
@@ -243,15 +253,26 @@ class Context:
         else:
             waiter = Waiter(began=self._ex.sent_at, frames=list(self._ex.since_send))
         self._ex.waiters.add(waiter)
+        runner = self._runner
+        grace_end: float | None = None
         try:
             while True:
                 self._alive()
                 waiter.changed.clear()
                 if self._holds(constraint, waiter):
                     break
-                if clock.now() >= deadline:
+                if clock.now() < deadline:
+                    await clock.wait_event(waiter.changed, deadline)
+                    continue
+                # At the deadline: frames sampled before it may still be on their way.
+                waiter.until = deadline
+                loop = asyncio.get_running_loop()
+                if grace_end is None:
+                    grace_end = loop.time() + runner.frame_grace_real_s
+                left = grace_end - loop.time()
+                if left <= 0 or runner.frames_reached(self._ex.scid, deadline):
                     self._fail(step, f"condition not met within {timeout_s:g} s")
-                await clock.wait_event(waiter.changed, deadline)
+                await runner.frames_until(self._ex.scid, deadline, waiter.changed, left)
         finally:
             self._ex.waiters.discard(waiter)
         await self._verified(step)

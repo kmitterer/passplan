@@ -26,8 +26,10 @@ from passplan_executive.service import Executive
 SERVICE = "passplan-executive"
 MIGRATIONS = "passplan_executive:migrations"
 DEFAULT_COMMAND_CONTROL_URL = "http://127.0.0.1:8105"
-RELAY_POLL_S = 0.02
-"""Without a pending row the relay waits at most 20 ms (design.md §4.6)."""
+RELAY_POLL_S = 1.0
+"""The relay publishes as soon as a change commits (the service wakes it in process); this
+is only the fallback for a wake that never came. Polling PostgreSQL every 20 ms (design.md
+§4.6) cost CPU in PostgreSQL and here while idle (TC-49) and bought no latency."""
 
 MAIN_TOPICS = [
     topics.CONTACT_SCHEDULE.name,
