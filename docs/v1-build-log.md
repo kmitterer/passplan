@@ -26,6 +26,8 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | D-8 | 4 | Accepted builder deviations: catalog read from compacted topics instead of PostgreSQL; telemetry in Redis; hazardous activities refused until increment 6; grading rule; contacts that come back get a new execution | design.md §4.8 |
 | D-9 | 5 | UI names (routes, ids, data attributes, SSE events) fixed as the verifier proposed; forecast projection rules; watchdog details | design.md §7.1 |
 | D-10 | 6 | command-control's "never begins" and "never confirms a cancel" faults come in increment 6, because TC-22 and TC-25 need them | design.md §13 |
+| D-11 | 6 | All emulator faults are built in increment 6 (on demand), because TC-23 to TC-32 need them; scenario-scripted faults stay in increment 7 | design.md §6.7 |
+| D-12 | 6 | Operator requests answer 200 / 403 / 404 / 409 with a reason code; refused requests change nothing and are not recorded as operator actions | design.md §4.9 |
 
 ## Test case corrections
 
