@@ -88,7 +88,7 @@ OUTBOX_RELEASED = "outbox-released"
 # Emulator faults on demand (design.md §6.7); FAULT_INJECTED is above
 FAULT_APPLIED = "fault-applied"
 FAULTS_CLEARED = "faults-cleared"
-CANCEL_HELD = "cancel-held"
+CANCEL_IGNORED = "cancel-ignored"
 # passplan-executive, operator requests and increment 6 rules (design.md §4.5, §4.9)
 APPROVAL_REQUESTED = "approval-requested"
 OPERATOR_ACTION = "operator-action"

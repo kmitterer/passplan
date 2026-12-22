@@ -1402,23 +1402,26 @@ async def test_fault_ignore_cancel_lets_the_script_finish_with_its_real_result()
     await h.run_for(10.25)
     finish = h.finish()
     assert (finish.result, finish.message) == ("fail", "condition not met within 20 s")
-    assert h.runner.held_cancels == {}
-    assert h.runner.clear_faults() == (0, 0)
+    assert h.runner.clear_faults() == 0
     await h.stop()
 
 
-async def test_fault_clear_applies_a_cancel_still_ignored() -> None:
-    h = await started({"p": script("await ctx.wait_for('x == 1', 600)")})
+async def test_fault_clear_leaves_an_ignored_cancel_ignored() -> None:
+    """D-22: ``clear`` only drops pending faults; an execution whose cancel was ignored
+    still runs to its natural end and publishes its real task.finish then."""
+    h = await started({"p": script("await ctx.wait_for('x == 1', 60)")})
     inject(h, kind="ignore-cancel")
     await h.execute("p")
     await settle()
     await h.cancel(reason="first")
     await h.run_for(10)
+    assert h.runner.clear_faults() == 0
+    await h.run_for(20)
     assert h.finishes() == []
-    assert h.runner.clear_faults() == (0, 1)
+    h.frame(x=1)
     await until(lambda: bool(h.finishes()))
     finish = h.finish()
-    assert (finish.result, finish.message) == ("cancelled", "cancelled: first")
+    assert (finish.result, finish.step) == ("pass", 1)
     assert (await h.record())["state"] == "complete"
     await h.stop()
 
@@ -1427,7 +1430,7 @@ async def test_fault_clear_drops_the_pending_faults() -> None:
     h = await started({"p": script("await ctx.send('NOOP')")})
     inject(h, kind="fail-step", step=1, count=5)
     inject(h, kind="ignore-cancel")
-    assert h.runner.clear_faults() == (2, 0)
+    assert h.runner.clear_faults() == 2
     await h.execute("p")
     await until(lambda: len(h.uplinked()) == 1)
     h.ack()
