@@ -84,3 +84,7 @@ EXECUTION_RECONCILED = "execution-reconciled"
 CACHE_NOT_WRITTEN = "cache-not-written"
 OUTBOX_HELD = "outbox-held"
 OUTBOX_RELEASED = "outbox-released"
+# Emulator faults on demand (design.md §6.7); FAULT_INJECTED is above
+FAULT_APPLIED = "fault-applied"
+FAULTS_CLEARED = "faults-cleared"
+CANCEL_HELD = "cancel-held"

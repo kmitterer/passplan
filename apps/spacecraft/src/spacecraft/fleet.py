@@ -14,7 +14,9 @@ import asyncio
 import contextlib
 import logging
 import time
+import uuid
 from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
@@ -54,6 +56,18 @@ class UnknownVehicleError(LookupError):
     """No vehicle with this SCID."""
 
 
+@dataclass
+class Rejection:
+    """A ``reject-command`` fault (design.md §6.7): the next ``remaining`` commands of that
+    name for that spacecraft are rejected with ``reason``."""
+
+    fault_id: str
+    scid: str
+    command: str
+    reason: str
+    remaining: int
+
+
 class Fleet:
     """Every vehicle of the scenario."""
 
@@ -83,6 +97,8 @@ class Fleet:
         self._commits = 0
         """Commits not yet done."""
         self.vehicles: dict[str, Vehicle] = {}
+        self.rejections: list[Rejection] = []
+        """Faults on demand, oldest first; in memory only."""
         self.loaded = asyncio.Event()
 
     # ------------------------------------------------------------------ component
@@ -260,8 +276,26 @@ class Fleet:
         if vehicle is None:
             metrics.COMMANDS.labels("unknown-scid").inc()
             return None  # design.md §6.4: ignored
-        ack, frames = vehicle.receive(telecommand, self._clock.now())
+        rejection = self._rejection(telecommand.scid, telecommand.command)
+        ack, frames = vehicle.receive(
+            telecommand,
+            self._clock.now(),
+            reject=None if rejection is None else rejection.reason,
+        )
         metrics.COMMANDS.labels(ack.result).inc()
+        if rejection is not None:
+            log.info(
+                "Fault applied",
+                extra={
+                    "event.action": actions.FAULT_APPLIED,
+                    "labels": {"scid": telecommand.scid, "execution_id": telecommand.execution_id},
+                    "details": {
+                        "kind": "reject-command",
+                        "fault_id": rejection.fault_id,
+                        "command": telecommand.command,
+                    },
+                },
+            )
         log.info(
             "Telecommand received",
             extra={
@@ -279,6 +313,33 @@ class Fleet:
             },
         )
         return vehicle, frames
+
+    def _rejection(self, scid: str, command: str) -> Rejection | None:
+        """The oldest ``reject-command`` fault for this command, used once."""
+        for rejection in self.rejections:
+            if rejection.scid == scid and rejection.command == command:
+                rejection.remaining -= 1
+                if rejection.remaining <= 0:
+                    self.rejections.remove(rejection)
+                return rejection
+        return None
+
+    # ------------------------------------------------------------------ faults (§6.7)
+
+    def reject_command(self, scid: str, command: str, reason: str, count: int = 1) -> str:
+        """Reject the next ``count`` commands ``command`` for ``scid``; the fault's ID."""
+        if scid not in self.vehicles:
+            raise UnknownVehicleError(scid)
+        fault_id = str(uuid.uuid4())
+        self.rejections.append(Rejection(fault_id, scid, command, reason, count))
+        return fault_id
+
+    def clear_faults(self) -> int:
+        """Drop the pending ``reject-command`` faults; how many there were. Telemetry values
+        set by ``set-telemetry`` stay as they are."""
+        count = len(self.rejections)
+        self.rejections = []
+        return count
 
     # ------------------------------------------------------------------ API
 

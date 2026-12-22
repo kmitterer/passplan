@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,7 +18,7 @@ from service_kit.fakes import FakeRedis, Recorder
 from service_kit.redis_keys import Spacecraft
 from service_kit.testing import offline_settings
 from simclock import Anchor, ManualWallClock, SimClock
-from spacecraft.fleet import MAX_COMMITS, Fleet
+from spacecraft.fleet import MAX_COMMITS, Fleet, UnknownVehicleError
 from spacecraft.main import SERVICE, create_app
 from spacecraft.scenario import load_scids
 
@@ -268,6 +269,55 @@ async def test_a_failed_batch_is_sent_again_before_saving() -> None:
     assert [time for time, _ in frames(recorder)] == [T0 + timedelta(seconds=5)] * 2
 
 
+async def test_reject_command_fault_rejects_the_next_commands_of_that_name(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO")
+    clock, _ = clock_at(T0)
+    redis, recorder = FakeRedis(), Recorder()
+    fleet = make_fleet(clock, redis, recorder)
+    await fleet.load(["101", "102"])
+    fault_id = fleet.reject_command("101", "SET_HEATER", "heater busy", count=2)
+    with pytest.raises(UnknownVehicleError):
+        fleet.reject_command("999", "NOOP", "x")
+    commands = [
+        ("102", "SET_HEATER", {"state": "on"}),  # another spacecraft
+        ("101", "NOOP", {}),  # another command
+        ("101", "SET_HEATER", {"state": "on"}),
+        ("101", "SET_HEATER", {"state": "on"}),
+        ("101", "SET_HEATER", {"state": "on"}),  # count used up
+    ]
+    for offset, (scid, name, params) in enumerate(commands, start=1):
+        await fleet.handle(uplink(name, f"c-{offset}", scid, **params), record(offset))
+    acks = {
+        ack.command_id: (ack.result, ack.reason)
+        for vehicle in fleet.vehicles.values()
+        for ack in vehicle.acks
+    }
+    assert acks == {
+        "c-1": ("accepted", None),
+        "c-2": ("accepted", None),
+        "c-3": ("rejected", "heater busy"),
+        "c-4": ("rejected", "heater busy"),
+        "c-5": ("accepted", None),
+    }
+    assert fleet.vehicles["101"].values["command_count"] == 2
+    assert fleet.rejections == []
+    applied = [r for r in caplog.records if getattr(r, "event.action", "") == "fault-applied"]
+    assert [r.details["fault_id"] for r in applied] == [fault_id, fault_id]
+
+
+async def test_clear_drops_the_pending_rejections() -> None:
+    clock, _ = clock_at(T0)
+    fleet = make_fleet(clock, FakeRedis(), Recorder())
+    await fleet.load(["101"])
+    fleet.reject_command("101", "NOOP", "no")
+    fleet.reject_command("101", "TX_ON", "no", count=3)
+    assert fleet.clear_faults() == 2
+    await fleet.handle(uplink("NOOP", "c-1"), record(1))
+    assert [a.result for a in fleet.vehicles["101"].acks] == ["accepted"]
+
+
 class TestApi:
     def make(self) -> tuple[TestClient, Fleet, SimClock]:
         app = create_app(offline_settings(SERVICE), content_dir=REPO / "content")
@@ -309,3 +359,49 @@ class TestApi:
                 ({**body, "scid": "999"}, 404),
             ]:
                 assert client.post("/v1/faults", json=bad).status_code == status, bad
+
+    def test_reject_command_and_clear_faults(self) -> None:
+        client, fleet, clock = self.make()
+        with client:
+            body = {"kind": "reject-command", "scid": "101", "command": "TX_ON", "reason": "no"}
+            assert client.post("/v1/faults", json=body).status_code == 503
+            clock.set_anchor(Anchor(T0, clock.wall.now(), 10, True, 1))
+            client.portal.call(fleet.load, ["101"])  # type: ignore[union-attr]
+            answer = client.post("/v1/faults", json={**body, "count": 2})
+            assert answer.status_code == 202
+            accepted = answer.json()
+            assert accepted["kind"] == "reject-command"
+            assert str(uuid.UUID(accepted["fault_id"])) == accepted["fault_id"]
+            (rejection,) = fleet.rejections
+            assert (rejection.command, rejection.reason, rejection.remaining) == ("TX_ON", "no", 2)
+
+            cleared = client.post("/v1/faults", json={"kind": "clear"})
+            assert cleared.status_code == 202
+            assert cleared.json()["kind"] == "clear"
+            assert fleet.rejections == []
+
+            for bad, status in [
+                ({**body, "scid": "999"}, 404),
+                ({**body, "command": "tx_on"}, 422),
+                ({**body, "command": "A" * 33}, 422),
+                ({**body, "reason": ""}, 422),
+                ({**body, "reason": "x" * 65}, 422),
+                ({**body, "count": 0}, 422),
+                ({k: v for k, v in body.items() if k != "reason"}, 422),
+                ({**body, "values": {"battery_soc": 5}}, 422),
+                (
+                    {
+                        "kind": "set-telemetry",
+                        "scid": "101",
+                        "values": {"battery_soc": 5},
+                        "count": 2,
+                    },
+                    422,
+                ),
+                ({"kind": "clear", "scid": "101"}, 422),
+                ({"kind": "late-aos"}, 422),
+            ]:
+                answer = client.post("/v1/faults", json=bad)
+                assert answer.status_code == status, bad
+                assert answer.headers["content-type"] == "application/problem+json"
+            assert fleet.rejections == []

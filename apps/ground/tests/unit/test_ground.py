@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from contracts import (
     CloudEvent,
     ContactScheduleUpdate,
@@ -18,7 +20,7 @@ from contracts import (
     events,
 )
 from fastapi.testclient import TestClient
-from ground.links import Links
+from ground.links import LinkFault, LinkFaultKind, Links
 from ground.main import SERVICE, create_app
 from ground.station import Station
 from service_kit.fakes import FakeRedis, Recorder
@@ -324,3 +326,232 @@ def test_links_api() -> None:
                 }
             ]
         }
+
+
+# ---------------------------------------------------------------------- faults (design.md §6.7)
+
+
+def fault(kind: LinkFaultKind, posted: float, seconds: float = 0) -> LinkFault:
+    return LinkFault(f"f-{kind}", kind, at(posted), seconds)
+
+
+def kinds(signals: list[Any]) -> list[tuple[str, datetime | None]]:
+    return [
+        (s.kind, s.record.acquired_at if s.kind == "acquire" else s.record.lost_at) for s in signals
+    ]
+
+
+class TestLinkFaults:
+    def links(self) -> Links:
+        links = Links()
+        links.apply(schedule(1, contact("C-1", 100, 700), contact("C-2", 1000, 1600)), at(0))
+        return links
+
+    def test_no_link_never_acquires_and_drops_rf(self) -> None:
+        links = self.links()
+        links.add_fault("101", "C-1", fault("no-link", 50))
+        assert links.next_due(at(50)) == at(1000)  # C-1 is skipped
+        for t in (100, 400, 699):
+            assert links.signals(at(t)) == []
+            assert links.link("101", at(t)) is None
+        assert kinds(links.signals(at(1000))) == [("acquire", at(1000))]  # C-2 untouched
+
+    def test_no_link_while_acquired_loses_at_once(self) -> None:
+        links = self.links()
+        links.signals(at(100))
+        links.add_fault("101", "C-1", fault("no-link", 300))
+        assert links.next_due(at(300)) == at(300)
+        assert kinds(links.signals(at(300.2))) == [("lose", at(300))]
+        assert links.link("101", at(300)) is None
+        assert links.link("101", at(299)) is not None  # frames sampled before still pass
+        assert links.signals(at(400)) == []
+
+    def test_drop_early_loses_that_long_before_los(self) -> None:
+        links = self.links()
+        links.add_fault("101", "C-1", fault("drop-early", 50, seconds=120))
+        assert kinds(links.signals(at(100))) == [("acquire", at(100))]
+        assert links.next_due(at(200)) == at(580)
+        assert links.link("101", at(579.9)) is not None
+        assert links.link("101", at(580)) is None
+        assert kinds(links.signals(at(580.3))) == [("lose", at(580))]
+        assert links.signals(at(700)) == []
+
+    def test_drop_early_whose_time_has_passed_loses_at_once(self) -> None:
+        links = self.links()
+        links.signals(at(100))
+        links.add_fault("101", "C-1", fault("drop-early", 650, seconds=120))
+        assert kinds(links.signals(at(650))) == [("lose", at(650))]
+
+    def test_late_aos_acquires_that_long_after_aos(self) -> None:
+        links = self.links()
+        links.add_fault("101", "C-1", fault("late-aos", 50, seconds=45))
+        assert links.next_due(at(60)) == at(145)
+        assert links.signals(at(100)) == []
+        assert links.link("101", at(144)) is None
+        assert links.link("101", at(145)) is not None
+        assert kinds(links.signals(at(145.5))) == [("acquire", at(145))]
+        assert kinds(links.signals(at(700))) == [("lose", at(700))]
+
+    def test_late_aos_past_los_never_acquires(self) -> None:
+        links = self.links()
+        links.add_fault("101", "C-1", fault("late-aos", 50, seconds=600))
+        assert links.signals(at(650)) == []
+        assert links.signals(at(700)) == []
+
+    def test_late_aos_posted_while_acquired_changes_nothing(self) -> None:
+        links = self.links()
+        links.signals(at(100))
+        links.add_fault("101", "C-1", fault("late-aos", 200, seconds=300))
+        assert links.link("101", at(250)) is not None
+        assert links.signals(at(300)) == []
+        assert kinds(links.signals(at(700))) == [("lose", at(700))]
+
+    def test_late_aos_and_drop_early_together(self) -> None:
+        links = self.links()
+        links.add_fault("101", "C-1", fault("late-aos", 50, seconds=100))
+        links.add_fault("101", "C-1", fault("drop-early", 50, seconds=100))
+        assert kinds(links.signals(at(200))) == [("acquire", at(200))]
+        assert kinds(links.signals(at(600))) == [("lose", at(600))]
+
+    def test_a_newer_fault_of_a_kind_replaces_the_older(self) -> None:
+        links = self.links()
+        links.add_fault("101", "C-1", fault("late-aos", 50, seconds=100))
+        links.add_fault("101", "C-1", fault("late-aos", 60, seconds=10))
+        assert kinds(links.signals(at(110))) == [("acquire", at(110))]
+
+    def test_faults_on_another_spacecraft_or_contact_do_not_apply(self) -> None:
+        links = self.links()
+        links.add_fault("102", "C-1", fault("no-link", 50))
+        links.add_fault("101", "C-9", fault("no-link", 50))
+        assert kinds(links.signals(at(100))) == [("acquire", at(100))]
+
+    def test_clear_lets_a_contact_under_way_be_acquired_now(self) -> None:
+        links = self.links()
+        links.add_fault("101", "C-1", fault("no-link", 50))
+        assert links.signals(at(200)) == []
+        assert links.clear_faults(at(300)) == 1
+        assert links.faults == {}
+        assert kinds(links.signals(at(300.5))) == [("acquire", at(300))]
+
+    def test_a_contact_lost_early_stays_down_after_clear(self) -> None:
+        links = self.links()
+        links.add_fault("101", "C-1", fault("drop-early", 50, seconds=400))
+        links.signals(at(100))
+        assert kinds(links.signals(at(300))) == [("lose", at(300))]
+        links.clear_faults(at(350))
+        assert links.link("101", at(400)) is None
+        assert links.signals(at(400)) == []
+        assert links.next_due(at(400)) == at(1000)
+
+
+class TestStationFaults:
+    async def started(self, sim: float) -> tuple[Station, ManualWallClock, FakeRedis, Recorder]:
+        clock, wall = clock_at(at(sim))
+        redis, recorder = FakeRedis(), Recorder()
+        station = Station(clock, recorder, redis)  # type: ignore[arg-type]
+        await station.load()
+        await station.handle_schedule(
+            schedule_event(schedule(1, contact("C-1", 100, 700))),
+            record("mission-planning.contact-schedule.v1", 0),
+        )
+        return station, wall, redis, recorder
+
+    async def test_a_fault_mid_contact_publishes_signal_lose_at_once(self) -> None:
+        station, wall, redis, recorder = await self.started(150)
+        runner = asyncio.create_task(station.run())
+        try:
+            await until(lambda: recorder.types() == [events.SIGNAL_ACQUIRE])
+            # 40 s simulated at 10x; 4 s real, short of SimClock's 5 s re-arm, so the wake
+            # never meets a wall-clock wake-up in the same loop iteration.
+            wall.advance(4)
+            fault_id = await station.inject("101", "C-1", "no-link")
+            assert str(uuid.UUID(fault_id)) == fault_id
+            await until(lambda: len(recorder.sent) == 2)
+            lose = recorder.sent[1][2]
+            assert lose.type == events.SIGNAL_LOSE
+            assert lose.data_as(ContactSignal).time == at(190)
+            assert redis.sets[Ground.CONTACTS_ACQUIRED] == set()
+            await station.handle_uplink(uplink(at(191)), record("command-control.uplink.v1", 1))
+            assert len(recorder.sent) == 2  # dropped
+        finally:
+            runner.cancel()
+
+    async def test_drop_early_then_restart_publishes_nothing_twice(self) -> None:
+        station, wall, redis, recorder = await self.started(100)
+        await station.inject("101", "C-1", "drop-early", 300)
+        await station.tick()
+        wall.advance(31)  # 410 s simulated: past LOS - 300
+        await station.tick()
+        assert recorder.types() == [events.SIGNAL_ACQUIRE, events.SIGNAL_LOSE]
+        assert recorder.sent[1][2].data_as(ContactSignal).time == at(400)  # LOS - 300
+
+        again = Recorder()
+        restarted = Station(station._clock, again, redis)  # type: ignore[arg-type]
+        await restarted.load()  # the fault is gone (memory only); the record remains
+        await restarted.tick()
+        wall.advance(30)
+        await restarted.tick()
+        assert again.sent == []
+        assert restarted.links.link("101", at(500)) is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"kind": "no-link", "scid": "101", "contact_id": "C-1"},
+        {"kind": "drop-early", "scid": "101", "contact_id": "C-1", "seconds_before_los": 60},
+        {"kind": "late-aos", "scid": "101", "contact_id": "C-1", "seconds": 30.5},
+        {"kind": "clear"},
+    ],
+)
+def test_faults_api_accepts(body: dict[str, Any]) -> None:
+    app = create_app(offline_settings(SERVICE))
+    clock: SimClock = app.state.runtime.clock
+    station = Station(clock, Recorder(), FakeRedis())  # type: ignore[arg-type]
+    app.state.station = station
+    with TestClient(app) as client:
+        assert client.post("/v1/faults", json=body).status_code == 503
+        clock.set_anchor(Anchor(at(300), clock.wall.now(), 10, True, 1))
+        client.portal.call(station.load)  # type: ignore[union-attr]
+        resp = client.post("/v1/faults", json=body)
+        assert resp.status_code == 202, resp.text
+        assert resp.json()["kind"] == body["kind"]
+        uuid.UUID(resp.json()["fault_id"])
+        if body["kind"] == "clear":
+            assert station.links.faults == {}
+        else:
+            (faults,) = station.links.faults.values()
+            (posted,) = faults.by_kind.values()
+            assert (posted.kind, posted.posted_at) == (body["kind"], at(300))
+            assert posted.seconds == body.get("seconds", body.get("seconds_before_los", 0))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"kind": "link-loss", "scid": "101", "contact_id": "C-1"},
+        {"kind": "no-link", "scid": "101"},
+        {"kind": "no-link", "scid": "101", "contact_id": "C 1"},
+        {"kind": "no-link", "scid": "101", "contact_id": "C-1", "seconds": 5},
+        {"kind": "no-link", "scid": "101", "contact_id": "C-1", "count": 2},
+        {"kind": "drop-early", "scid": "101", "contact_id": "C-1"},
+        {"kind": "drop-early", "scid": "101", "contact_id": "C-1", "seconds_before_los": 0},
+        {"kind": "drop-early", "scid": "101", "contact_id": "C-1", "seconds": 60},
+        {"kind": "late-aos", "scid": "101", "contact_id": "C-1", "seconds": -1},
+        {"kind": "late-aos", "scid": "101", "contact_id": "C-1", "seconds": 1e9},
+        {"kind": "clear", "scid": "101"},
+    ],
+)
+def test_faults_api_rejects(body: dict[str, Any]) -> None:
+    app = create_app(offline_settings(SERVICE))
+    clock: SimClock = app.state.runtime.clock
+    station = Station(clock, Recorder(), FakeRedis())  # type: ignore[arg-type]
+    app.state.station = station
+    clock.set_anchor(Anchor(at(300), clock.wall.now(), 10, True, 1))
+    with TestClient(app) as client:
+        client.portal.call(station.load)  # type: ignore[union-attr]
+        resp = client.post("/v1/faults", json=body)
+        assert resp.status_code == 422, resp.text
+        assert resp.headers["content-type"] == "application/problem+json"
+        assert station.links.faults == {}

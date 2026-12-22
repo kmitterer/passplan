@@ -25,6 +25,7 @@ from contracts.rf import COMMAND_PATTERN
 from pydantic import ValidationError
 from service_kit import actions
 
+from command_control.faults import Bound, FailStepFault
 from command_control.states import Guards, Machine, Status, Trigger
 
 if TYPE_CHECKING:
@@ -105,6 +106,8 @@ class Execution:
     ground: dict[str, bool] = field(default_factory=_ground_values)
     waiters: set[Waiter] = field(default_factory=set)
     timers: list[asyncio.Task[None]] = field(default_factory=list)
+    faults: Bound = field(default_factory=Bound)
+    """Faults on demand bound to this execution (design.md §6.7)."""
 
     @property
     def status(self) -> Status:
@@ -178,7 +181,7 @@ class Context:
 
     async def send(self, command: str, **params: Any) -> None:
         """One step: send a command; verified when accepted (a ground command at once)."""
-        step = self._begin_step()
+        step = await self._begin_step()
         if not isinstance(command, str) or not COMMAND_RE.fullmatch(command):
             self._fail(step, INVALID_COMMAND)
         try:
@@ -206,7 +209,7 @@ class Context:
     async def wait_for(self, condition: str, timeout_s: float) -> None:
         """One step: wait until ``condition`` holds on values sampled at or after the step
         began, or on the execution's ground values."""
-        step = self._begin_step()
+        step = await self._begin_step()
         clock = self._runner.clock
         began = clock.now()
         try:
@@ -269,16 +272,23 @@ class Context:
         if self._ex.finished or self._ex.cancel_reason is not None:
             raise asyncio.CancelledError
 
-    def _begin_step(self) -> int:
+    async def _begin_step(self) -> int:
         self._alive()
         ex = self._ex
         if ex.failed_step is not None:
             ex.machine.fire(Trigger.STEP_FAIL, Guards(recoverable=True))  # recover
             ex.failed_step = None
+        fault = ex.faults.at_step(ex.started_steps + 1)
+        if fault is not None and not isinstance(fault, FailStepFault):
+            # An injected prompt: the step doesn't start, and the script never goes on.
+            await self._runner.prompt(ex, fault.text[:PROMPT_LENGTH])
+            await asyncio.Future()  # until task.cancel
         ex.started_steps += 1
         assert ex.step_count is not None
         if ex.started_steps > ex.step_count:
             raise TooManyStepsError
+        if fault is not None:
+            self._fail(ex.started_steps, f"injected failure at step {ex.started_steps}")
         return ex.started_steps
 
     async def _verified(self, step: int) -> None:

@@ -229,12 +229,15 @@ class Vehicle:
 
     # ------------------------------------------------------------------ commands
 
-    def receive(self, telecommand: Telecommand, now: datetime) -> tuple[CommandAck, list[Frame]]:
+    def receive(
+        self, telecommand: Telecommand, now: datetime, *, reject: str | None = None
+    ) -> tuple[CommandAck, list[Frame]]:
         """Receive a telecommand at ``now``. Its acknowledgement goes in the next frame, which
-        is sent at once while the transmitter is on."""
+        is sent at once while the transmitter is on. ``reject`` (a fault, design.md §6.7)
+        rejects it with that reason: no effect, not counted."""
         frames = self.run_until(now)
         params = dict(telecommand.params)
-        reason = check_command(telecommand.command, params)
+        reason = reject if reject is not None else check_command(telecommand.command, params)
         if reason is None:
             self._accept(telecommand.command, params, now)
             ack = CommandAck(command_id=telecommand.command_id, result="accepted")

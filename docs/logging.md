@@ -89,6 +89,9 @@ A new field is added here first. IDs are strings in every application, including
 | `step-verified`, `step-failed` | debug | A step's result |
 | `command-accepted`, `command-rejected` | info | The spacecraft received a telecommand |
 | `fault-injected` | info | `POST /v1/faults` changed an emulator |
+| `fault-applied` | info | A fault on demand took effect (design.md §6.7): bound to an execution (command-control; `details.kind`, `details.fault_id`) or rejected a command (spacecraft) |
+| `faults-cleared` | info | `POST /v1/faults` `{"kind": "clear"}` removed an emulator's pending faults (and released the cancels held back in command-control) |
+| `cancel-held` | info | command-control stopped a script on `task.cancel` but publishes no `task.finish` (an `ignore-cancel` fault) until the faults are cleared |
 | `schedule-applied` | info | ground applied a new contact schedule |
 | `signal-acquired`, `signal-lost` | info | ground published `signal.acquire` or `signal.lose` |
 | `uplink-dropped`, `downlink-dropped` | info | ground dropped a telecommand or frame outside a link |

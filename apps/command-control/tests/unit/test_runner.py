@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -12,6 +13,8 @@ from typing import Any
 
 import pytest
 from command_control.api import ExecutionView, get_execution
+from command_control.faults import FaultRequest
+from command_control.main import SERVICE, create_app
 from command_control.procedures import ProcedureUnknownError, ScriptUnavailableError
 from command_control.runner import Runner
 from command_control.store import KEEP_FINISHED_S
@@ -29,9 +32,11 @@ from contracts import (
     events,
 )
 from contracts.schedule import LoadContact
+from fastapi.testclient import TestClient
 from service_kit.fakes import FakeRedis, Recorder
 from service_kit.problem import ProblemError
 from service_kit.redis_keys import CommandControl
+from service_kit.testing import offline_settings
 from simclock import Anchor, ManualWallClock, SimClock
 
 T0 = datetime(2027, 1, 4, 0, 10, tzinfo=UTC)
@@ -1035,3 +1040,307 @@ async def test_a_restart_publishes_a_saved_but_unpublished_finish() -> None:
     )
     assert not h.redis.sets[CommandControl.EXECUTIONS_ACTIVE]
     await h.stop()
+
+
+# ---------------------------------------------------------------------- faults (design.md §6.7)
+
+
+def inject(h: Harness, **body: Any) -> str:
+    fault = FaultRequest.model_validate({"scid": SCID, "procedure_id": "p"} | body).fault()
+    assert not isinstance(fault, type(None))
+    return h.runner.inject(fault)  # type: ignore[arg-type]
+
+
+TWO_NOOPS = script("await ctx.send('NOOP')\nawait ctx.send('NOOP')", 2)
+
+
+async def test_fault_fail_step_fails_that_step_as_it_begins() -> None:
+    h = await started({"p": TWO_NOOPS})
+    inject(h, kind="fail-step", step=2)
+    await h.execute("p")
+    await until(lambda: len(h.uplinked()) == 1)
+    h.ack()
+    await until(lambda: bool(h.finishes()))
+    finish = h.finish()
+    assert (finish.result, finish.step, finish.failed_step, finish.message) == (
+        "fail",
+        1,
+        2,
+        "injected failure at step 2",
+    )
+    assert len(h.uplinked()) == 1  # step 2 never sent its command
+    await h.stop()
+
+
+async def test_fault_fail_step_can_be_caught_and_applies_to_the_next_execution_only() -> None:
+    body = """
+try:
+    await ctx.send('NOOP')
+except ctx.StepFailed as failure:
+    ctx.log(failure.message)
+await ctx.send('NOOP')
+"""
+    h = await started({"p": script(body, 2), "q": script("await ctx.send('NOOP')")})
+    inject(h, kind="fail-step", step=1)
+    inject(h, kind="fail-step", step=1, scid="102")  # another spacecraft: not bound
+    await h.execute("q", "e-0")  # another procedure: not bound
+    await until(lambda: len(h.uplinked()) == 1)
+    h.ack()
+    await h.execute("p", "e-1")
+    await until(lambda: len(h.uplinked()) == 2)
+    h.ack()
+    await h.execute("p", "e-2")  # the fault is used up
+    await until(lambda: len(h.uplinked()) == 3)
+    h.ack()
+    await until(lambda: len(h.uplinked()) == 4)
+    h.ack()
+    await until(lambda: len(h.finishes()) == 3)
+    assert [(f.execution_id, f.result) for f in h.finishes()] == [
+        ("e-0", "pass"),
+        ("e-1", "pass"),
+        ("e-2", "pass"),
+    ]
+    record = await h.record("e-1")
+    assert [entry["text"] for entry in record["log"]] == ["injected failure at step 1"]
+    assert "log" not in await h.record("e-2")
+    await h.stop()
+
+
+async def test_fault_count_and_a_fault_after_execute_is_not_bound() -> None:
+    h = await started({"p": script("await ctx.wait_for('x == 1', 5)")})
+    await h.execute("p", "e-1")
+    await settle()
+    inject(h, kind="fail-step", step=1, count=2)  # after e-1 was requested
+    for execution_id in ("e-2", "e-3", "e-4"):
+        await h.execute("p", execution_id)
+    await settle()
+    failed = {f.execution_id for f in h.finishes()}
+    assert failed == {"e-2", "e-3"}
+    await h.run_for(5.25)
+    assert {f.execution_id: f.message for f in h.finishes()} == {
+        "e-2": "injected failure at step 1",
+        "e-3": "injected failure at step 1",
+        "e-1": "condition not met within 5 s",
+        "e-4": "condition not met within 5 s",
+    }
+    await h.stop()
+
+
+async def test_fault_prompt_prompts_instead_of_the_step() -> None:
+    h = await started({"p": TWO_NOOPS})
+    inject(h, kind="prompt", step=2, text="Injected: go on?")
+    await h.execute("p")
+    await until(lambda: len(h.uplinked()) == 1)
+    h.ack()
+    await until(lambda: bool(h.recorder.of_type(events.TASK_PROMPT_REQUEST)))
+    prompt = h.recorder.of_type(events.TASK_PROMPT_REQUEST)[0].data_as(TaskPrompt)
+    assert (prompt.text, prompt.failed_step) == ("Injected: go on?", None)
+    record = await h.record()
+    assert (record["state"], record["step"]) == ("prompting", 1)
+    assert h.runner.executions["e-1"].started_steps == 1  # step 2 never started
+    await h.run_for(120)
+    assert h.finishes() == []
+    assert len(h.uplinked()) == 1
+    await h.cancel(reason="operator answered")
+    await until(lambda: bool(h.finishes()))
+    assert (h.finish().result, h.finish().message) == ("cancelled", "cancelled: operator answered")
+    await h.stop()
+
+
+async def test_fault_prompt_after_a_caught_failure_has_no_failed_step() -> None:
+    body = """
+try:
+    await ctx.wait_for('x == 1', 1)
+except ctx.StepFailed:
+    pass
+await ctx.send('NOOP')
+"""
+    h = await started({"p": script(body, 2)})
+    inject(h, kind="prompt", step=2, text="Injected")
+    await h.execute("p")
+    await h.run_for(1.25)
+    await until(lambda: bool(h.recorder.of_type(events.TASK_PROMPT_REQUEST)))
+    prompt = h.recorder.of_type(events.TASK_PROMPT_REQUEST)[0].data_as(TaskPrompt)
+    assert prompt.failed_step is None
+    assert h.runner.executions["e-1"].machine.history == ["loaded", "recover", "prompt"]
+    await h.stop()
+
+
+async def test_fault_stall_begin_holds_task_begin_and_a_cancel_meanwhile_stops_it() -> None:
+    h = await started({"p": script("await ctx.send('NOOP')")})
+    inject(h, kind="stall", phase="begin", seconds=10)
+    await h.execute("p", "e-1")
+    await h.run_for(9.5)
+    assert h.recorder.of_type(events.TASK_BEGIN) == []
+    assert h.uplinked() == []
+    assert (await h.record("e-1"))["state"] == "requested"
+    await h.run_for(0.75)
+    await until(lambda: len(h.uplinked()) == 1)
+    begin = h.recorder.of_type(events.TASK_BEGIN)[0]
+    assert T0 + timedelta(seconds=10) <= begin.time < T0 + timedelta(seconds=10.5)
+
+    inject(h, kind="stall", phase="begin", seconds=10)
+    await h.execute("p", "e-2")
+    await h.run_for(2)
+    await h.cancel("e-2")
+    await until(lambda: any(f.execution_id == "e-2" for f in h.finishes()))
+    await h.run_for(10)
+    assert len(h.recorder.of_type(events.TASK_BEGIN)) == 1  # e-2 never began
+    (finish,) = [f for f in h.finishes() if f.execution_id == "e-2"]
+    assert (finish.result, finish.message) == ("cancelled", "cancelled: bound reached")
+    await h.stop()
+
+
+async def test_fault_stall_advance_holds_the_first_task_advance() -> None:
+    h = await started({"p": TWO_NOOPS})
+    inject(h, kind="stall", phase="advance", seconds=20)
+    await h.execute("p")
+    await until(lambda: len(h.uplinked()) == 1)
+    h.ack()
+    await h.run_for(19.5)
+    assert h.advances() == []
+    assert len(h.uplinked()) == 1
+    await h.run_for(0.75)
+    await until(lambda: len(h.uplinked()) == 2)
+    assert h.advances() == [1]
+    h.ack()
+    await settle()
+    assert h.advances() == [1, 2]  # only the first is held
+    assert h.finish().result == "pass"
+    await h.stop()
+
+
+async def test_fault_stall_finish_holds_task_finish_even_a_cancel_confirmation() -> None:
+    h = await started({"p": script("await ctx.send('NOOP')")})
+    inject(h, kind="stall", phase="finish", seconds=15)
+    await h.execute("p", "e-1")
+    await until(lambda: len(h.uplinked()) == 1)
+    h.ack()
+    await h.run_for(14.5)
+    assert h.finishes() == []
+    await h.run_for(0.75)
+    await until(lambda: bool(h.finishes()))
+    assert h.finish().result == "pass"
+    finished = h.recorder.of_type(events.TASK_FINISH)[0].time
+    assert T0 + timedelta(seconds=15) <= finished < T0 + timedelta(seconds=15.5)
+
+    inject(h, kind="stall", phase="finish", seconds=15)
+    await h.execute("p", "e-2")
+    await until(lambda: len(h.uplinked()) == 2)
+    await h.cancel("e-2")
+    await h.run_for(14.5)
+    assert len(h.finishes()) == 1
+    await h.run_for(0.75)
+    await until(lambda: len(h.finishes()) == 2)
+    assert h.finishes()[1].result == "cancelled"
+    await h.stop()
+
+
+async def test_fault_overrun_runs_longer_and_can_be_cancelled_meanwhile() -> None:
+    h = await started({"p": script("await ctx.send('NOOP')")})
+    inject(h, kind="overrun", seconds=30)
+    await h.execute("p", "e-1")
+    await until(lambda: len(h.uplinked()) == 1)
+    h.ack()
+    await h.run_for(29.5)
+    assert h.finishes() == []
+    assert (await h.record("e-1"))["state"] == "running"
+    await h.run_for(0.75)
+    await until(lambda: bool(h.finishes()))
+    assert (h.finish().result, h.finish().step) == ("pass", 1)
+
+    inject(h, kind="overrun", seconds=30)
+    await h.execute("p", "e-2")
+    await until(lambda: len(h.uplinked()) == 2)
+    h.ack()
+    await h.run_for(5)
+    await h.cancel("e-2")
+    await until(lambda: len(h.finishes()) == 2)
+    assert h.finishes()[1].result == "cancelled"
+    await h.stop()
+
+
+async def test_fault_ignore_cancel_holds_the_confirmation_until_clear() -> None:
+    h = await started({"p": script("await ctx.wait_for('x == 1', 600)")})
+    inject(h, kind="ignore-cancel")
+    await h.execute("p")
+    await settle()
+    await h.cancel(reason="first")
+    await h.run_for(10)
+    assert h.finishes() == []
+    assert (await h.record())["state"] == "running"
+    assert h.runner.executions["e-1"].task.done()  # type: ignore[union-attr]
+    await h.cancel(reason="second")  # still ignored
+    await h.run_for(1)
+    assert h.finishes() == []
+    assert h.runner.clear_faults() == (0, 1)
+    await until(lambda: bool(h.finishes()))
+    finish = h.finish()
+    assert (finish.result, finish.message) == ("cancelled", "cancelled: first")
+    assert (await h.record())["state"] == "complete"
+    await h.stop()
+
+
+async def test_fault_clear_drops_the_pending_faults() -> None:
+    h = await started({"p": script("await ctx.send('NOOP')")})
+    inject(h, kind="fail-step", step=1, count=5)
+    inject(h, kind="ignore-cancel")
+    assert h.runner.clear_faults() == (2, 0)
+    await h.execute("p")
+    await until(lambda: len(h.uplinked()) == 1)
+    h.ack()
+    await settle()
+    assert h.finish().result == "pass"
+    await h.stop()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"kind": "fail-step", "scid": "101", "procedure_id": "p", "step": 2},
+        {"kind": "prompt", "scid": "101", "procedure_id": "p", "step": 1, "text": "Go?"},
+        {"kind": "stall", "scid": "101", "procedure_id": "p", "phase": "finish", "seconds": 5},
+        {"kind": "overrun", "scid": "101", "procedure_id": "p", "seconds": 0.5, "count": 3},
+        {"kind": "ignore-cancel", "scid": "101", "procedure_id": "p"},
+        {"kind": "clear"},
+    ],
+)
+def test_faults_api_accepts(body: dict[str, Any]) -> None:
+    app = create_app(offline_settings(SERVICE))
+    with TestClient(app) as client:
+        resp = client.post("/v1/faults", json=body)
+        assert resp.status_code == 202, resp.text
+        accepted = resp.json()
+        assert accepted["kind"] == body["kind"]
+        assert str(uuid.UUID(accepted["fault_id"])) == accepted["fault_id"]
+        pending = app.state.runner.faults.pending
+        assert len(pending) == (0 if body["kind"] == "clear" else 1)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"kind": "no-such-kind", "scid": "101", "procedure_id": "p"},
+        {"kind": "fail-step", "scid": "101", "procedure_id": "p"},
+        {"kind": "fail-step", "scid": "101", "procedure_id": "p", "step": 0},
+        {"kind": "fail-step", "scid": "bad id", "procedure_id": "p", "step": 1},
+        {"kind": "fail-step", "scid": "101", "procedure_id": "p", "step": 1, "count": 0},
+        {"kind": "fail-step", "scid": "101", "procedure_id": "p", "step": 1, "text": "x"},
+        {"kind": "prompt", "scid": "101", "procedure_id": "p", "step": 1, "text": ""},
+        {"kind": "prompt", "scid": "101", "procedure_id": "p", "step": 1, "text": "x" * 501},
+        {"kind": "stall", "scid": "101", "procedure_id": "p", "phase": "end", "seconds": 5},
+        {"kind": "stall", "scid": "101", "procedure_id": "p", "phase": "begin", "seconds": 0},
+        {"kind": "overrun", "scid": "101", "seconds": 5},
+        {"kind": "ignore-cancel", "scid": "101", "procedure_id": "p", "colour": "red"},
+        {"kind": "clear", "scid": "101"},
+        {"kind": "clear", "count": 2},
+    ],
+)
+def test_faults_api_rejects(body: dict[str, Any]) -> None:
+    app = create_app(offline_settings(SERVICE))
+    with TestClient(app) as client:
+        resp = client.post("/v1/faults", json=body)
+        assert resp.status_code == 422, resp.text
+        assert resp.headers["content-type"] == "application/problem+json"
+        assert app.state.runner.faults.pending == []

@@ -44,6 +44,7 @@ from simclock import SimClock
 
 from command_control import metrics
 from command_control.execution import Context, Execution, StepFailed, TooManyStepsError
+from command_control.faults import FaultRegistry, Phase, ProcedureFault
 from command_control.procedures import (
     Fetcher,
     ProcedureUnknownError,
@@ -105,6 +106,9 @@ class Runner:
         """Background saves in flight, by execution ID."""
         self._dirty: set[str] = set()
         self._task: asyncio.Task[None] | None = None
+        self.faults = FaultRegistry()
+        self.held_cancels: dict[str, Execution] = {}
+        """Executions cancelled while an ``ignore-cancel`` fault holds the confirmation."""
         self.stopping = False
         self.ready = asyncio.Event()
 
@@ -251,6 +255,7 @@ class Runner:
             procedure_id=request.procedure_id,
             arguments=dict(request.arguments),
             traceparent=traceparent,
+            faults=self.faults.bind(request.scid, request.procedure_id),
         )
         self.executions[execution_id] = ex
         self._by_scid.setdefault(ex.scid, set()).add(ex)
@@ -266,6 +271,15 @@ class Runner:
                 "details": {"kind": request.kind},
             },
         )
+        for fault_id, kind in ex.faults.ids:
+            log.info(
+                "Fault applied",
+                extra={
+                    "event.action": actions.FAULT_APPLIED,
+                    "labels": ex.labels(),
+                    "details": {"kind": kind, "fault_id": fault_id},
+                },
+            )
         ex.task = asyncio.create_task(self._run(ex), name=f"execution-{execution_id}")
 
     async def cancel(self, request: TaskCancel) -> None:
@@ -294,6 +308,14 @@ class Runner:
         ex.cancel_reason = request.reason
         if ex.task is not None:
             ex.task.cancel()
+        if ex.faults.ignore_cancel:
+            # The script stops, but the cancel is not confirmed until the faults are cleared.
+            self.held_cancels[execution_id] = ex
+            log.info(
+                "Cancel held by a fault",
+                extra={"event.action": actions.CANCEL_HELD, "labels": ex.labels()},
+            )
+            return
         self._spawn(self._complete_cancel(ex))
 
     def _cancel_after_finish(self, request: TaskCancel) -> None:
@@ -333,6 +355,7 @@ class Runner:
         except ScriptInvalidError:
             await self._unavailable(ex, "script invalid", "script-invalid")
             return
+        await self._stall(ex, "begin")  # a cancel meanwhile stops it here: no task.begin
         if ex.cancel_reason is not None or ex.finished:
             return
         ex.machine.fire(Trigger.SCRIPT_LOAD)  # loaded
@@ -381,6 +404,8 @@ class Runner:
             # re-raise SystemExit or KeyboardInterrupt in the event loop and stop the service.
             await self._failed(ex, f"script error: {type(exc).__name__}", "script-error")
         else:
+            if ex.faults.overrun_s is not None:
+                await self.clock.sleep(ex.faults.overrun_s)  # cancellable
             if ex.verified_step == steps:
                 if not ex.finished and ex.cancel_reason is None:
                     ex.machine.fire(Trigger.STEP_VERIFY, Guards(last_step=True))
@@ -417,6 +442,7 @@ class Runner:
         ex.message = message[:MESSAGE_LENGTH]
         ex.finish_failed_step = failed_step
         ex.finished_at = self.clock.now()
+        await self._stall(ex, "finish")
         await self._saved(ex)
         await retrying("redis", partial(self._save, ex))
         finish = TaskFinish(
@@ -457,10 +483,32 @@ class Runner:
         if listeners is not None:
             listeners.discard(ex)
 
+    # ------------------------------------------------------------------ faults (§6.7)
+
+    def inject(self, fault: ProcedureFault) -> str:
+        """Keep ``fault`` for the next executions of its procedure; its ID."""
+        return self.faults.add(fault)
+
+    def clear_faults(self) -> tuple[int, int]:
+        """Drop the pending faults and confirm every cancel held back; how many of each."""
+        dropped = self.faults.clear()
+        held = list(self.held_cancels.values())
+        self.held_cancels.clear()
+        for ex in held:
+            ex.faults.ignore_cancel = False
+            self._spawn(self._complete_cancel(ex))
+        return dropped, len(held)
+
+    async def _stall(self, ex: Execution, phase: Phase) -> None:
+        seconds = ex.faults.stall(phase)
+        if seconds is not None:
+            await self.clock.sleep(seconds)
+
     # ------------------------------------------------------------------ called by ctx
 
     async def step_verified(self, ex: Execution, step: int) -> None:
         assert ex.step_count is not None
+        await self._stall(ex, "advance")
         ex.verified_step = step
         if step < ex.step_count:
             ex.machine.fire(Trigger.STEP_VERIFY)  # nextStep
