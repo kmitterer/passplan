@@ -215,7 +215,8 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
 The **state machines in `behavior.sysml`** (contact execution, template activity, dynamic
 activity, task, task execution, PassplanMode, DynamicListMode, SpacecraftCommanding) become
 table-driven code: one table per machine, one unit test per transition, refused transitions
-included. Names of states and events are those of the model. The task execution machine
+included. Names of states and events are those of the model, and
+[state-machines.md](state-machines.md) draws each one from it. The task execution machine
 belongs to command-control, which runs it (§6.3); passplan-executive keeps a copy of each
 execution's state, driven by command-control's events.
 

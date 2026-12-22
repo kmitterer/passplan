@@ -16,7 +16,7 @@ COMPOSE_DIR := deploy/compose
 ENV_FILE := $(COMPOSE_DIR)/.env
 COMPOSE := docker compose --env-file $(ENV_FILE) -f $(COMPOSE_DIR)/docker-compose.yml
 
-.PHONY: help setup lint format typecheck test openapi coverage-check acceptance env build up down \
+.PHONY: help setup lint format typecheck test openapi diagrams coverage-check acceptance env build up down \
         clean logs ps model-image model-validate model-validate-verbose
 
 help: ## List targets
@@ -41,6 +41,9 @@ test: ## Unit and smoke tests (no Docker needed)
 
 openapi: ## Write api/<app>.openapi.json from the code (a test fails when they are stale)
 	$(UV) run --frozen python tools/openapi/export_openapi.py
+
+diagrams: ## Write docs/state-machines.md and docs/structure.md from the model (a test fails when they are stale)
+	$(UV) run --frozen python tools/diagrams/model_diagrams.py
 
 coverage-check: ## Every requirement has a test case; list test cases without a test
 	$(UV) run --frozen python tests/tools/coverage_check.py

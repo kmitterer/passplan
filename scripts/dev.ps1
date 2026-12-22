@@ -7,7 +7,7 @@
 #>
 param(
   [Parameter(Position = 0)]
-  [ValidateSet('help', 'setup', 'lint', 'format', 'typecheck', 'test', 'openapi', 'coverage-check',
+  [ValidateSet('help', 'setup', 'lint', 'format', 'typecheck', 'test', 'openapi', 'diagrams', 'coverage-check',
                'acceptance', 'env', 'build', 'up', 'down', 'clean', 'logs', 'ps',
                'model-image', 'model-validate', 'model-validate-verbose')]
   [string]$Target = 'help'
@@ -72,6 +72,7 @@ Targets:
   typecheck               mypy (strict)
   test                    Unit and smoke tests (no Docker needed)
   openapi                 Write api/<app>.openapi.json from the code (a test fails when stale)
+  diagrams                Write docs/state-machines.md and docs/structure.md from the model (a test fails when stale)
   coverage-check          Every requirement has a test case; list test cases without a test
   acceptance              Acceptance tests against the running demo (up first)
   build                   Build the eight application images
@@ -91,6 +92,7 @@ Targets:
   'typecheck'      { Invoke-Uv @('run', '--frozen', 'mypy') }
   'test'           { Invoke-Uv @('run', '--frozen', 'pytest') }
   'openapi'        { Invoke-Uv @('run', '--frozen', 'python', 'tools/openapi/export_openapi.py') }
+  'diagrams'       { Invoke-Uv @('run', '--frozen', 'python', 'tools/diagrams/model_diagrams.py') }
   'coverage-check' { Invoke-Uv @('run', '--frozen', 'python', 'tests/tools/coverage_check.py') }
   'acceptance'     { Invoke-Uv @('run', '--project', 'tests/acceptance', 'pytest', 'tests/acceptance') }
   'env'            { Initialize-Env }

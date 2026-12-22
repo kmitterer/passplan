@@ -186,7 +186,7 @@ sequenceDiagram
     participant PE as passplan-executive
     participant CC as command-control
     PE->>UI: passplan.forecast.update.v1 (in the background, whenever it changes)
-    opt Operator opens the contact (before or during it; drawn here before it)
+    opt Operator opens the contact (before or during it, drawn here before it)
         OP-->>UI: open contact
         UI-->>OP: shows the latest forecast activities, marked as predicted
     end

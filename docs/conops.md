@@ -193,6 +193,9 @@ It is made of four parts:
   an overlapping pair. Contact windows may overlap, and different spacecraft
   may be in contact at the same time.
 
+The sketches in this section show the operational concept. The exact state machines, with
+every transition and guard, are in [state-machines.md](state-machines.md), drawn from the model.
+
 **Contact execution** (BD-10, BD-12): passplan-executive's run of one contact.
 
 ```
