@@ -7,7 +7,8 @@ activity starts.
 - one `task.cancel` for the prompting execution; `ask` completes cancelled only once
   command-control's `task.finish` for it has arrived (BD-57), and has no other
   `task.execute`;
-- `next` starts once `ask` has completed (within 2 s simulated) and passes.
+- `next` starts when `ask` has completed or at its own earliest start (AOS + 5 s),
+  whichever is later (within 2 s simulated), and passes.
 """
 
 from __future__ import annotations
@@ -58,7 +59,8 @@ def test_tc27_cancel_completes_the_task_and_moves_on(
         nxt, p = ex.task_run(seen, ce_id, "next")
         problems += p
         if nxt is not None and done is not None:
-            problems += ex.near(nxt.execute, ex.at(done), "next after ask completed")
+            due = max(ex.at(done), sc.t.act("next").at(sc.c))
+            problems += ex.near(nxt.execute, due, "next (after ask, not before its time)")
             if nxt.result != "pass":
                 problems.append(f"next completed {nxt.result!r}")
     assert not problems, "\n".join(problems)

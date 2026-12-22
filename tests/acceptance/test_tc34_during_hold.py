@@ -40,9 +40,18 @@ from support import operator as op
 
 pytestmark = [pytest.mark.tc("TC-34"), pytest.mark.req("REQ-044")]
 
+EXECUTE_WITHIN_REAL_S = 5.0  # a bound on waiting for a task.execute, not a tolerance
+
 
 def _started(seen: ex.Seen, ce_id: str, activity_id: str, kind: str, after, what: str):
     p: list[str] = []
+    # the 200 comes first; the task.execute follows through the outbox
+    seen.wait(
+        names.TASK_EXECUTE,
+        EXECUTE_WITHIN_REAL_S,
+        contact_execution_id=ce_id,
+        activity_id=activity_id,
+    )
     exes = seen.execute_of(ce_id, activity_id)
     if len(exes) != 1:
         return [f"{what}: {len(exes)} task.execute, expected one"]
@@ -98,7 +107,12 @@ def test_tc34_operator_actions_during_a_hold(
         ce_id = str(starts[0].data.get("contact_execution_id"))
 
         # 1. cancel the running task
-        runs = seen.execute_of(ce_id, "run")
+        runs = seen.wait(
+            names.TASK_EXECUTE,
+            EXECUTE_WITHIN_REAL_S,
+            contact_execution_id=ce_id,
+            activity_id="run",
+        )
         assert len(runs) == 1, f"{len(runs)} task.execute for run"
         run_exe = str(runs[0].data.get("execution_id"))
         problems += op.ok_problems(op.cancel(c.contact_id, "run"), "cancel run")

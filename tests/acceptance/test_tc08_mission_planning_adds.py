@@ -20,8 +20,9 @@ the end of the list as it was, `source` `mission-planning`, `added_at` equal to 
 event's `time`, procedure and arguments unchanged; and `GET …/dynamic-list` returns the same
 body as the update with the same `list_version`.
 
-"In both DynamicListModes" needs passplan-executive's `PUT /v1/selections/dynamic-list-mode`
-(increment 6), so that test is `xfail(strict=True)`.
+"In both DynamicListModes" sets the mode through passplan-executive's
+`PUT /v1/selections/dynamic-list-mode` (increment 6, design.md §4.9, support/operator.py) and
+puts it back afterwards.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ import pytest
 
 from support import admin, checks, content, kafka, lists, names, simtime, standins
 from support import http as web
+from support import operator as op
 
 pytestmark = [pytest.mark.tc("TC-08"), pytest.mark.req("REQ-005", "REQ-102")]
 
@@ -140,11 +142,8 @@ def test_tc08_activities_are_listed_once_in_the_order_added(
 
 
 # --- DynamicListMode: increment 6 --------------------------------------------------------------
-# PUT /v1/selections/dynamic-list-mode (design.md §2.3) carries `scids` and `reason` (§2.3);
-# the name of the mode field isn't specified. This assumes `dynamic_list_mode` with the
-# values of the scenario file (`automated`, `manual`, design.md §6.1), and that
-# GET /v1/spacecraft lists each spacecraft with its `dynamic_list_mode`. To be reviewed when
-# increment 6 is detailed.
+# PUT /v1/selections/dynamic-list-mode {scids, mode, reason} (design.md §4.9, settled with the
+# verifier); GET /v1/spacecraft lists each spacecraft with its `dynamic_list_mode`.
 
 
 def _executive_modes() -> dict[str, str]:
@@ -160,18 +159,10 @@ def _executive_modes() -> dict[str, str]:
 
 
 def _set_mode(scid: str, mode: str) -> None:
-    with web.client(names.EXECUTIVE) as c:
-        resp = c.put(
-            "/v1/selections/dynamic-list-mode",
-            json={"scids": [scid], "dynamic_list_mode": mode, "reason": "TC-08"},
-            headers=admin.OPERATOR,
-        )
+    resp = op.set_mode([scid], mode, reason="TC-08")
     assert resp.is_success, f"PUT /v1/selections/dynamic-list-mode {mode}: HTTP {resp.status_code}"
 
 
-@pytest.mark.xfail(
-    strict=True, reason="increment 6: DynamicListMode is set through passplan-executive"
-)
 def test_tc08_list_is_the_same_in_both_dynamic_list_modes(
     stack_ready: None, list_cleanup: list[tuple[str, str]]
 ) -> None:

@@ -31,6 +31,7 @@ import pytest
 from support import admin, content, forecast, kafka, names, rf, simtime, ui
 from support import executive as ex
 from support import operator as op
+from support import standins as mp
 
 pytestmark = [pytest.mark.tc("TC-19"), pytest.mark.req("REQ-027")]
 
@@ -69,7 +70,7 @@ def test_tc19_expired_spc_load_never_starts(
         simtime.fmt(added),
         subject=s.scid,
     )
-    standins.mp_add(s.scid, load, "spc-load", event=event)
+    mp.mp_add(s.scid, load, "spc-load", event=event)
     list_cleanup.append((s.scid, load))
     ex.wait_listed(s.scid, [load])
     entry = admin.find(admin.get_list(s.scid), load) or {}
