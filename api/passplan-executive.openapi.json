@@ -357,8 +357,7 @@
           "earliest_start": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "date-time"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -478,22 +477,18 @@
           },
           "aos": {
             "type": "string",
-            "format": "date-time",
             "title": "Aos"
           },
           "los": {
             "type": "string",
-            "format": "date-time",
             "title": "Los"
           },
           "start_at": {
             "type": "string",
-            "format": "date-time",
             "title": "Start At"
           },
           "stop_at": {
             "type": "string",
-            "format": "date-time",
             "title": "Stop At"
           },
           "state": {
@@ -536,8 +531,7 @@
           "cancelled_at": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "date-time"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -624,22 +618,18 @@
           },
           "aos": {
             "type": "string",
-            "format": "date-time",
             "title": "Aos"
           },
           "los": {
             "type": "string",
-            "format": "date-time",
             "title": "Los"
           },
           "start_at": {
             "type": "string",
-            "format": "date-time",
             "title": "Start At"
           },
           "stop_at": {
             "type": "string",
-            "format": "date-time",
             "title": "Stop At"
           },
           "state": {
@@ -682,8 +672,7 @@
           "cancelled_at": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "date-time"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -981,14 +970,12 @@
           },
           "bound": {
             "type": "string",
-            "format": "date-time",
             "title": "Bound"
           },
           "started_at": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "date-time"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -999,8 +986,7 @@
           "finished_at": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "date-time"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -1067,12 +1053,10 @@
         "properties": {
           "start": {
             "type": "string",
-            "format": "date-time",
             "title": "Start"
           },
           "end": {
             "type": "string",
-            "format": "date-time",
             "title": "End"
           }
         },
