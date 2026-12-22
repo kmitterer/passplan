@@ -80,6 +80,7 @@ The **Nominal contact** has the template in CONOPS §4.3: `gep-check` at AOS −
 | TC-30 | A result arrives for an execution that has been replaced by a retry | Ignored; the current execution isn't affected | REQ-031 |
 | TC-31 | The ground link never comes up | Contact times don't move. Spacecraft tasks fail or are cancelled with reasons. Grade fail. Unfinished dynamic activities stay on the list | REQ-036, REQ-047, REQ-704 |
 | TC-32 | The link drops 2 minutes before LOS | As TC-31 for the spacecraft tasks after the drop (ground tasks may still pass); earlier passes are kept (corrected 2026-12-22) | REQ-036, REQ-047, REQ-704 |
+| TC-63 | A procedure script ignores `task.cancel` and keeps running, and its task is cancelled at its bound; later, command-control is restarted while another execution of the spacecraft runs (not the `ignore-cancel` fault, which breaks this on purpose) (added 2026-12-22) | The cancelled execution's `task.finish` is `cancelled`, within 2 s (real) of the `task.cancel`, and the spacecraft's next task starts. After the restart, the open execution finishes as `fail` ("interrupted by restart") and the spacecraft's next task can start | REQ-064 |
 
 ## 5. Operator control
 
@@ -91,6 +92,7 @@ The **Nominal contact** has the template in CONOPS §4.3: `gep-check` at AOS −
 | TC-36 | A spacecraft is paused for a whole contact | `contact.start` and `contact.stop` still fire; no task runs; grade skipped; template activities cancelled ("paused") | REQ-040, REQ-041 |
 | TC-37 | A spacecraft is paused during a task and resumed before LOS | The task finishes and is recorded; late activities then start if they fit. Other spacecraft aren't affected | REQ-040, REQ-041 |
 | TC-38 | A hazardous activity is approved, denied, and left unanswered | Approval requested at least 15 min before `contact.start`. It runs only if approved | REQ-023, REQ-024 |
+| TC-64 | A hazardous dynamic activity is listed through three contacts of its spacecraft. Contact 1: approved, but a constraint is false (`set-telemetry`), so it doesn't run. Contact 2: denied. Contact 3: approved (added 2026-12-22) | One `approval.request` per contact, at its `contact.start` − 15 min, `deadline` its `contact.start`. Contact 1: not run; the grant doesn't carry over. Contact 2: a new request; after the deny the activity stays on the list and is neither selected nor startable by an operator, and no `approval-missing` alert is raised. Contact 3: a new request; after the grant it is selected and runs | REQ-023, REQ-035 |
 | TC-39 | The Operator role tries to approve and to pause; then the Ops Lead does | Operator refused (403), nothing changes. Ops Lead succeeds | REQ-054 |
 | TC-40 | Each kind of operator action is taken once | One `operator-action.record` each, per spacecraft, with actor, time and reason | REQ-063 |
 

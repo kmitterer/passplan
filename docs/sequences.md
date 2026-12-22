@@ -535,7 +535,8 @@ sequenceDiagram
 ## 11. RemoveActivity
 
 OS-02, BD-73. The operator removes an activity before it runs.
-passplan-administrator, which owns the list, tells Mission Planning, and Mission
+passplan-administrator, which owns the list, tells Mission Planning on its own topic,
+`passplan-administrator.activity.v1` (BD-103), and Mission
 Planning logs it. If the activity's task is already running, it carries on, and a
 pass is still reported with `activity.complete`.
 
@@ -552,7 +553,7 @@ sequenceDiagram
     OP-->>UI: dynamic-list.edit (remove)
     UI-->>PA: HTTP: dynamic-list.edit (remove)
     par
-        PA->>MP: passplan.activity.remove.v1
+        PA->>MP: passplan-administrator.activity.remove.v1
     and
         PA->>PE: passplan.dynamic-list.update.v1 (activity removed)
         PA->>UI: passplan.dynamic-list.update.v1 (activity removed)

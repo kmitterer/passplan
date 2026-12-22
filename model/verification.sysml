@@ -542,4 +542,27 @@ package PassPlanVerification {
             verify trackTaskExecution;
         }
     }
+
+    verification def <'TC-63'> TC63 {
+        doc /* A procedure script that ignores task.cancel and keeps running is
+             * finished as cancelled within 2 s (real), and the spacecraft's next task
+             * starts; after a command-control restart, an open execution finishes as
+             * fail (added 2026-12-22)
+             * Test: @pytest.mark.tc("TC-63") in tests/acceptance. */
+        subject commandControl : CommandControlEmulator;
+        objective {
+            verify cancelEndsExecution;
+        }
+    }
+
+    verification def <'TC-64'> TC64 {
+        doc /* A hazardous dynamic activity over three contacts: granted but not run
+             * (the grant lapses), denied (stays listed, not selected), granted and run
+             * (added 2026-12-22)
+             * Test: @pytest.mark.tc("TC-64") in tests/acceptance. */
+        objective {
+            verify requireApproval;
+            verify runDynamicList;
+        }
+    }
 }
