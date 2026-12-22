@@ -134,6 +134,22 @@ class FakeRedis:
         members = [member for member, _ in ordered]
         return members[start:] if end == -1 else members[start : end + 1]
 
+    async def zrangebyscore(self, name: str, low: float | str, high: float | str) -> list[str]:
+        """Members with low <= score <= high; ``(x`` excludes x, ``-inf``/``+inf`` work."""
+        self._check()
+
+        def bound(value: float | str) -> tuple[float, bool]:
+            text = str(value)
+            return (float(text[1:]), True) if text.startswith("(") else (float(text), False)
+
+        (lo, lo_open), (hi, hi_open) = bound(low), bound(high)
+        ordered = sorted(self.zsets.get(name, {}).items(), key=lambda item: (item[1], item[0]))
+        return [
+            member
+            for member, score in ordered
+            if (score > lo if lo_open else score >= lo) and (score < hi if hi_open else score <= hi)
+        ]
+
     # lists
     async def lpush(self, name: str, *values: str) -> int:
         self._check()
@@ -144,6 +160,10 @@ class FakeRedis:
         target = self.lists.setdefault(name, [])
         for value in values:
             target.insert(0, value)
+
+    async def llen(self, name: str) -> int:
+        self._check()
+        return len(self.lists.get(name, []))
 
     async def lrange(self, name: str, start: int, end: int) -> list[str]:
         self._check()
@@ -259,9 +279,12 @@ class FakePipeline:
     async def execute(self) -> list[Any]:
         self._redis._check()
         self._redis.pipelines += 1
-        for op in self._ops:
-            op()
-        return [True] * len(self._ops)
+        results = [op() for op in self._ops]
+        return [True if r is None else r for r in results]
+
+    def hgetall(self, name: str) -> FakePipeline:
+        self._ops.append(lambda: dict(self._redis.hashes.get(name, {})))
+        return self
 
 
 class Recorder:

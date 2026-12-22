@@ -18,6 +18,9 @@ so nothing is missed. Then:
   spacecraft's status for a pause, resume or DynamicListMode change, whichever browser or
   client sent the request.
 
+Re-reads run beside the consumer and coalesce per contact, so a slow answer doesn't delay
+the events behind it (TC-41: changes show within 1 s with several contacts active).
+
 The operator's requests sent through passplan-ui apply their answers at once
 (:meth:`Updater.apply_contact`, :meth:`Updater.apply_list`, :meth:`Updater.apply_statuses`).
 """
@@ -97,6 +100,8 @@ class Updater:
         self.loaded = asyncio.Event()
         self.before_load = before_load
         self._task: asyncio.Task[None] | None = None
+        self._jobs: dict[str, asyncio.Task[None]] = {}
+        self._again: set[str] = set()
         self._handlers: dict[str, Callable[[CloudEvent], Awaitable[None]]] = {
             events.TASK_EXECUTE: self._on_execute,
             events.TASK_COMPLETE: self._on_task_complete,
@@ -122,10 +127,11 @@ class Updater:
         self._task = asyncio.create_task(self._load_until_done(), name="ui-load")
 
     async def stop(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
+        for task in [self._task, *self._jobs.values()]:
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
 
     async def check(self) -> bool:
         return self.loaded.is_set()
@@ -194,6 +200,49 @@ class Updater:
         if record is not None:
             await self.store.save_offset(record.topic, record.partition, record.offset)
 
+    # ------------------------------------------------------------------------ re-reads
+
+    def _later(self, key: str, read: Callable[[], Awaitable[None]]) -> None:
+        """Run a re-read from passplan-executive beside the consumer, so that one slow
+        answer doesn't hold up the events behind it. Re-reads of the same thing coalesce:
+        one asked for while it runs runs once more afterwards (it reads the latest state)."""
+        if key in self._jobs:
+            self._again.add(key)
+            return
+
+        async def run() -> None:
+            try:
+                while True:
+                    self._again.discard(key)
+                    try:
+                        await read()
+                    except (ExecutiveError, RedisError, OSError) as exc:
+                        log.warning(
+                            "Event not applied: passplan-executive didn't answer",
+                            extra={
+                                "event.action": actions.VIEW_NOT_LOADED,
+                                "event.outcome": "failure",
+                                "event.reason": str(exc),
+                            },
+                        )
+                    if key not in self._again:
+                        return
+            finally:
+                self._jobs.pop(key, None)
+
+        self._jobs[key] = asyncio.create_task(run(), name=f"ui-read-{key}")
+
+    async def settle(self) -> None:
+        """Wait until every re-read started so far is done (tests)."""
+        while self._jobs:
+            await asyncio.gather(*self._jobs.values(), return_exceptions=True)
+
+    def _contact_later(self, contact_id: str) -> None:
+        self._later(f"contact:{contact_id}", lambda: self.refresh_contact(contact_id))
+
+    def _active_later(self, scid: str) -> None:
+        self._later(f"active:{scid}", lambda: self.refresh_active(scid))
+
     async def refresh_contact(self, contact_id: str, *, notify: bool = True) -> None:
         """Read one contact again from passplan-executive and tell the pages."""
         try:
@@ -251,26 +300,26 @@ class Updater:
         self.hub.send(*names)
 
     async def _on_contact(self, event: CloudEvent) -> None:
-        await self.refresh_contact(event.data_as(ContactExecutionRef).contact_id)
+        self._contact_later(event.data_as(ContactExecutionRef).contact_id)
 
     async def _on_execute(self, event: CloudEvent) -> None:
         execute = event.data_as(TaskExecute)
         found = await self.store.contact_of_execution(execute.scid, execute.contact_execution_id)
         if found is None:
-            await self.refresh_active(execute.scid)
+            self._active_later(execute.scid)
         else:
-            await self.refresh_contact(found)
+            self._contact_later(found)
 
     async def _on_task(self, event: CloudEvent) -> None:
         task = event.data_as(TaskExecution)
         found = await self.store.contact_of_task(task.task_id)
         if found is None:
-            await self.refresh_active(task.scid)
+            self._active_later(task.scid)
         else:
-            await self.refresh_contact(found)
+            self._contact_later(found)
 
     async def _on_task_complete(self, event: CloudEvent) -> None:
-        await self.refresh_contact(event.data_as(TaskComplete).contact_id)
+        self._contact_later(event.data_as(TaskComplete).contact_id)
 
     async def _on_progress(self, event: CloudEvent) -> None:
         if event.type == events.TASK_BEGIN:
@@ -300,11 +349,16 @@ class Updater:
             self.hub.send(f"contact-{signal.contact_id}")
 
     async def _on_schedule(self, event: CloudEvent) -> None:
-        await self.refresh_spacecraft(event.data_as(ContactScheduleUpdate).scid)
+        scid = event.data_as(ContactScheduleUpdate).scid
+        self._later(f"spacecraft:{scid}", lambda: self.refresh_spacecraft(scid))
 
     async def _on_forecast(self, event: CloudEvent) -> None:
+        """passplan-executive sends a forecast after it applied a schedule, so the upcoming
+        list is read again here too (the schedule may reach the UI first). Only an opened
+        (cached) forecast is replaced."""
         update = event.data_as(ForecastUpdate)
-        await self.refresh_spacecraft(update.scid)
+        scid = update.scid
+        self._later(f"spacecraft:{scid}", lambda: self.refresh_spacecraft(scid))
         if await self.store.put_forecast(update.scid, update.to_wire(), only_cached=True):
             self.hub.send(f"forecast-{update.scid}")
 
@@ -314,9 +368,12 @@ class Updater:
     async def _on_operator_action(self, event: CloudEvent) -> None:
         record = event.data_as(OperatorActionRecord)
         if record.contact_id:
-            await self.refresh_contact(record.contact_id)
+            self._contact_later(record.contact_id)
         if record.action in MODE_ACTIONS:
-            await self.apply_statuses(await self.executive.spacecraft())
+            self._later("statuses", self._refresh_statuses)
+
+    async def _refresh_statuses(self) -> None:
+        await self.apply_statuses(await self.executive.spacecraft())
 
     # ------------------------------------------------------------------------ the clock
 

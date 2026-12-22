@@ -68,7 +68,8 @@ services:
         condition: service_healthy
     deploy:
       resources:
-        limits: {cpus: "0.25", memory: 160M}
+        # 0.5: it renders every page and fragment; 0.25 came from kafka (TC-41, 1 s budget)
+        limits: {cpus: "0.5", memory: 160M}
 
   passplan-executive:
     <<: *app
@@ -272,7 +273,8 @@ services:
       retries: 10
     deploy:
       resources:
-        limits: {cpus: "1.0", memory: 640M}
+        # 0.75: steady load at 30x is about 0.3 core; 0.25 went to passplan-ui
+        limits: {cpus: "0.75", memory: 640M}
 
   kafka-init:
     <<: *hardening

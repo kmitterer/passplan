@@ -20,10 +20,13 @@ renamed into place, so passplan-administrator (which reads every 2 s) never sees
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
+import time
 import uuid
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -175,8 +178,37 @@ def remove_procedure(folder: str) -> None:
     target = procedures_dir() / folder
     if not target.exists():
         return
-    trash = _stage() / folder
-    os.replace(target, trash)
+    _take_away(target, _stage() / folder)
+
+
+REMOVE_RETRY_S = 2.0  # real: how long a file lock may hold up a removal before the fallback
+
+
+def _take_away(target: Path, trash: Path) -> None:
+    """Move `target` out of content/ in one rename, then delete it. On Windows a file in it
+    can be locked for a moment (WinError 5, e.g. by a scanner or the bind mount): retry for
+    up to REMOVE_RETRY_S, then delete it in place, and if even that fails leave it and warn.
+    A teardown never fails a run because of this; `zz-test-*` leftovers are swept by the
+    next session's content guard."""
+    deadline = time.monotonic() + REMOVE_RETRY_S
+    while True:
+        try:
+            os.replace(target, trash)
+            break
+        except PermissionError:
+            if time.monotonic() > deadline:
+                if target.is_dir():
+                    shutil.rmtree(target, ignore_errors=True)
+                else:
+                    with contextlib.suppress(OSError):
+                        target.unlink()
+                if target.exists():
+                    warnings.warn(
+                        f"could not remove {target.name} (locked); left in place", stacklevel=2
+                    )
+                shutil.rmtree(trash.parent, ignore_errors=True)
+                return
+            time.sleep(0.1)
     shutil.rmtree(trash.parent, ignore_errors=True)
 
 
@@ -228,9 +260,7 @@ def remove_template(contact_type: str) -> None:
     target = templates_dir() / f"{contact_type}.yaml"
     if not target.exists():
         return
-    trash = _stage() / target.name
-    os.replace(target, trash)
-    shutil.rmtree(trash.parent, ignore_errors=True)
+    _take_away(target, _stage() / target.name)
 
 
 def backup_and_replace(relative: str, text: str) -> None:

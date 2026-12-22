@@ -12,6 +12,11 @@
   tests' own replaces nothing. Each stand-in ends with an empty snapshot ("nothing is
   scheduled", §2.2), so no link is left behind. [assumption, reported: §6.5 doesn't limit
   ground to the scenario's spacecraft]
+  passplan-executive follows these snapshots too (from increment 4). A contact's type is
+  `NO_TEMPLATE` unless the test names one: a type with no template, which
+  passplan-executive rejects with a `template-missing` alert (REQ-004), so it runs nothing
+  for the ground and command-control tests' contacts. The executive's own tests name their
+  templates (support/executive.py).
 - `LoadFiles`: load files the tests write into `data/loads/zz-test-…/` (the folder is
   mounted at `/data/loads` in command-control, §6.1, §10.1).
 
@@ -60,6 +65,9 @@ INITIAL: dict[str, Any] = {
 STORAGE_GROWTH_PER_S = 0.0005  # §6.4 (about 43 a day)
 FRAME_PERIOD_S = 2.0  # §6.4: a frame every 2 s while transmitting
 CONTAINER_LOADS_DIR = "/data/loads"  # §6.1
+# A contact type with no template (never written): passplan-executive rejects such a contact
+# and starts nothing for it (REQ-004).
+NO_TEMPLATE = f"{content.TEST_PREFIX}no-template"
 
 
 def _client(app: str) -> httpx.Client:
@@ -222,10 +230,16 @@ class StandIn:
         self._n = 0
 
     def contact(
-        self, aos: datetime, los: datetime, antenna: str = "SVB-1", contact_type: str = "nominal"
+        self,
+        aos: datetime,
+        los: datetime,
+        antenna: str = "SVB-1",
+        contact_type: str = NO_TEMPLATE,
+        contact_id: str | None = None,
     ) -> Contact:
         self._n += 1
-        return Contact(self.scid, f"C-{self.scid}-{self._n:04d}", antenna, aos, los, contact_type)
+        cid = contact_id or f"C-{self.scid}-{self._n:04d}"
+        return Contact(self.scid, cid, antenna, aos, los, contact_type)
 
     def publish(self, contacts: list[Contact], *, again: dict[str, Any] | None = None) -> dict:
         """Publish a snapshot with these contacts (or exactly the event `again`)."""

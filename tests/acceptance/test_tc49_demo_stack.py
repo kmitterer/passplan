@@ -1,8 +1,8 @@
 """TC-49 (REQ-701), for what exists in increment 1: one `docker compose up` brings every
 container up healthy; total use stays within 4 cores and 8 GB; the memory and image size of
 each container are reported against the targets of design.md §10.1 (at most 128 MB per
-emulator, 3 GB for the whole demo). "Contacts running" needs later increments and is a
-separate test, expected to fail until increment 7.
+emulator, 3 GB for the whole demo). "Contacts running" is a separate test, real from
+increment 4 (passplan-executive runs the scenario's contacts).
 
 Sizes: Docker reports memory in MiB and GiB, so the targets are read as 128 MiB and 3 GiB.
 A clean laptop can't be reproduced by the test; it runs `up` on the stack as it is.
@@ -11,10 +11,12 @@ A clean laptop can't be reproduced by the test; it runs `up` on the stack as it 
 from __future__ import annotations
 
 import time
+from datetime import timedelta
 
 import pytest
 
-from support import compose, config
+from support import compose, config, simtime
+from support import executive as ex
 from support import http as web
 
 pytestmark = [pytest.mark.tc("TC-49"), pytest.mark.req("REQ-701")]
@@ -27,6 +29,7 @@ LAPTOP_MEMORY = 8 * GIB
 LAPTOP_CORES = 4
 UP_TIMEOUT_S = 600.0
 HEALTHY_WAIT_S = 300.0
+ACTIVE_WITHIN_REAL_S = 10.0
 
 EXPECTED_SERVICES = set(config.APPS) | {
     config.KAFKA_SERVICE,
@@ -121,13 +124,17 @@ def test_tc49_memory_cpu_and_image_sizes(stack_ready: None, report: list[str]) -
     assert not problems, "\n".join(problems)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="increment 7: contacts run from increment 4 on; TC-49 in full"
-)
-def test_tc49_contacts_running(stack_ready: None) -> None:
-    with web.client("passplan-executive") as c:
-        resp = c.get("/v1/contacts", params={"view": "active"})
-    assert resp.status_code == 200, f"GET /v1/contacts?view=active: HTTP {resp.status_code}"
-    body = resp.json()
-    contacts = body if isinstance(body, list) else body.get("contacts", body.get("items", []))
-    assert contacts, "no active contact"
+def test_tc49_contacts_running(restore_clock: tuple[float, bool]) -> None:
+    """From increment 4 passplan-executive runs the scenario's contacts. "Contacts running":
+    it has upcoming contacts, and one is active now or once the clock reaches the earliest
+    upcoming `start_at` (AOS - 2 min)."""
+    upcoming = ex.contacts("upcoming")
+    assert upcoming, "passplan-executive has no upcoming contact"
+    if not ex.contacts("active"):
+        first = min(simtime.parse(str(c["start_at"])) for c in upcoming)
+        simtime.advance_to(first + timedelta(seconds=10), then_speed=10)
+        deadline = time.monotonic() + ACTIVE_WITHIN_REAL_S
+        while not ex.contacts("active") and time.monotonic() < deadline:
+            time.sleep(0.5)
+    active = ex.contacts("active")
+    assert active, "no active contact, even after the earliest upcoming start_at"

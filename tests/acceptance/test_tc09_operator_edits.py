@@ -26,7 +26,7 @@ No bound is given for publishing a list after an edit; 5 s (real) is used, as fo
 changes (REQ-007).
 
 "Arguments reach command-control unchanged" needs passplan-executive to start the activity
-(increment 4), so that test is `xfail(strict=True)`.
+(increment 4): the last test runs the spacecraft's next contact for it.
 """
 
 from __future__ import annotations
@@ -37,7 +37,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from support import admin, checks, config, content, kafka, lists, names, simtime, standins
+from support import admin, cc, checks, config, content, kafka, lists, names, simtime, standins
+from support import executive as ex
 from support import http as web
 
 pytestmark = [pytest.mark.tc("TC-09"), pytest.mark.req("REQ-005", "REQ-103", "REQ-105")]
@@ -239,39 +240,54 @@ def test_tc09_operator_edits_publish_the_whole_list_and_activity_remove(
 # passplan-executive selects the dynamic activity in the next contact's dynamic window
 # (automated mode) and sends `passplan.task.execute.v1` (event-catalog.md §2.2), which
 # command-control consumes, with `arguments{}` and `activity_id`. The test runs the clock at
-# 30x up to 5 min real for the next contact of the spacecraft. In increment 2 it fails at its
-# first request (passplan-executive has no contacts).
+# 30x, up to 5 min real, to the next contact of the spacecraft (passplan-executive's
+# upcoming view, design.md §2.3), and reads the arguments both in the `task.execute` and in
+# command-control's record of the execution (`GET /v1/executions/{id}`, design.md §6.3).
 
 MAX_REAL_WAIT_S = 300.0
+HEATER_OFF = {"state": "off"}
 
 
-@pytest.mark.xfail(strict=True, reason="increment 4: passplan-executive runs dynamic activities")
 def test_tc09_arguments_reach_command_control_unchanged(
     stack_ready: None, list_cleanup: list[tuple[str, str]], restore_clock
 ) -> None:
-    with web.client(names.EXECUTIVE) as c:
-        resp = c.get("/v1/contacts", params={"view": "upcoming", "scid": SCID})
-    assert resp.status_code == 200, f"passplan-executive upcoming contacts: HTTP {resp.status_code}"
-    upcoming = admin.collection(resp.json(), "contacts")
-    assert upcoming, f"no upcoming contact for {SCID}"
-    first_aos = min(simtime.parse(c["aos"]) for c in upcoming)
-    window_opens = first_aos + timedelta(seconds=60)
+    upcoming = ex.contacts("upcoming", SCID)
+    assert upcoming, f"passplan-executive has no upcoming contact for {SCID}"
+    first_aos = min(simtime.parse(str(c["aos"])) for c in upcoming)
+    window_opens = first_aos + timedelta(seconds=60)  # the demo templates' window start
     real_wait = (window_opens - simtime.now()).total_seconds() / config.MAX_SPEED + 60
     assert real_wait <= MAX_REAL_WAIT_S, f"next contact of {SCID} is {real_wait:.0f} s real away"
 
     with kafka.Tap(names.TASK_TOPIC) as tap:
-        resp = admin.add(SCID, "set-heater", {"state": "off"}, position=0, reason="TC-09")
+        resp = admin.add(SCID, "set-heater", HEATER_OFF, position=0, reason="TC-09")
         assert resp.status_code == 201, f"add: HTTP {resp.status_code}"
         added = resp.json()["activity_id"]
         list_cleanup.append((SCID, added))
         simtime.set_speed(config.MAX_SPEED)
-        deadline = time.monotonic() + real_wait
         rec = tap.first(
             lambda r: r.type == names.TASK_EXECUTE and r.data.get("activity_id") == added,
-            max(deadline - time.monotonic(), 1.0),
+            real_wait,
         )
     assert rec is not None, f"no task.execute for {added} by the end of the next dynamic window"
-    assert rec.data.get("procedure_id") == "set-heater"
-    assert checks.exactly_equal(rec.data.get("arguments"), {"state": "off"}), (
-        f"task.execute arguments {rec.data.get('arguments')!r}, the list had {{'state': 'off'}}"
-    )
+    problems: list[str] = []
+    if rec.data.get("procedure_id") != "set-heater":
+        problems.append(f"task.execute procedure {rec.data.get('procedure_id')!r}")
+    if not checks.exactly_equal(rec.data.get("arguments"), HEATER_OFF):
+        problems.append(
+            f"task.execute arguments {rec.data.get('arguments')!r}, the list had {HEATER_OFF}"
+        )
+    execution_id = str(rec.data.get("execution_id"))
+    deadline = time.monotonic() + PUBLISHED_WITHIN_S
+    while True:
+        got = cc.get_execution(execution_id)
+        if got.status_code == 200 or time.monotonic() > deadline:
+            break
+        time.sleep(0.2)
+    if got.status_code != 200:
+        problems.append(f"command-control GET /v1/executions/{execution_id}: {got.status_code}")
+    elif not checks.exactly_equal(got.json().get("arguments"), HEATER_OFF):
+        problems.append(
+            f"command-control's execution has arguments {got.json().get('arguments')!r}, "
+            f"the list had {HEATER_OFF}"
+        )
+    assert not problems, "\n".join(problems)

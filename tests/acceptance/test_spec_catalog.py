@@ -26,12 +26,13 @@ from support import http as web
 WITHIN_S = 5.0  # real, TC-06
 QUIET_S = 6.0  # three of passplan-administrator's 2 s reads
 
-# design.md §6.2: procedure -> (scope, expected_duration_s, hazardous, constraints)
+# design.md §6.2 (§4.8: tx-on has no constraint, health-check has battery_soc >= 20):
+# procedure -> (scope, expected_duration_s, hazardous, constraints)
 DEMO_PROCEDURES: dict[str, tuple[str, int, bool, list[str]]] = {
     "gep-check": ("ground", 10, False, []),
-    "tx-on": ("spacecraft", 20, False, ["battery_soc >= 20"]),
+    "tx-on": ("spacecraft", 20, False, []),
     "no-operation": ("spacecraft", 10, False, []),
-    "health-check": ("spacecraft", 20, False, []),
+    "health-check": ("spacecraft", 20, False, ["battery_soc >= 20"]),
     "tx-off": ("spacecraft", 15, False, []),
     "archive-telemetry": ("ground", 20, False, []),
     "spc-load": ("spacecraft", 60, False, ["battery_soc >= 30"]),

@@ -262,10 +262,12 @@ async def test_a_contact_event_rereads_the_contact_and_names_its_fragment(rig: R
     rig.executive.add(contact("C1"))
     ref = {"scid": "SC-1", "contact_execution_id": "ce-C1", "contact_id": "C1"}
     await rig.updater.handle(event(events.CONTACT_START, ref), None)
+    await rig.updater.settle()
     assert {"contact-C1", "contacts-active", "header"} <= set(rig.sent)
     rig.sent.clear()
     rig.executive.add(contact("C1", held=True))
     await rig.updater.handle(event(events.CONTACT_HOLD, ref), None)
+    await rig.updater.settle()
     assert "contact-C1" in rig.sent
     assert "contacts-active" not in rig.sent
     assert (await rig.store.contact("C1") or {})["held"] is True
@@ -276,6 +278,7 @@ async def test_task_events_find_their_contact(rig: Rig) -> None:
     rig.executive.add(contact("C1"))
     ref = {"scid": "SC-1", "contact_execution_id": "ce-C1", "contact_id": "C1"}
     await rig.updater.handle(event(events.CONTACT_START, ref), None)
+    await rig.updater.settle()
     rig.executive.add(contact("C1", tasks=[task("T1", "a1", state="starting")]))
     execute = {
         "scid": "SC-1",
@@ -288,14 +291,17 @@ async def test_task_events_find_their_contact(rig: Rig) -> None:
     }
     rig.sent.clear()
     await rig.updater.handle(event(events.TASK_EXECUTE, execute), None)
+    await rig.updater.settle()
     assert "contact-C1" in rig.sent
 
     rig.sent.clear()
     begin = {"scid": "SC-1", "task_id": "T1", "execution_id": "T1-x1", "step_count": 3}
     await rig.updater.handle(event(events.TASK_BEGIN, begin), None)
+    await rig.updater.settle()
     assert rig.sent == ["contact-C1"]
     advance = {**begin, "step": 1}
     await rig.updater.handle(event(events.TASK_ADVANCE, advance), None)
+    await rig.updater.settle()
     stored = await rig.store.contact("C1")
     assert stored is not None
     assert (stored["tasks"][0]["step"], stored["tasks"][0]["step_count"]) == (1, 3)
@@ -310,8 +316,45 @@ async def test_task_events_find_their_contact(rig: Rig) -> None:
         "waiting_for": "advance",
     }
     await rig.updater.handle(event(events.TASK_STALL, stall), None)
+    await rig.updater.settle()
     assert "contact-C1" in rig.sent
     assert (await rig.store.contact("C1") or {})["tasks"][0]["stalled"] is True
+
+
+@pytest.mark.req("REQ-053")
+@pytest.mark.tc("TC-41")
+async def test_reads_run_beside_the_consumer_and_coalesce(rig: Rig) -> None:
+    """A slow passplan-executive doesn't hold up the events behind a re-read, and a burst
+    of events about one contact reads it at most twice."""
+    await rig.updater.load()
+    rig.executive.add(contact("C1"))
+    gate = asyncio.Event()
+    reads = 0
+    real = rig.executive.contact
+
+    async def slow(contact_id: str, *, user: Mapping[str, str] | None = None) -> dict[str, Any]:
+        nonlocal reads
+        reads += 1
+        await gate.wait()
+        return await real(contact_id, user=user)
+
+    rig.executive.contact = slow  # type: ignore[method-assign]
+    ref = {"scid": "SC-1", "contact_execution_id": "ce-C1", "contact_id": "C1"}
+    for kind in (events.CONTACT_START, events.CONTACT_HOLD, events.CONTACT_RESUME):
+        await asyncio.wait_for(rig.updater.handle(event(kind, ref), None), 0.1)
+    alert = {
+        "scid": "SC-1",
+        "alert_id": "A9",
+        "code": "contact-rejected",
+        "severity": "info",
+        "message": "m",
+    }
+    await asyncio.wait_for(rig.updater.handle(event(events.ALERT_RAISE, alert), None), 0.1)
+    assert "alerts" in rig.sent
+    gate.set()
+    await rig.updater.settle()
+    assert 1 <= reads <= 2
+    assert "contact-C1" in rig.sent
 
 
 async def test_progress_before_the_execute_reaches_the_ui(rig: Rig) -> None:
@@ -319,6 +362,7 @@ async def test_progress_before_the_execute_reaches_the_ui(rig: Rig) -> None:
     rig.executive.add(contact("C1", tasks=[task("T1", "a1", state="starting")]))
     begin = {"scid": "SC-1", "task_id": "T1", "execution_id": "T1-x1", "step_count": 3}
     await rig.updater.handle(event(events.TASK_BEGIN, begin), None)
+    await rig.updater.settle()
     stored = await rig.store.contact("C1")
     assert stored is not None
     assert stored["tasks"][0]["step_count"] == 3
@@ -334,6 +378,7 @@ async def test_an_alert_is_kept_and_named(rig: Rig) -> None:
         "message": "rejected",
     }
     await rig.updater.handle(event(events.ALERT_RAISE, alert, 30), None)
+    await rig.updater.settle()
     stored = await rig.store.alerts()
     assert stored[0]["alert_id"] == "A1"
     assert stored[0]["raised_at"] == at(30)
@@ -344,10 +389,12 @@ async def test_a_forecast_event_updates_only_a_cached_forecast(rig: Rig) -> None
     await rig.updater.load()
     body = {"scid": "SC-1", "computed_at": at(0), "contacts": []}
     await rig.updater.handle(event(events.FORECAST_UPDATE, body), None)
+    await rig.updater.settle()
     assert await rig.store.forecast("SC-1") is None
     assert "forecast-SC-1" not in rig.sent
     await rig.store.put_forecast("SC-1", body, only_cached=False)
     await rig.updater.handle(event(events.FORECAST_UPDATE, {**body, "computed_at": at(9)}), None)
+    await rig.updater.settle()
     assert (await rig.store.forecast("SC-1") or {})["computed_at"] == at(9)
     assert "forecast-SC-1" in rig.sent
 
@@ -357,6 +404,7 @@ async def test_a_ground_signal_and_a_dynamic_list_are_stored(rig: Rig) -> None:
     await rig.store.put_contact(contact("C1"))
     signal = {"scid": "SC-1", "contact_id": "C1", "antenna": "ANT-1", "time": at(101)}
     await rig.updater.handle(event(events.SIGNAL_ACQUIRE, signal), None)
+    await rig.updater.settle()
     assert (await rig.store.contact("C1") or {})["ground_aos"] == at(101)
     listed = {
         "scid": "SC-9",
@@ -372,6 +420,7 @@ async def test_a_ground_signal_and_a_dynamic_list_are_stored(rig: Rig) -> None:
         ],
     }
     await rig.updater.handle(event(events.DYNAMIC_LIST_UPDATE, listed), None)
+    await rig.updater.settle()
     assert (await rig.store.dynamic_list("SC-9") or {})["list_version"] == 4
     assert "spacecraft-SC-9" in rig.sent
 
@@ -1154,12 +1203,14 @@ async def test_operator_actions_and_approvals_reread_what_they_changed(rig: Rig)
     await rig.updater.handle(
         event(events.OPERATOR_ACTION_RECORD, {**record, "contact_id": "C1"}), None
     )
+    await rig.updater.settle()
     assert (await rig.store.contact("C1") or {})["held"] is True
     assert "contact-C1" in rig.sent
     rig.executive.fleet = [{**status("SC-1"), "passplan_mode": "paused"}]
     rig.sent.clear()
     pause = {**record, "action": "passplan.pause", "selection_id": "S1"}
     await rig.updater.handle(event(events.OPERATOR_ACTION_RECORD, pause), None)
+    await rig.updater.settle()
     assert (await rig.store.status("SC-1") or {})["passplan_mode"] == "paused"
     assert {"spacecraft-SC-1", "spacecraft-list"} <= set(rig.sent)
     rig.executive.add(contact("C1", activities=[{"activity_id": "t1", "approval": "requested"}]))
@@ -1173,6 +1224,7 @@ async def test_operator_actions_and_approvals_reread_what_they_changed(rig: Rig)
         "deadline": at(60),
     }
     await rig.updater.handle(event(events.APPROVAL_REQUEST, request), None)
+    await rig.updater.settle()
     assert (await rig.store.contact("C1") or {})["activities"][0]["approval"] == "requested"
 
 
