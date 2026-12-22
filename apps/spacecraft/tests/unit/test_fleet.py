@@ -97,7 +97,8 @@ async def test_new_vehicles_are_created_and_saved() -> None:
     assert recorder.sent == []
 
 
-async def test_telecommand_effect_frames_and_offset() -> None:
+async def test_telecommand_effect_frames_and_offset(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO")
     clock, wall = clock_at(T0)
     redis, recorder = FakeRedis(), Recorder()
     fleet = make_fleet(clock, redis, recorder)
@@ -121,7 +122,11 @@ async def test_telecommand_effect_frames_and_offset() -> None:
         await until(lambda: len(frames(recorder)) == 2)
         await fleet.handle(uplink("BOGUS", "c-2"), record(42))
         _, last = frames(recorder)[-1]
-        assert [(a.command_id, a.reason) for a in last.acks] == [("c-2", "unknown command")]
+        assert [(a.command_id, a.reason) for a in last.acks] == [("c-2", "unknown-command")]
+        rejected = [
+            r for r in caplog.records if getattr(r, "event.action", "") == "command-rejected"
+        ]
+        assert [getattr(r, "event.reason") for r in rejected] == ["unknown-command"]
     finally:
         runner.cancel()
 

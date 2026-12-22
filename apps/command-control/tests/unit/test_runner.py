@@ -378,10 +378,10 @@ async def test_rejected_command() -> None:
     h = await started({"p": script("await ctx.send('FOO_BAR')")})
     await h.execute("p")
     await until(lambda: len(h.uplinked()) == 1)
-    h.ack("rejected", "unknown command")
+    h.ack("rejected", "unknown-command")
     await settle()
     finish = h.finish()
-    assert (finish.failed_step, finish.message) == (1, "command rejected: unknown command")
+    assert (finish.failed_step, finish.message) == (1, "command rejected: unknown-command")
     await h.stop()
 
 

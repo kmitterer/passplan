@@ -45,8 +45,8 @@ EFFECT_DELAY_S: dict[str, float] = {
 }
 """Commands whose effect comes after a delay (simulated seconds)."""
 
-UNKNOWN_COMMAND = "unknown command"
-WRONG_PARAMS = "missing or wrong params"
+UNKNOWN_COMMAND = "unknown-command"
+BAD_PARAMS = "bad-params"
 
 
 def _is_int(value: object) -> bool:
@@ -81,7 +81,7 @@ def check_command(command: str, params: dict[str, Any]) -> str | None:
             )
         case _:
             return UNKNOWN_COMMAND
-    return None if ok else WRONG_PARAMS
+    return None if ok else BAD_PARAMS
 
 
 @dataclass

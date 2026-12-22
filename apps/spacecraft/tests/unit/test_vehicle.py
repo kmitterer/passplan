@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from contracts import Telecommand
-from spacecraft.vehicle import UNKNOWN_COMMAND, WRONG_PARAMS, Vehicle, check_command
+from spacecraft.vehicle import BAD_PARAMS, UNKNOWN_COMMAND, Vehicle, check_command
 
 T0 = datetime(2027, 1, 4, 0, 10, tzinfo=UTC)
 
@@ -41,24 +41,24 @@ class TestCommandTable:
             ("THRUSTER_BURN", {}, None),
             ("SET_HEATER", {"state": "on"}, None),
             ("SET_HEATER", {"state": "off"}, None),
-            ("SET_HEATER", {"state": "warm"}, WRONG_PARAMS),
-            ("SET_HEATER", {}, WRONG_PARAMS),
-            ("NOOP", {"x": 1}, WRONG_PARAMS),
+            ("SET_HEATER", {"state": "warm"}, BAD_PARAMS),
+            ("SET_HEATER", {}, BAD_PARAMS),
+            ("NOOP", {"x": 1}, BAD_PARAMS),
             (
                 "LOAD_SPC",
                 {"load_date": "2027-01-05", "schedule_version": 2, "contact_count": 7},
                 None,
             ),
-            ("LOAD_SPC", {"load_date": "2027-01-05", "schedule_version": 2}, WRONG_PARAMS),
+            ("LOAD_SPC", {"load_date": "2027-01-05", "schedule_version": 2}, BAD_PARAMS),
             (
                 "LOAD_SPC",
                 {"load_date": "tomorrow", "schedule_version": 2, "contact_count": 7},
-                WRONG_PARAMS,
+                BAD_PARAMS,
             ),
             (
                 "LOAD_SPC",
                 {"load_date": "2027-01-05", "schedule_version": True, "contact_count": 7},
-                WRONG_PARAMS,
+                BAD_PARAMS,
             ),
             ("SELF_DESTRUCT", {}, UNKNOWN_COMMAND),
         ],
