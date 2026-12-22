@@ -1015,15 +1015,13 @@ by version with their SHA-256 in a comment, from the projects' official releases
 - **Healthchecks** request `/readyz` with bash's `/dev/tcp` and pass only on 200. A Python
   process every 10 s cost about 0.3 s of CPU inside the container's quota and delayed
   spacecraft frames by up to 100 ms (#18).
-- **CPU limits** add up to at most 4 cores (REQ-701). spacecraft has 0.5 (its frame bursts are throttled at
-  0.25) and postgres 0.25 (it uses under 5% of a core until passplan-executive stores
-  state; measure it again from increment 4). From increment 5 passplan-ui has 0.5 (at 0.25 its
-  updates to `/` came later than 1 s with three contacts active) and kafka 0.75 (about 0.26
-  core in use at 30x). Also from increment 5 ground has 0.5 (at 0.25 it was throttled in about
-  5% of CFS periods at 30x, about 100 ms each, which made telemetry stale and failed TC-11,
-  #26); sim-clock 0.1 and mission-planning 0.15 give up the difference (they use about 0.002
-  and 0.05 to 0.09 core). command-control, redis and passplan-administrator stay at 0.25; they
-  are still throttled at times at 30x (see the build log, D-24).
+- **CPU limits** are caps against a runaway container, not a budget: 1.0 core for each
+  application and emulator, 1.5 for kafka, 1.0 for postgres and 0.5 for redis. REQ-701's
+  4 cores apply to total use, which TC-49 measures (about 1.5 cores at 30x). Until increment 5
+  the limits added up to 4 cores, with 0.1 to 0.75 per container. Small CFS quotas throttled
+  bursty, multi-threaded services for about 100 ms at a time even at under 1% average use:
+  ground made telemetry stale and failed TC-11 at 30x (#26), and sim-clock answered
+  `GET /v1/clock` after 2 s (#27). See the build log, D-24 and D-25.
 - **Mounts:** `content/` read-only into passplan-administrator, mission-planning and
   sim-clock (scenarios); `data/loads/` read-write into mission-planning and read-only into
   command-control, at the same path (ADR 0010).
