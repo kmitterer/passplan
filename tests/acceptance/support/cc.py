@@ -35,6 +35,7 @@ UNWIND_REAL_S = 2.0  # §6.3: command-control waits at most 2 s (real) for a scr
 # Not in the spec: the time a cancel and its finish spend in Kafka and in command-control's
 # consumer, on top of the 2 s unwind limit. [assumption, reported]
 MESSAGE_ALLOWANCE_REAL_S = 1.0
+RF_ROUND_TRIP_REAL_S = 0.3  # §6.6 (#16): the RF round trip stays under 300 ms real
 VERIFY_LIMIT_SIM_S = 30.0  # §6.3: a command is verified within 30 s
 PROMPT_TEXT_MAX = 500
 LOG_ENTRIES_MAX = 50
@@ -159,6 +160,24 @@ def uplinks(t: kafka.Tap, exe: Execution) -> list[kafka.Record]:
         ),
         key=lambda r: (r.partition, r.offset),
     )
+
+
+def round_trip_s(t: kafka.Tap, exe: Execution) -> float | None:
+    """The RF round trip of an execution whose step 1 is a send acknowledged at once (§6.6,
+    #16), in real seconds, from the Kafka timestamps command-control gives its records: from
+    its uplink to the first task event after it (the step's `task.advance`, or the
+    `task.finish` of a rejected step). Both are stamped by command-control, so the test's own
+    consumer latency doesn't count. `None` without an uplink or a later event."""
+    ups = uplinks(t, exe)
+    if not ups:
+        return None
+    sent = ups[0].timestamp_ms
+    after = sorted(
+        r.timestamp_ms
+        for r in events(t, exe)
+        if r.type in (names.TASK_ADVANCE, names.TASK_FINISH) and r.timestamp_ms >= sent
+    )
+    return (after[0] - sent) / 1000 if after else None
 
 
 def wait_finish(t: kafka.Tap, exe: Execution, timeout_s: float) -> kafka.Record | None:

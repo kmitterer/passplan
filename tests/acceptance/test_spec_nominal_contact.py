@@ -16,7 +16,9 @@ At 10x, 60x and while the speed changes (never above 60x), it checks:
   `spacecraft-state.report` per forwarded frame;
 - `signal.acquire` at AOS and `signal.lose` at LOS, once each; `GET /v1/links` shows the
   contact mid-way;
-- after LOS, `wait_for` on telemetry fails: no frame is sampled after the step began.
+- after LOS, `wait_for` on telemetry fails: no frame is sampled after the step began;
+- the RF round trip of `no-operation`'s NOOP and `tx-off`'s TX_OFF, from command-control's
+  uplink to its next task event, is under 300 ms real (§6.6, #16), at every speed.
 """
 
 from __future__ import annotations
@@ -36,6 +38,8 @@ pytestmark = [pytest.mark.spec("design §6.3")]
 TOL = cc.TOL_SIM_S
 CHANGING = [10, 60, 4, 30]
 STORAGE_LIMIT = 95  # §6.2: health-check's `storage_used_pct < 95`
+# Their step 1 is a command the spacecraft acknowledges at once (the transmitter is on).
+ROUND_TRIP_ACTIVITIES = ("no-operation", "tx-off")
 
 
 @dataclass(frozen=True)
@@ -166,6 +170,14 @@ def _activity_problems(
         ]
         if not recs:
             continue
+        if a.activity_id in ROUND_TRIP_ACTIVITIES:
+            rt = cc.round_trip_s(t, exe)
+            if rt is None or rt >= cc.RF_ROUND_TRIP_REAL_S:
+                p.append(
+                    f"{a.activity_id}: RF round trip "
+                    f"{'not measured' if rt is None else f'{rt * 1000:.0f} ms'} (real), "
+                    f"expected under {cc.RF_ROUND_TRIP_REAL_S * 1000:.0f} ms (§6.6)"
+                )
         begun = (cc.sim_time(recs[0]) - at).total_seconds()
         if begun < -TOL:
             p.append(f"{a.activity_id}: began {-begun:.1f} s before its time")

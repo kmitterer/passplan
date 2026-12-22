@@ -9,8 +9,10 @@ command-control's telemetry reports (§6.3 "Telemetry").
 - No frames while the transmitter is off.
 - In a real contact, through command-control and ground: a command with the transmitter off
   is not verified; then the command table (TX_ON, NOOP, SET_HEATER, DUMP, THRUSTER_BURN,
-  LOAD_SPC, TX_OFF) with each effect's timing, rejections (`command rejected: <reason>`),
-  `command_count`, acks in the next frame, frames every 2 s, frame_seq, and one
+  LOAD_SPC, TX_OFF) with each effect's timing, rejections (`command rejected: <code>`),
+  `command_count`, acks in the next frame, frames every 2 s, frame_seq, a DUMP that ends at
+  once with the transmitter off and when storage reaches 0, the RF round trip under 300 ms
+  real (§6.6), and one
   `spacecraft-state.report` per forwarded frame with the frame's values; `wait_for` never
   verified by a frame sampled before the step began.
 
@@ -33,8 +35,10 @@ from support import cc, kafka, names, planning, procs, rf, simtime
 pytestmark = [pytest.mark.spec("design §6.4")]
 
 TOL = cc.TOL_SIM_S
-REJECTED = re.compile(r"^command rejected: \S.*$")
-UNKNOWN_COMMAND = re.compile(r"^command rejected: unknown command$")
+# §6.6 (#15): rejection reasons are short codes, and the step message carries them.
+UNKNOWN_COMMAND = "unknown-command"
+BAD_PARAMS = "bad-params"
+STORAGE_GROWTH = rf.STORAGE_GROWTH_PER_S
 NOT_VERIFIED = "command not verified within 30 s"
 UNKNOWN_SCID = "zz-test-no-such-vehicle"
 
@@ -237,6 +241,11 @@ class Pass:
     def __init__(self, t: kafka.Tap, scid: str, cc_procs: procs.Procedures) -> None:
         self.t, self.scid, self.procs = t, scid, cc_procs
         self.problems: list[str] = []
+        self.round_trips: list[tuple[str, float | None]] = []
+
+    def round_trip(self, exe: cc.Execution, what: str) -> None:
+        """Keep the RF round trip of a send the spacecraft acknowledges at once (§6.6)."""
+        self.round_trips.append((what, cc.round_trip_s(self.t, exe)))
 
     def run(
         self, case: str, args: dict[str, Any], within_sim_s: float = 60
@@ -254,15 +263,19 @@ class Pass:
         *,
         then: str | None = None,
         timeout_s: float = 10,
+        at_once: bool = True,
     ) -> tuple[str | None, kafka.Record | None, list[kafka.Record]]:
         """Send one command; returns its command_id, the frame that acknowledged it, and the
-        execution's events."""
+        execution's events. `at_once`: the transmitter is on, so the ack comes at once and
+        the RF round trip is kept."""
         args: dict[str, Any] = {"command": command, "params": json.dumps(params or {})}
         case = "send-one"
         if then is not None:
             case = "send-wait"
             args |= {"condition": then, "timeout_s": timeout_s}
-        _, recs, ups = self.run(case, args, 40 + timeout_s)
+        exe, recs, ups = self.run(case, args, 40 + timeout_s)
+        if at_once:
+            self.round_trip(exe, command)
         if len(ups) != 1:
             self.problems.append(f"{command}: {len(ups)} uplinks")
             return None, None, recs
@@ -345,6 +358,16 @@ def test_spec_command_table_in_a_real_contact(
             p.problems.append("the sequence ran past LOS: its later checks don't hold")
         _wait_sim(4)
         p.problems += _frame_and_report_problems(t, c)
+    slow = [
+        f"{what} {'not measured' if rt is None else f'{rt * 1000:.0f} ms'}"
+        for what, rt in p.round_trips
+        if rt is None or rt >= cc.RF_ROUND_TRIP_REAL_S
+    ]
+    if slow:
+        p.problems.append(
+            f"RF round trip (real) not under {cc.RF_ROUND_TRIP_REAL_S * 1000:.0f} ms "
+            f"(§6.6, #16): {', '.join(slow)}"
+        )
     assert not p.problems, "\n".join(p.problems)
 
 
@@ -352,20 +375,44 @@ def _sequence(p: Pass, c: rf.Contact, start: dict[str, Any], load_files: rf.Load
     scid = c.scid
     count = start["command_count"]
 
-    # 1. NOOP with the transmitter off: no frame, so not verified, 30 s after the uplink.
-    _, recs, ups = p.run("send-one", {"command": "NOOP"})
-    if not recs or recs[-1].data.get("message") != NOT_VERIFIED:
-        p.problems.append(f"NOOP, transmitter off: {recs[-1].data if recs else 'no events'}")
-    elif ups:
-        at = cc.gap_s(ups[0], recs[-1])
-        if abs(at - 30) > TOL:
-            p.problems.append(f"NOOP, transmitter off: failed {at:.1f} s after the uplink")
+    # 1. NOOP and DUMP at once, with the transmitter off: no frame, so neither is verified,
+    # 30 s after the uplink. A DUMP received with the transmitter off ends at once (§6.6,
+    # #11): storage keeps growing 0.0005 per second.
+    rf.set_telemetry(scid, {"storage_used_pct": 50})
+    storage0, at0 = rf.vehicle(scid).get("storage_used_pct"), simtime.now()
+    sends = {
+        command: cc.Execution(scid, p.procs["send-one"], arguments={"command": command})
+        for command in ("NOOP", "DUMP")
+    }
+    for exe in sends.values():
+        cc.execute(exe)
+    for command, exe in sends.items():
+        if cc.wait_finish(p.t, exe, simtime.real_s(60)) is None:
+            p.problems.append(f"{command}, transmitter off: no task.finish")
+        recs, ups = cc.events(p.t, exe), cc.uplinks(p.t, exe)
+        if not recs or recs[-1].data.get("message") != NOT_VERIFIED:
+            p.problems.append(
+                f"{command}, transmitter off: {recs[-1].data if recs else 'no events'}"
+            )
+        elif ups:
+            at = cc.gap_s(ups[0], recs[-1])
+            if abs(at - 30) > TOL:
+                p.problems.append(f"{command}, transmitter off: failed {at:.1f} s after the uplink")
     if p.frames():
         p.problems.append("frames with the transmitter off")
-    count += 1  # accepted (it arrived), just never acknowledged in a frame
+    count += 2  # accepted (they arrived), just never acknowledged in a frame
+    storage1, at1 = rf.vehicle(scid).get("storage_used_pct"), simtime.now()
+    if isinstance(storage0, (int, float)) and isinstance(storage1, (int, float)):
+        dt = (at1 - at0).total_seconds()
+        want = storage0 + STORAGE_GROWTH * dt
+        if abs(storage1 - want) > STORAGE_GROWTH * TOL + 0.0002:
+            p.problems.append(
+                f"DUMP with the transmitter off: storage {storage0} -> {storage1} in {dt:.1f} s,"
+                f" expected about {want:.4f} (the dump ends at once, storage grows)"
+            )
 
     # 2. TX_ON: tx_state on after 5 s; frames start; its ack is in the first frame.
-    cid, frame, recs = p.send("TX_ON", then='tx_state == "on"', timeout_s=20)
+    cid, frame, recs = p.send("TX_ON", then='tx_state == "on"', timeout_s=20, at_once=False)
     p.check_pass(recs, "TX_ON")
     fwd = p.t.records(
         lambda r: r.topic == names.SPACE_UPLINK_TOPIC and r.data.get("command_id") == cid
@@ -404,21 +451,23 @@ def _sequence(p: Pass, c: rf.Contact, start: dict[str, Any], load_files: rf.Load
             )
 
     # 4. Rejections: wrong params, missing params, a well-formed command the spacecraft
-    # doesn't know (uplinked, `command rejected: unknown command`, §6.6). Each step fails
-    # `command rejected: <reason>`; the ack says rejected with a reason; command_count unchanged.
-    for command, params in (
-        ("SET_HEATER", {"state": "warm"}),
-        ("SET_HEATER", {}),
-        ("ZZ_TEST_BOGUS", {}),
+    # doesn't know (uplinked, §6.6). The ack says rejected with the reason code, `bad-params`
+    # or `unknown-command` (#15); the step fails `command rejected: <code>`; command_count
+    # unchanged. A rejection is acknowledged at once too: its round trip counts.
+    for command, params, reason in (
+        ("SET_HEATER", {"state": "warm"}, BAD_PARAMS),
+        ("SET_HEATER", {}, BAD_PARAMS),
+        ("ZZ_TEST_BOGUS", {}, UNKNOWN_COMMAND),
     ):
         cid, frame, recs = p.send(command, params)
         msg = recs[-1].data.get("message") if recs else None
-        want = UNKNOWN_COMMAND if command == "ZZ_TEST_BOGUS" else REJECTED
-        if not isinstance(msg, str) or not want.match(msg):
-            p.problems.append(f"{command} {params}: message {msg!r}")
+        if msg != f"command rejected: {reason}":
+            p.problems.append(
+                f"{command} {params}: message {msg!r}, expected 'command rejected: {reason}'"
+            )
         ack = p.ack(cid)
-        if ack and (ack.get("result") != "rejected" or not ack.get("reason")):
-            p.problems.append(f"{command} {params}: ack {ack}")
+        if ack and (ack.get("result") != "rejected" or ack.get("reason") != reason):
+            p.problems.append(f"{command} {params}: ack {ack}, expected rejected, {reason}")
         if frame is not None and rf.frame_values(frame).get("command_count") != count:
             p.problems.append(f"{command} {params}: command_count changed on a rejection")
 
@@ -444,6 +493,14 @@ def _sequence(p: Pass, c: rf.Contact, start: dict[str, Any], load_files: rf.Load
                 if abs(v - want) > TOL * 1.0:  # 2 s (simulated) at 1 % per second
                     p.problems.append(f"DUMP: storage {v} at {dt:.1f} s, expected about {want:.1f}")
         p.value_change("storage_used_pct", 0, t0, 10, "DUMP")
+    zeros = [
+        f
+        for f in p.frames()
+        if frame is not None
+        and cc.sim_time(f) >= cc.sim_time(frame)
+        and rf.frame_values(f).get("storage_used_pct") == 0
+    ]
+    dump_done = cc.sim_time(zeros[0]) if zeros else None
 
     # 7. THRUSTER_BURN twice, 20 s apart, with LOAD_SPC alongside: burn_complete false at
     # once; the second burn restarts the timer, so true 60 s after it, with battery_soc 10
@@ -464,7 +521,8 @@ def _sequence(p: Pass, c: rf.Contact, start: dict[str, Any], load_files: rf.Load
     version = max(1, int(start.get("schedule_version") or 0)) + 1
     load_date = simtime.fmt(simtime.now())[:10]
     path = load_files.write(f"{load_date}.json", rf.load_file(scid, load_date, version, [c]))
-    _, recs, ups = p.run("load-spc", {"loadfile": path, "schedule_version": version})
+    load_exe, recs, ups = p.run("load-spc", {"loadfile": path, "schedule_version": version})
+    p.round_trip(load_exe, "LOAD_SPC")
     p.check_pass(recs, "LOAD_SPC")
     count += 1
     cid = str(ups[0].data.get("command_id")) if ups else None
@@ -492,6 +550,24 @@ def _sequence(p: Pass, c: rf.Contact, start: dict[str, Any], load_files: rf.Load
             p.problems.append(
                 f"repeated THRUSTER_BURN: battery_soc fell to {lowest}, not once to 70"
             )
+
+    # The dump ended when storage reached 0 (§6.6, #11): it has grown 0.0005 per second
+    # since, with the transmitter still on. It reached 0 at most one frame period before
+    # the first frame showing 0.
+    if dump_done is not None:
+        for f in p.frames():
+            dt = (cc.sim_time(f) - dump_done).total_seconds()
+            v = rf.frame_values(f).get("storage_used_pct")
+            if dt <= 0 or not isinstance(v, (int, float)):
+                continue
+            low = STORAGE_GROWTH * (dt - TOL) - 0.00005
+            high = STORAGE_GROWTH * (dt + rf.FRAME_PERIOD_S + TOL) + 0.00005
+            if not low <= v <= high:
+                p.problems.append(
+                    f"after the dump: storage {v} {dt:.0f} s after it reached 0, expected "
+                    f"{max(low, 0):.4f} to {high:.4f} (it grows again once the dump ends)"
+                )
+                break
 
     # 8. SET_HEATER off, then TX_OFF: acknowledged at once; after 3 s one last frame with
     # tx_state off; then no frames.

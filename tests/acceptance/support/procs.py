@@ -234,6 +234,17 @@ SCRIPTS: dict[str, str] = {
             raise SystemExit(3)
         """
     ),
+    # fail, "script error: KeyboardInterrupt", step 1; command-control carries on.
+    "raises-interrupt": _s(
+        """
+        STEPS = 2
+
+
+        async def run(ctx, args):
+            await ctx.send("GEP_CHECK")
+            raise KeyboardInterrupt
+        """
+    ),
     # Invalid: fail, "script invalid", no task.begin.
     "steps-zero": _s(
         """
@@ -400,6 +411,7 @@ STEPS: dict[str, int] = {
     "raises": 2,
     "raises-base": 2,
     "raises-exit": 2,
+    "raises-interrupt": 2,
     "bad-condition": 1,
     "send-one": 1,
     "send-wait": 2,

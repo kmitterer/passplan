@@ -555,13 +555,14 @@ def test_spec_invalid_task_events_are_skipped(
 ) -> None:
     """A `task.execute` whose payload doesn't validate (no `procedure_id`; an `execution_id`
     that is not an ID) is logged at warn with `event-rejected` (logging.md §3.1: "an event's
-    payload doesn't validate") and skipped; a message that isn't an event at all is skipped
-    too. Nothing is published for them, and a valid `task.execute` with the same
-    `execution_id` then runs."""
+    payload doesn't validate") and skipped; a message that isn't a CloudEvent at all is
+    logged at warn with `event-ignored` and skipped (§6.6). Nothing is published for them,
+    and a valid `task.execute` with the same `execution_id` then runs."""
     exe = cc.Execution(scid, cc_procs["pass-ground"])
     bad_id = cc.Execution(scid, cc_procs["pass-ground"], execution_id="zz test/not an id!")
     no_proc = exe.execute_event()
     del no_proc["data"]["procedure_id"]
+    ignored_before = len(_ignored_lines())
     with cc.tap() as t:
         kafka.publish(names.TASK_TOPIC, scid, no_proc)
         bad_event = bad_id.execute_event()
@@ -582,7 +583,22 @@ def test_spec_invalid_task_events_are_skipped(
     ]
     if len(rejected) != 2:
         problems.append(f"{len(rejected)} warn log lines with event-rejected, expected 2")
+    ignored = len(_ignored_lines()) - ignored_before
+    if ignored != 1:
+        problems.append(f"{ignored} new warn log lines with event-ignored, expected 1 (§6.6)")
     assert not problems, "\n".join(problems)
+
+
+def _ignored_lines() -> list[dict[str, Any]]:
+    """command-control's warn lines for a message on `passplan.task.v1` that isn't a
+    CloudEvent (design.md §6.6, #13)."""
+    return [
+        x
+        for x in logs.with_code(
+            logs.entries(names.COMMAND_CONTROL), "event-ignored", topic=names.TASK_TOPIC
+        )
+        if x.get("log.level") == "warn"
+    ]
 
 
 # ---- the execution record ----
@@ -763,17 +779,21 @@ def test_spec_restart_interrupts_executions_and_continues_the_topic(
 
 @pytest.mark.req("REQ-031")
 @pytest.mark.destructive
+@pytest.mark.parametrize(
+    ("case", "exception"),
+    [("raises-exit", "SystemExit"), ("raises-interrupt", "KeyboardInterrupt")],
+)
 def test_spec_script_raising_system_exit_fails_only_its_execution(
-    scid: str, cc_procs: procs.Procedures, speed10: None
+    case: str, exception: str, scid: str, cc_procs: procs.Procedures, speed10: None
 ) -> None:
-    """A script that raises `SystemExit` is "any other exception" (§6.3): its execution
-    finishes as fail, `script error: SystemExit`, step 1. command-control carries on: the
-    container isn't restarted and another execution, running at the time, is not
-    interrupted (it is cancelled at the end). Destructive because, if command-control lets
-    `SystemExit` through, the process stops."""
-    exiting = cc.Execution(scid, cc_procs["raises-exit"])
+    """A script that raises `SystemExit` or `KeyboardInterrupt` is "any other exception"
+    (§6.3, §6.6 #14): its execution finishes as fail, `script error: <class name>`, step 1.
+    command-control carries on: the container isn't restarted and another execution,
+    running at the time, is not interrupted (it is cancelled at the end). Destructive
+    because, if command-control lets the exception through, the service stops."""
+    exiting = cc.Execution(scid, cc_procs[case])
     other = cc.Execution(scid, cc_procs["sleeper"], arguments={"sleep_s": 3600})
-    reason = "zz-test cancel after SystemExit"
+    reason = f"zz-test cancel after {exception}"
     started_at = compose.inspect(compose.container_id(names.COMMAND_CONTROL))["State"]["StartedAt"]
     problems: list[str] = []
     with cc.tap() as t:
@@ -789,7 +809,7 @@ def test_spec_script_raising_system_exit_fails_only_its_execution(
                 cc.events(t, exiting),
                 exiting,
                 result="fail",
-                message="script error: SystemExit",
+                message=f"script error: {exception}",
                 step=1,
                 step_count=2,
                 advances=[1],
