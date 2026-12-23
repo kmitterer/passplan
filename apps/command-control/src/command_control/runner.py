@@ -45,6 +45,8 @@ from simclock import SimClock
 from command_control import metrics
 from command_control.execution import (
     FRAME_GRACE_REAL_S,
+    FRAME_GRACE_SIM_S,
+    FRAME_STREAM_IDLE_REAL_S,
     Context,
     Execution,
     StepFailed,
@@ -109,6 +111,8 @@ class Runner:
         self._acks: dict[str, AckWaiter] = {}
         self.frame_grace_real_s = FRAME_GRACE_REAL_S
         self._latest_frame: dict[str, datetime] = {}
+        self._frame_arrived: dict[str, datetime] = {}
+        """When (real) the last frame for each SCID arrived."""
         self._horizons: dict[str, list[tuple[datetime, asyncio.Future[None]]]] = {}
         self._background: set[asyncio.Task[Any]] = set()
         self._saving: dict[str, asyncio.Task[None]] = {}
@@ -645,6 +649,7 @@ class Runner:
         acks: list[CommandAck],
     ) -> None:
         """A frame from ground: values for the steps waiting, acknowledgements for sends."""
+        self._frame_arrived[scid] = self.clock.wall.now()
         latest = self._latest_frame.get(scid)
         if latest is None or sampled_at > latest:
             self._latest_frame[scid] = sampled_at
@@ -666,6 +671,19 @@ class Runner:
         latest = self._latest_frame.get(scid)
         return latest is not None and latest >= moment
 
+    def frame_grace_s(self, scid: str) -> float:
+        """How long (real) to wait at a deadline for frames still on their way for ``scid``:
+        none if its frames aren't flowing, otherwise at most :data:`FRAME_GRACE_REAL_S`
+        real and :data:`FRAME_GRACE_SIM_S` simulated (D-45)."""
+        arrived = self._frame_arrived.get(scid)
+        if arrived is None or self.frame_grace_real_s <= 0:
+            return 0.0
+        if (self.clock.wall.now() - arrived).total_seconds() > FRAME_STREAM_IDLE_REAL_S:
+            return 0.0
+        anchor = self.clock.anchor
+        speed = anchor.speed if anchor is not None else 1.0
+        return min(self.frame_grace_real_s, FRAME_GRACE_SIM_S / speed)
+
     async def frames_until(
         self,
         scid: str,
@@ -675,9 +693,9 @@ class Runner:
     ) -> None:
         """Wait until a frame sampled at or after ``moment`` has arrived for ``scid`` (the
         frames sampled before it are then in), ``also`` is set, or ``timeout_real_s`` (real)
-        has passed: see :data:`FRAME_GRACE_REAL_S`."""
+        has passed (by default :meth:`frame_grace_s`)."""
         if timeout_real_s is None:
-            timeout_real_s = self.frame_grace_real_s
+            timeout_real_s = self.frame_grace_s(scid)
         if timeout_real_s <= 0 or self.frames_reached(scid, moment):
             return
         future: asyncio.Future[None] = asyncio.get_running_loop().create_future()

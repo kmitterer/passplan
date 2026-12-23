@@ -67,11 +67,22 @@ class TooManyStepsError(BaseException):
 
 
 FRAME_GRACE_REAL_S = 0.3
-"""At a step's deadline, how long (real) to wait for frames sampled before it that are still
+"""At a step's deadline, the most (real) to wait for frames sampled before it that are still
 on their way (spacecraft -> ground -> command-control). The hops take real time, which at 30x
 is 30 times as much simulated time: without this a deadline would race them and a result
 could depend on the speed (TC-51, TC-62). It ends as soon as a frame sampled at or after the
-deadline arrives; at 30x it is at most 9 s simulated, under the 30 s stall watchdog."""
+deadline arrives. It is capped at :data:`FRAME_GRACE_SIM_S` simulated, and skipped when the
+SCID's frames aren't flowing (:data:`FRAME_STREAM_IDLE_REAL_S`): with no link, the
+transmitter off or a SCID without telemetry nothing is in transit, and a timeout must end on
+time (D-45, #52)."""
+
+FRAME_GRACE_SIM_S = 1.5
+"""The frame grace is at most this much simulated time at the current speed, so a timeout
+ends at most 1.5 s simulated late at any speed (0.15 s real at 10x; D-45)."""
+
+FRAME_STREAM_IDLE_REAL_S = 1.0
+"""A SCID's frames are flowing if one arrived within this much real time; otherwise (or if
+none ever did) there is no frame grace (D-45)."""
 
 
 @dataclass(eq=False)
@@ -268,7 +279,7 @@ class Context:
                 waiter.until = deadline
                 loop = asyncio.get_running_loop()
                 if grace_end is None:
-                    grace_end = loop.time() + runner.frame_grace_real_s
+                    grace_end = loop.time() + runner.frame_grace_s(self._ex.scid)
                 left = grace_end - loop.time()
                 if left <= 0 or runner.frames_reached(self._ex.scid, deadline):
                     self._fail(step, f"condition not met within {timeout_s:g} s")
