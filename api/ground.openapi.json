@@ -1,0 +1,426 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ground",
+    "description": "ground: the ground station emulator (design.md §6.5).\n\nFollows the latest contact schedule per spacecraft, publishes ``signal.acquire`` at AOS\nand ``signal.lose`` at LOS, and forwards telecommands (``command-control.uplink.v1`` to\n``ground.space-uplink.v1``) and telemetry frames (``spacecraft.space-downlink.v1`` to\n``ground.downlink.v1``) only while the spacecraft's link is up. Serves the links up now.\n",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/healthz": {
+      "get": {
+        "tags": [
+          "probes"
+        ],
+        "summary": "Liveness: the process is running",
+        "operationId": "healthz_healthz_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "tags": [
+          "probes"
+        ],
+        "summary": "Readiness: dependencies reachable and the clock anchor known",
+        "operationId": "readyz_readyz_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Readiness"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not ready: a dependency, the clock or shutdown"
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "probes"
+        ],
+        "summary": "Prometheus metrics",
+        "operationId": "metrics_metrics_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
+    "/v1/clock": {
+      "get": {
+        "tags": [
+          "clock"
+        ],
+        "summary": "This application's simulated time",
+        "operationId": "get_clock_v1_clock_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClockView"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No clock anchor yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/links": {
+      "get": {
+        "tags": [
+          "links"
+        ],
+        "summary": "The links up now",
+        "operationId": "list_links_v1_links_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkList"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Clock or state not ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/faults": {
+      "post": {
+        "tags": [
+          "faults"
+        ],
+        "summary": "Inject a fault into a contact's link, or clear the faults",
+        "operationId": "inject_fault_v1_faults_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Fault"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaultAccepted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unknown kind, or a field missing or bad",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Clock or state not ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ClockView": {
+        "properties": {
+          "sim_time": {
+            "type": "string",
+            "title": "Sim Time"
+          },
+          "speed": {
+            "type": "number",
+            "title": "Speed"
+          },
+          "paused": {
+            "type": "boolean",
+            "title": "Paused"
+          },
+          "clock_version": {
+            "type": "integer",
+            "title": "Clock Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sim_time",
+          "speed",
+          "paused",
+          "clock_version"
+        ],
+        "title": "ClockView",
+        "description": "This application's view of simulated time."
+      },
+      "Fault": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "no-link",
+              "drop-early",
+              "late-aos",
+              "clear"
+            ],
+            "title": "Kind"
+          },
+          "scid": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scid"
+          },
+          "contact_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contact Id"
+          },
+          "seconds_before_los": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds Before Los"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "Fault",
+        "description": "``POST /v1/faults`` (design.md §6.7): ``kind`` and the fields of that kind, no others.\n\n``no-link``: scid, contact_id. ``drop-early``: scid, contact_id, seconds_before_los.\n``late-aos``: scid, contact_id, seconds. ``clear``: nothing else. A fault applies to\nthat one contact (no ``count``); a newer fault of the same kind replaces an older one."
+      },
+      "FaultAccepted": {
+        "properties": {
+          "fault_id": {
+            "type": "string",
+            "title": "Fault Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fault_id",
+          "kind"
+        ],
+        "title": "FaultAccepted",
+        "description": "A fault accepted (or the faults cleared)."
+      },
+      "Health": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "Health"
+      },
+      "Link": {
+        "properties": {
+          "scid": {
+            "type": "string",
+            "title": "Scid"
+          },
+          "contact_id": {
+            "type": "string",
+            "title": "Contact Id"
+          },
+          "antenna": {
+            "type": "string",
+            "title": "Antenna"
+          },
+          "aos": {
+            "type": "string",
+            "title": "Aos"
+          },
+          "los": {
+            "type": "string",
+            "title": "Los"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scid",
+          "contact_id",
+          "antenna",
+          "aos",
+          "los"
+        ],
+        "title": "Link",
+        "description": "A link up now: the contact whose [AOS, LOS) holds the simulated time."
+      },
+      "LinkList": {
+        "properties": {
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "type": "array",
+            "title": "Links"
+          }
+        },
+        "type": "object",
+        "required": [
+          "links"
+        ],
+        "title": "LinkList",
+        "description": "The links up now (design.md §6.6)."
+      },
+      "Problem": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "default": "about:blank"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "type": "integer",
+            "title": "Status"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "title",
+          "status"
+        ],
+        "title": "Problem",
+        "description": "An RFC 9457 problem document, as served by every application."
+      },
+      "Readiness": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "checks": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "type": "object",
+            "title": "Checks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "checks"
+        ],
+        "title": "Readiness"
+      }
+    }
+  }
+}

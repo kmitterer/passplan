@@ -1,0 +1,279 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "mission-planning",
+    "description": "mission-planning: the Mission Planning emulator (design.md §6.1).\n\nReads the scenario, schedules its visibilities into contacts, and runs the daily cycle on\nsimulated time: contact schedules (``mission-planning.contact-schedule.v1``), load files in\n``LOADS_DIR`` and ``spc-load`` activities (``mission-planning.activity.v1``).\n",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/healthz": {
+      "get": {
+        "tags": [
+          "probes"
+        ],
+        "summary": "Liveness: the process is running",
+        "operationId": "healthz_healthz_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "tags": [
+          "probes"
+        ],
+        "summary": "Readiness: dependencies reachable and the clock anchor known",
+        "operationId": "readyz_readyz_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Readiness"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not ready: a dependency, the clock or shutdown"
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "probes"
+        ],
+        "summary": "Prometheus metrics",
+        "operationId": "metrics_metrics_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
+    "/v1/clock": {
+      "get": {
+        "tags": [
+          "clock"
+        ],
+        "summary": "This application's simulated time",
+        "operationId": "get_clock_v1_clock_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClockView"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No clock anchor yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/faults": {
+      "post": {
+        "tags": [
+          "faults"
+        ],
+        "summary": "Clear the faults (mission-planning has none of its own yet)",
+        "operationId": "inject_fault_v1_faults_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Fault"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaultAccepted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A kind other than clear, or a field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ClockView": {
+        "properties": {
+          "sim_time": {
+            "type": "string",
+            "title": "Sim Time"
+          },
+          "speed": {
+            "type": "number",
+            "title": "Speed"
+          },
+          "paused": {
+            "type": "boolean",
+            "title": "Paused"
+          },
+          "clock_version": {
+            "type": "integer",
+            "title": "Clock Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sim_time",
+          "speed",
+          "paused",
+          "clock_version"
+        ],
+        "title": "ClockView",
+        "description": "This application's view of simulated time."
+      },
+      "Fault": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "clear",
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "Fault",
+        "description": "``POST /v1/faults``: only ``clear``, with no other field."
+      },
+      "FaultAccepted": {
+        "properties": {
+          "fault_id": {
+            "type": "string",
+            "title": "Fault Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fault_id",
+          "kind"
+        ],
+        "title": "FaultAccepted",
+        "description": "The faults cleared."
+      },
+      "Health": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "Health"
+      },
+      "Problem": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "default": "about:blank"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "type": "integer",
+            "title": "Status"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "title",
+          "status"
+        ],
+        "title": "Problem",
+        "description": "An RFC 9457 problem document, as served by every application."
+      },
+      "Readiness": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "checks": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "type": "object",
+            "title": "Checks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "checks"
+        ],
+        "title": "Readiness"
+      }
+    }
+  }
+}

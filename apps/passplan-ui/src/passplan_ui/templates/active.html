@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Active contacts{% endblock %}
+{% block main %}
+<h1>Active contacts</h1>
+<section id="active-contacts" hx-get="/fragments/active" hx-trigger="sse:contacts-active" hx-swap="innerHTML">
+{% include "_active.html" %}
+</section>
+<h2>Latest alerts</h2>
+<section id="alerts" hx-get="/fragments/alerts" hx-trigger="sse:alerts" hx-swap="innerHTML">
+{% include "_alerts.html" %}
+</section>
+{% endblock %}

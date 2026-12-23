@@ -1,0 +1,127 @@
+# uv workspace root (ADR 0004). Not a package: it only ties the members together and
+# holds the shared tool configuration. One lockfile (uv.lock) for every member.
+[project]
+name = "passplan-workspace"
+version = "0.1.0"
+description = "passplan demo workspace: applications, shared libraries and tools"
+requires-python = ">=3.13,<3.14"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    # Every member, so that `uv sync` gives one venv for lint, types and unit tests.
+    "contracts",
+    "simclock",
+    "service-kit[postgres]",
+    "passplan-ui",
+    "passplan-executive",
+    "passplan-administrator",
+    "sim-clock",
+    "mission-planning",
+    "command-control",
+    "ground",
+    "spacecraft",
+    # Tools
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "httpx>=0.28",
+    "ruff>=0.9",
+    "mypy>=1.14",
+    "types-pyyaml>=6.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["libs/*", "apps/*"]
+# The acceptance tests are the verifier's own project (docs/ways-of-working.md).
+exclude = ["tests/acceptance"]
+
+[tool.uv.sources]
+contracts = { workspace = true }
+simclock = { workspace = true }
+service-kit = { workspace = true }
+passplan-ui = { workspace = true }
+passplan-executive = { workspace = true }
+passplan-administrator = { workspace = true }
+sim-clock = { workspace = true }
+mission-planning = { workspace = true }
+command-control = { workspace = true }
+ground = { workspace = true }
+spacecraft = { workspace = true }
+
+# ---------------------------------------------------------------------------- ruff
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+extend-exclude = ["tests/acceptance", "model", "tools/sysml"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "TID", "ASYNC", "PT", "C4", "PL"]
+ignore = [
+    "PLR0913", # FastAPI factories and settings take many keyword arguments
+    "PLR2004", # magic values are fine in tests and small checks
+]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+# ADR 0005: simulated time comes only from simclock. Wall-clock time is read only in
+# libs/simclock and in the logging code (for @timestamp).
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"datetime.datetime.now".msg = "Use simclock (ADR 0005); wall time only in libs/simclock and logging"
+"datetime.datetime.utcnow".msg = "Use simclock (ADR 0005); wall time only in libs/simclock and logging"
+"datetime.datetime.today".msg = "Use simclock (ADR 0005); wall time only in libs/simclock and logging"
+"time.time".msg = "Use simclock (ADR 0005); wall time only in libs/simclock and logging"
+
+[tool.ruff.lint.per-file-ignores]
+"libs/simclock/**" = ["TID251"]
+"libs/service-kit/src/service_kit/logs.py" = ["TID251"]
+"**/tests/**" = ["PLR2004", "PLC0415"]
+
+# ---------------------------------------------------------------------------- mypy
+[tool.mypy]
+python_version = "3.13"
+# Application and library code; tests are linted by ruff and exercised by pytest.
+files = [
+    "libs/contracts/src",
+    "libs/simclock/src",
+    "libs/service-kit/src",
+    "apps/passplan-executive/src",
+    "apps/passplan-administrator/src",
+    "apps/passplan-ui/src",
+    "apps/sim-clock/src",
+    "apps/mission-planning/src",
+    "apps/command-control/src",
+    "apps/ground/src",
+    "apps/spacecraft/src",
+    "tests/tools/coverage_check.py",
+    "tools/scenario/make_visibilities.py",
+    "tools/openapi/export_openapi.py",
+    "tools/diagrams/model_diagrams.py",
+]
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["aiokafka.*", "ecs_logging.*", "asyncpg.*"]
+ignore_missing_imports = true
+
+# ---------------------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+addopts = ["--import-mode=importlib", "-ra", "--strict-markers"]
+testpaths = ["libs", "apps", "tests/tools"]
+norecursedirs = ["tests/acceptance", ".venv", "node_modules"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = [
+    "error",
+    # starlette's TestClient prefers httpx2, which isn't an approved dependency yet.
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
+markers = [
+    "req(id): the requirement a test verifies, such as REQ-902",
+    "tc(id): the acceptance test case a test implements, such as TC-50",
+]

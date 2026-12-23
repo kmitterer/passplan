@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}{{ contact.contact_id }}{% endblock %}
+{% block main %}
+{% set c = contact %}
+<h1>Contact {{ c.contact_id }}</h1>
+<article id="contact-{{ c.contact_id }}" class="contact finished" data-scid="{{ c.scid }}" data-contact-id="{{ c.contact_id }}"
+  data-antenna="{{ c.antenna }}" data-contact-type="{{ c.contact_type }}" data-state="{{ c.state }}"
+  data-start-at="{{ c.start_at|t }}" data-stop-at="{{ c.stop_at|t }}" data-aos="{{ c.aos|t }}" data-los="{{ c.los|t }}"
+  data-result="{{ c.result or '' }}" data-reason="{{ c.reason or '' }}">
+  <dl class="times">
+    <dt>SCID</dt><dd>{{ c.scid }}</dd>
+    <dt>Antenna</dt><dd>{{ c.antenna }}</dd>
+    <dt>AOS</dt><dd>{{ c.aos|hm }}</dd>
+    <dt>LOS</dt><dd>{{ c.los|hm }}</dd>
+    <dt>State</dt><dd>{{ c.state }}</dd>
+    <dt>Grade</dt><dd class="result {{ c.result or '' }}">{{ c.result or "" }}{% if c.reason %} ({{ c.reason }}){% endif %}</dd>
+  </dl>
+  <h2>Tasks</h2>
+  <table id="tasks-{{ c.contact_id }}" class="tasks">
+    <thead><tr><th>Activity</th><th>Procedure</th><th>Kind</th><th>Result</th><th>Failed step</th><th>Reason</th></tr></thead>
+    <tbody>
+    {% for t in c.tasks %}
+    <tr id="task-{{ t.task_id }}" class="task kind-{{ t.kind }}" data-task-id="{{ t.task_id }}" data-activity-id="{{ t.activity_id }}"
+      data-procedure-id="{{ t.procedure_id }}" data-kind="{{ t.kind }}" data-state="{{ t.state }}"
+      data-result="{{ t.result or '' }}" data-reason="{{ t.reason or '' }}"{% if t.failed_step %} data-failed-step="{{ t.failed_step }}"{% endif %}>
+      <td>{{ t.activity_id }}</td><td>{{ t.procedure_id }}</td><td>{{ t.kind }}</td>
+      <td class="result {{ t.result or '' }}">{{ t.result or "" }}</td><td>{{ t.failed_step or "" }}</td><td>{{ t.reason or "" }}</td>
+    </tr>
+    {% endfor %}
+    {% if not c.tasks %}<tr class="empty"><td colspan="6">No task ran.</td></tr>{% endif %}
+    </tbody>
+  </table>
+  <h2>Activities</h2>
+  <table id="activities-{{ c.contact_id }}" class="activities">
+    <thead><tr><th>Activity</th><th>Procedure</th><th>Kind</th><th>Result</th><th>Reason</th></tr></thead>
+    <tbody>
+    {% for a in c.activities %}
+    <tr id="activity-{{ a.activity_id }}" data-activity-id="{{ a.activity_id }}" data-kind="{{ a.kind }}" data-state="{{ a.state }}"
+      data-result="{{ a.result or '' }}" data-reason="{{ a.reason or '' }}">
+      <td>{{ a.activity_id }}</td><td>{{ a.procedure_id }}</td><td>{{ a.kind }}</td>
+      <td class="result {{ a.result or '' }}">{{ a.result or "" }}</td><td>{{ a.reason or "" }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</article>
+{% endblock %}

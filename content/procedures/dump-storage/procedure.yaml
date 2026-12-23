@@ -1,0 +1,8 @@
+procedure_id: dump-storage
+version: 1
+description: Dump the on-board storage
+scope: spacecraft
+arguments: []
+constraints: ["storage_used_pct > 0"]
+expected_duration_s: 120
+hazardous: false

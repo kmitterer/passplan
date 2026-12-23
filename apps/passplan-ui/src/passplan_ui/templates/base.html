@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>passplan · {% block title %}{% endblock %}</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/htmx.min.js"></script>
+<script src="/static/sse.js"></script>
+</head>
+<body hx-ext="sse" sse-connect="/events">
+<header id="header">
+  <div class="brand">passplan</div>
+  <nav id="nav">
+    <a href="/"{% if path == "/" %} class="current"{% endif %}>Active</a>
+    <a href="/upcoming"{% if path.startswith("/upcoming") %} class="current"{% endif %}>Upcoming</a>
+    <a href="/spacecraft"{% if path.startswith("/spacecraft") %} class="current"{% endif %}>Spacecraft</a>
+    <a href="/history"{% if path.startswith("/history") %} class="current"{% endif %}>History</a>
+  </nav>
+  <div class="clock" hx-get="/fragments/clock" hx-trigger="sse:clock" hx-swap="innerHTML">{% include "_clock.html" %}</div>
+  <div class="counts" hx-get="/fragments/counts" hx-trigger="sse:header" hx-swap="innerHTML">{% include "_counts.html" %}</div>
+  <form id="demo-user" class="user" method="post" action="/user" data-user="{{ user }}" data-role="{{ role }}">
+    <label for="demo-user-name">User</label>
+    <input id="demo-user-name" name="name" value="{{ user }}" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9 ._\-]{0,63}" size="10">
+    <label for="demo-user-role">Role</label>
+    <select id="demo-user-role" name="role">
+      {% for r in roles %}
+      <option value="{{ r }}"{% if r == role %} selected{% endif %}>{{ r }}</option>
+      {% endfor %}
+    </select>
+    <input type="hidden" name="back" value="{{ path }}">
+    <button type="submit">Switch</button>
+  </form>
+</header>
+<main>
+<section id="action-bar" class="action-bar">
+  <label for="action-reason">Reason</label>
+  <input id="action-reason" name="reason" maxlength="{{ reason_max }}" placeholder="optional, sent with every request">
+  <div id="action-status" class="action-status" aria-live="polite"></div>
+</section>
+{% block main %}{% endblock %}
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

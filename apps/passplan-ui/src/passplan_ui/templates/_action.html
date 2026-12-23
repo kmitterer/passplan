@@ -1,0 +1,5 @@
+{% if error %}
+<p id="action-error" class="action-error" role="alert" data-action="{{ action }}" data-status="{{ error.status }}" data-code="{{ error.code }}"><strong>{{ what }}</strong>: refused ({{ error.status }}) {{ error.detail }}</p>
+{% else %}
+<p id="action-done" class="action-done" data-action="{{ action }}" data-status="200"><strong>{{ what }}</strong>: done.</p>
+{% endif %}

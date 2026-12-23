@@ -1,0 +1,101 @@
+/* passplan-ui: plain and large enough to read on a projector. */
+:root {
+  --ink: #1b1f24;
+  --muted: #5b6470;
+  --line: #c9ced6;
+  --panel: #ffffff;
+  --page: #f3f4f6;
+  --accent: #1f5fbf;
+  --pass: #1d7a3a;
+  --fail: #b3261e;
+  --warn: #a15c00;
+  --running: #fff4c2;
+  --dynamic: #eef4ff;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font: 18px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--ink);
+  background: var(--page);
+}
+header#header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 1.2rem;
+  padding: 0.6rem 1.2rem; background: #17324d; color: #fff;
+}
+header a { color: #fff; }
+.brand { font-weight: 700; font-size: 1.3rem; }
+nav a { margin-right: 1rem; text-decoration: none; padding: 0.2rem 0.4rem; border-radius: 4px; }
+nav a.current { background: rgba(255, 255, 255, 0.2); }
+.clock { font-family: ui-monospace, Consolas, monospace; font-size: 1.2rem; }
+.clock .speed { margin-left: 0.5rem; color: #ffd479; }
+.counts a { margin-right: 0.8rem; text-decoration: none; }
+.counts a.attention { color: #ffd479; font-weight: 700; }
+.user { margin-left: auto; }
+.user select, .user button { font-size: 1rem; }
+main { padding: 1rem 1.2rem; }
+h1 { margin: 0.2rem 0 0.8rem; font-size: 1.6rem; }
+h2 { font-size: 1.25rem; }
+.empty, .note { color: var(--muted); }
+article.contact, section.forecast, section.spacecraft, section.summary {
+  background: var(--panel); border: 2px solid var(--line); border-radius: 6px;
+  padding: 0.6rem 1rem; margin-bottom: 1rem;
+}
+article.contact.held { border-color: var(--warn); }
+article.contact h2 { display: flex; flex-wrap: wrap; gap: 1rem; margin: 0.2rem 0 0.5rem; }
+.countdown-label { margin-left: auto; }
+.countdown { font-family: ui-monospace, Consolas, monospace; font-weight: 700; }
+dl.times { display: grid; grid-template-columns: max-content 1fr; gap: 0.1rem 1rem; margin: 0 0 0.6rem; }
+dl.times dt { color: var(--muted); }
+dl.times dd { margin: 0; }
+table { width: 100%; border-collapse: collapse; background: var(--panel); }
+th, td { text-align: left; padding: 0.3rem 0.5rem; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 600; }
+tr.task.running { background: var(--running); font-weight: 600; }
+tr.task.stalled td { color: var(--fail); }
+.result.pass { color: var(--pass); font-weight: 700; }
+.result.fail { color: var(--fail); font-weight: 700; }
+.result.cancelled, .result.partial { color: var(--warn); font-weight: 700; }
+.badge { padding: 0 0.4rem; border-radius: 4px; font-size: 0.9rem; }
+.badge.stalled { background: var(--fail); color: #fff; }
+.badge.held { background: var(--warn); color: #fff; }
+.prompt { background: #fde7e5; border-left: 5px solid var(--fail); padding: 0.4rem 0.6rem; }
+ul.alerts { list-style: none; padding: 0; margin: 0; }
+li.alert { background: var(--panel); border-left: 5px solid var(--line); padding: 0.3rem 0.6rem; margin-bottom: 0.3rem; }
+li.alert.warning { border-left-color: var(--warn); }
+li.alert.critical, li.alert.error { border-left-color: var(--fail); }
+li.alert .when { font-family: ui-monospace, Consolas, monospace; color: var(--muted); }
+
+/* The forecast is a prediction, never a result: dashed border and a "Predicted" label. */
+#forecast, section.forecast { border: 3px dashed var(--accent); background: #fafcff; }
+.predicted-label { color: var(--accent); text-transform: uppercase; letter-spacing: 0.08em; }
+/* Dynamic activities projected into the window: italic, tinted, labelled "dynamic". */
+tr.forecast-dynamic { font-style: italic; background: var(--dynamic); }
+tr.forecast-template { font-style: normal; }
+.label.dynamic { font-size: 0.85rem; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 0 0.3rem; }
+tr.forecast-dynamic.running, tr.forecast-template.running { font-weight: 700; }
+
+ol.dynamic-list li { background: var(--panel); margin-bottom: 0.3rem; padding: 0.3rem 0.6rem; border: 1px solid var(--line); border-radius: 4px; }
+ol.dynamic-list .procedure { font-family: ui-monospace, Consolas, monospace; margin-left: 0.6rem; }
+ol.dynamic-list .source, ol.dynamic-list .arguments { color: var(--muted); margin-left: 0.6rem; }
+form.filter { margin-bottom: 0.8rem; display: flex; gap: 1rem; align-items: center; }
+form.filter select, form.filter button { font-size: 1rem; }
+
+/* Operator requests (increment 6). */
+.user input, .user select, .user button { font-size: 1rem; }
+.user input { width: 9rem; }
+.action-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-bottom: 0.8rem; }
+.action-bar input { font-size: 1rem; flex: 0 1 28rem; }
+.action-status { flex: 1 1 20rem; }
+.action-done { margin: 0; color: var(--pass); }
+.action-error { margin: 0; color: #fff; background: var(--fail); padding: 0.2rem 0.6rem; border-radius: 4px; }
+.controls button, .row-controls button, .list-edit button { font-size: 0.95rem; margin-right: 0.3rem; }
+.contact-controls { margin-bottom: 0.4rem; }
+table.activities { margin-top: 0.6rem; }
+table.activities tr.attention { background: #fde7e5; }
+.prompt .controls { margin-left: 0.8rem; }
+.row-controls { margin-left: 0.8rem; }
+ol.dynamic-list li.expired { border-color: var(--warn); color: var(--muted); }
+.badge.expired { background: var(--warn); color: #fff; }
+form.selection, form.list-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-bottom: 0.6rem; }
+section.controls-panel { background: var(--panel); border: 2px solid var(--line); border-radius: 6px; padding: 0.6rem 1rem; }

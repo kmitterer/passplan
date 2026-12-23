@@ -1,7 +1,7 @@
 # passplan: Concept of Operations (CONOPS)
 
-- Status: Draft for review (rev. 7)
-- Date: 2026-12-19
+- Status: Draft for review (rev. 8)
+- Date: 2026-12-22
 - Structure: follows ISO/IEC/IEEE 29148 (Operational Concept), shortened
 
 This document describes how a satellite operations center (SOC) flies a
@@ -10,8 +10,9 @@ and the containerized demo environment in which passplan is proven. It is the
 source for use cases and requirements: every operational scenario (`OS-nn`) and
 capability (`CAP-nn`) has an ID so the SysML model can trace back to it.
 
-Rev. 7 applies the behavior decisions recorded in `docs/behavior-decisions.md`
-(`BD-nn`, assumptions `BA-nn`). Terms in **bold** are defined in the glossary (§12).
+Rev. 7 applied the behavior decisions recorded in `docs/behavior-decisions.md`
+(`BD-nn`, assumptions `BA-nn`). Rev. 8 brings it in line with the decisions since
+(BD-99 to BD-111) and with the SysML model, and draws its figures in Mermaid. Terms in **bold** are defined in the glossary (§12).
 
 ---
 
@@ -117,31 +118,46 @@ A loosely coupled, event-driven contact orchestrator:
 
 ### 4.1 Operational context
 
+Solid arrows are events; dashed arrows are people using the UI, and the UI's HTTP
+requests. The demo's shared clock is left out.
+
+```mermaid
+flowchart TB
+    OL(["Ops Lead"])
+    OP(["Spacecraft Operator"])
+    subgraph passplan["passplan"]
+        UI["passplan UI"]
+        ADM["passplan-administrator"]
+        PE["passplan-executive"]
+    end
+    MP["Mission Planning"]
+    CC["command-control"]
+    GR["ground"]
+    SC["spacecraft (n)"]
+
+    OL -.->|"approvals, pause and resume"| UI
+    OP -.->|"holds, starts, cancels, prompt answers, list edits"| UI
+    UI -.->|"dynamic list edits"| ADM
+    UI -.->|"actions, responses"| PE
+    ADM -->|"dynamic lists"| UI
+    PE -->|"contact and task status, forecasts, approval requests, alerts"| UI
+    ADM -->|"catalog, dynamic lists"| PE
+    PE -->|"completed activities"| ADM
+    MP -->|"dynamic activities"| ADM
+    ADM -->|"catalog, removals"| MP
+    MP -->|"contact schedule"| PE
+    PE -->|"contact requests, completed activities, contact grades"| MP
+    ADM -->|"procedure scripts"| CC
+    PE -->|"task execute, cancel"| CC
+    CC -->|"task execution status, spacecraft state"| PE
+    CC <-->|"commands, telemetry"| GR
+    GR <-->|"commands, telemetry"| SC
+    GR -->|"AOS, LOS"| PE
 ```
-┌──────────────────┐                           ┌───────────────────────┐                           ┌─────────────────┐
-│                  │ ── dynamic activities ──▶ │                       │                           │                 │
-│                  │                           │passplan-administrator │ ◀── dynamic list edits ── │                 │
-│                  │ ◀─── catalog, removals ───│                       │ ───── dynamic lists ────▶ │                 │
-│                  │                           └───────────────────────┘                           │                 │
-│                  │                                 │           ▲                                 │   passplan UI   │
-│     Mission      │         catalog, dynamic lists  │           │ completed activities            │   (operators)   │
-│     Planning     │                                 │           │                                 │                 │
-│                  │                                 ▼           │                                 │                 │
-│                  │                           ┌───────────────────────┐                           │                 │
-│                  │ ─── contact schedule ───▶ │                       │ ◀── actions, responses ── │                 │
-│                  │                           │  passplan-executive   │                           │                 │
-│                  │ ◀─ requests, completions ─│                       │ ─ contact, task status ─▶ │                 │
-└──────────────────┘                           └───────────────────────┘                           └─────────────────┘
-                                                     │           ▲
-                               task execute, cancel  │           │ task execution status (steps, prompts,
-                                                     │           │ results), spacecraft state
-                                                     ▼           │
-                                               ┌───────────────────────┐
-                                               │                       │ ── commands ──▶ ground ──▶ spacecraft (n)
-   procedure scripts (from the administrator) ▶│    command-control    │
-                                               │                       │ ◀── telemetry ── ground ◀── spacecraft (n)
-                                               └───────────────────────┘
-```
+
+Not drawn, to keep the figure readable: the passplan UI also follows the contact schedule
+from Mission Planning, step progress and spacecraft state from command-control, and AOS
+and LOS from ground (BD-74).
 
 Events on **Kafka** carry schedules, dynamic activities and lists, procedure and
 template catalog changes, task execute and cancel requests, task execution status,
@@ -149,8 +165,9 @@ spacecraft state, contact status, contact execution and task
 status, prompts and operator actions. Operators use the passplan UI, which consumes
 these events to show what is happening (including step progress from
 command-control), and sends the operator's requests to the HTTP APIs of both
-passplan applications (BD-74). Which events share a topic is being re-derived from the
-behavior model (see `docs/design.md` §13).
+passplan applications (BD-74). The topics are listed in `docs/event-catalog.md`, and
+[structure.md](structure.md) shows every interface between the applications, drawn
+from the model.
 
 ### 4.2 Actors
 
@@ -159,7 +176,7 @@ behavior model (see `docs/design.md` §13).
 | A-01 | **Flight Director / Ops Lead** | Owns operations; approves hazardous procedures; pauses and resumes passplan for a selection of spacecraft |
 | A-02 | **Spacecraft Operator** | Watches contact executions in the UI; switches a selection of spacecraft between automated and manual DynamicListMode; adds, removes and reorders activities on the dynamic lists (in passplan-administrator), and so sets their priority; holds a contact execution and starts or cancels or skips its tasks; answers prompts |
 | A-03 | **Mission Planning** (system) | Requests contacts from GEP providers over the visibilities computed by Flight Dynamics, and schedules them; maps each to an antenna; assigns each a contact type; builds per-spacecraft SPC loads; adds activities to the end of the dynamic lists in passplan-administrator (BD-53), and learns by activity ID when each is complete or removed (BD-72, BD-73), ignoring activities it didn't add (BD-83); answers contact requests |
-| A-04 | **Command-control service** (system) | Runs procedures on request: steps through each procedure's commands and telemetry checks against the target spacecraft; reports step progress, prompts and results; sends commands; receives and decodes telemetry; reports spacecraft state |
+| A-04 | **Command-control service** (system) | Runs procedures on request: steps through each procedure's commands and telemetry checks against the target spacecraft; reports step progress, prompts and results; finishes every execution it is told to cancel within 2 s, so that a cancel never holds a spacecraft up (BD-102); sends commands; receives and decodes telemetry; reports spacecraft state |
 | A-05 | **Ground Station Network** (system) | Sites with antennas (GEPs); provides the link during a contact; reports AOS and LOS |
 | A-06 | **Spacecraft** (system, *n*) | Executes commands and its on-board schedule; produces telemetry, including SOH and command verification (whether each command was accepted and executed), while its transmitter is on |
 | A-07 | **Demo Operator** (demo only) | Starts and resets the demo, sets the scenario and clock speed, injects faults |
@@ -193,16 +210,27 @@ It is made of four parts:
   an overlapping pair. Contact windows may overlap, and different spacecraft
   may be in contact at the same time.
 
+The sketches in this section show the operational concept: states and the events that
+move between them, without guards. The exact state machines, with every transition and
+guard, are in [state-machines.md](state-machines.md), drawn from the model.
+
 **Contact execution** (BD-10, BD-12): passplan-executive's run of one contact.
 
-```
-scheduled ──contact.start──▶ active ──contact.stop──▶ complete (pass | fail | skipped)
-    │                        │  ▲
-    │                    hold│  │resume
-    │                        ▼  │
-    │                        held        (substate of active)
-    ├──overlap──▶ rejected
-    └──removed by replan──▶ cancelled
+```mermaid
+stateDiagram-v2
+    [*] --> scheduled
+    scheduled --> active : contact.start
+    scheduled --> rejected : overlap, or no template for its contact type
+    scheduled --> cancelled : removed by a replan
+    state active {
+        [*] --> automated
+        automated --> held : hold
+        held --> automated : resume
+    }
+    active --> complete : contact.stop (pass, fail or skipped)
+    complete --> [*]
+    rejected --> [*]
+    cancelled --> [*]
 ```
 
 A complete contact execution **passes** only if every template activity
@@ -237,31 +265,46 @@ starts.
 
 **Template activity** states:
 
-```
-planned ──due, checks pass──▶ executing ──task completes──▶ complete (pass | fail | cancelled)
-   │
-   └──checks fail, no longer fits, operator cancel, or contact.stop──▶ complete (cancelled)
+```mermaid
+stateDiagram-v2
+    state "complete (pass, fail or cancelled)" as done
+    state "complete (cancelled)" as cancelled
+    [*] --> planned
+    planned --> executing : due, checks pass, approved if hazardous
+    planned --> cancelled : checks fail or it no longer fits
+    planned --> cancelled : approval denied or missing
+    planned --> cancelled : operator cancel, or contact.stop
+    executing --> done : task completes
+    note right of planned
+        While its spacecraft is paused or its contact held,
+        a due activity waits here instead of starting
+    end note
 ```
 
 **Task** (BD-13, BD-35, BD-41): the run of one activity in one contact
 execution.
 
+```mermaid
+stateDiagram-v2
+    state "complete (pass, fail or cancelled)" as complete
+    [*] --> starting
+    starting --> executing : execution begins
+    starting --> complete : execution ends without beginning (fail)
+    executing --> prompting : prompt
+    executing --> complete : execution finishes (pass or fail)
+    prompting --> retrying : retry
+    retrying --> starting : old execution finished (new execution)
+    retrying --> complete : old execution finished, no longer fits (cancelled)
+    starting --> cancelling : cancel
+    executing --> cancelling : cancel
+    prompting --> cancelling : cancel
+    retrying --> cancelling : cancel
+    cancelling --> complete : execution finished (cancelled, or pass if it passed first)
+    complete --> [*]
 ```
-starting ──execution begins──▶ running ──execution finishes──▶ complete (pass | fail)
 
-Prompt:  executing ──prompt──▶ prompting                       (substates of running)
-Retry:   prompting ──retry──▶ retrying ──old execution finished──▶ starting (new execution)
-         retrying ──old execution finished, no longer fits──▶ complete (cancelled)
-Cancel:  starting, running or retrying ──cancel──▶ cancelling
-         cancelling ──execution finished, or contact.stop──▶ complete (cancelled)
-         cancelling ──execution passed before the cancel took effect──▶ complete (pass)
-
-Watchdog, after 30 s without progress, begin or finish:
-  running:     executing ──▶ stalled ──progress──▶ executing
-  starting:    waiting   ──▶ stalled ──task.begin──▶ running
-  retrying:    waiting   ──▶ stalled ──task.finish──▶ starting
-  cancelling:  waiting   ──▶ stalled ──task.finish──▶ complete (cancelled, or pass)
-```
+`executing` and `prompting` are substates of `running`. `contact.stop` ends a task in any of
+these states as cancelled (BD-18, BD-59).
 
 **Watchdog** (BD-43): a task with no progress for 30 s (or no
 `task.begin` within 30 s of starting, or no confirmation of a cancel
@@ -398,13 +441,20 @@ owns it nor knows of it.
   dynamic windows, visually distinct from template activities (BD-40). Forecasts are
   published apart from as-run results (BD-76).
 
+```mermaid
+stateDiagram-v2
+    [*] --> listed
+    listed --> executing : selected by automation, or started by an operator
+    executing --> removed : task passes
+    executing --> listed : task fails or is cancelled
+    executing --> removed : task ends after an operator removed the activity
+    listed --> removed : removed by an operator
+    removed --> [*]
 ```
-listed ──select──▶ executing ──task passes──▶ removed
-  ▲                   │
-  └─task fails or is──┘
-     cancelled
-listed ──removed by operator──▶ removed
-```
+
+Automation selects an activity only when the spacecraft's DynamicListMode is automated, its
+passplan isn't paused, the contact isn't held and, if the activity is hazardous, it is
+approved for this contact.
 
 **SPC load** (BD-06, BD-36, BD-37): the mechanism for loading a schedule onto one
 spacecraft. In v1 Mission Planning generates the schedule **once per day**, and
@@ -413,8 +463,9 @@ spacecraft's load is available for upload, Mission Planning adds an
 **`spc-load` activity to the dynamic list allocated to that spacecraft**, scheduling the upload as
 an activity, with the **absolute path of the loadfile** as an argument (BD-37).
 passplan-executive runs it like any other dynamic activity and never handles load contents.
-A successful SPC load activates the schedule it contains, which becomes the
-spacecraft's **on-board schedule**. Load files are in a folder
+When its task passes, the load is **uploaded**. It is **active**, the spacecraft's
+**on-board schedule**, once the spacecraft reports its `schedule_version` in telemetry.
+passplan keeps the two facts apart (BD-107). Load files are in a folder
 mounted into the containers that need them (BD-95).
 
 ---
@@ -426,11 +477,11 @@ mounted into the containers that need them (BD-95).
 - **Flow:**
   1. passplan-executive stores the schedule: contacts per spacecraft, with antenna, AOS, LOS and contact type.
   2. It checks non-overlap per spacecraft. For each overlapping pair it rejects the second contact (`rejected`) and publishes an event.
-  3. For each upcoming contact it creates a `scheduled` contact execution from the contact type's template and forecasts its task times in the passplan.
+  3. For each upcoming contact it creates a `scheduled` contact execution from the contact type's template and forecasts its task times in the passplan. If there is no template for the contact type, it rejects the contact instead and raises an alert (REQ-004).
   4. It flags template activities that can't fit the contact, or whose procedure is missing from the catalog, and records why.
   5. It cancels contact executions whose contacts are no longer in the schedule, unless they are already `active` (BD-08). Leaving a contact out is how Mission Planning cancels it, so no separate event is published (BD-82).
 - **Outcome:** every upcoming scheduled contact has a contact execution in the passplan. The UI lists the contacts from the same schedule, and shows a contact's forecast when an operator opens it (BD-75, BD-76).
-- **Events (indicative):** `contact-schedule.update`, `contact.reject`.
+- **Events (indicative):** `contact-schedule.update`, `contact.reject`, `alert.raise`.
 
 ### OS-02 Add to or edit a dynamic list
 - **Trigger:** Mission Planning adds an activity for a spacecraft, or an operator adds, removes or reorders activities on a dynamic list. Both happen in passplan-administrator, whatever the spacecraft's DynamicListMode.
@@ -445,7 +496,7 @@ mounted into the containers that need them (BD-95).
 - **Trigger:** Mission Planning finishes the daily schedule and adds an `spc-load` activity to the dynamic list allocated to spacecraft *s* (BD-36).
 - **Flow:**
   1. passplan-administrator puts the activity at the end of the list and sends the list to passplan-executive (OS-02). The operator moves it up if it should run before other activities (BD-53).
-  2. In the dynamic window of the next contact, passplan-executive starts `spc-load` when it is the first activity in the list that fits (in manual mode, the operator starts it). When the task passes, it leaves the list and the load's schedule is active on board. passplan-executive's `activity.complete` tells Mission Planning, which uses it to track the on-board schedule (BD-72).
+  2. In the dynamic window of the next contact, passplan-executive starts `spc-load` when it is the first activity in the list that fits (in manual mode, the operator starts it). When the task passes, it leaves the list and the load is uploaded; the load is active once the spacecraft reports its `schedule_version` (BD-107). passplan-executive's `activity.complete` tells Mission Planning, which uses it to track the on-board schedule (BD-72).
   3. If the upload fails or doesn't run, the task stays on the list for the next contact. If it is still on the list and no contact remains before 00:00:00Z of the day the load covers, passplan-executive raises an alert and requests a contact from Mission Planning.
   4. Once the day the load covers has ended, the load is **expired**: passplan-executive refuses to start it, in either DynamicListMode, and marks it expired on the list until the operator removes it (BD-54).
 - **Outcome:** the spacecraft runs the latest schedule, and the active `schedule_version` is visible in spacecraft state.
@@ -485,8 +536,13 @@ mounted into the containers that need them (BD-95).
 - **Outcome:** failures are visible at once in the UI and the as-executed record; the contact will be graded fail.
 
 ### OS-07 Hazardous procedure approval
-- **Trigger:** the passplan contains a hazardous task (template or dynamic).
-- **Flow:** passplan-executive requests approval from the Ops Lead ahead of the contact (configurable lead time). The task starts only with an approval, in automated and manual mode and during a hold. Without one, a template activity is cancelled and a dynamic activity stays on the list.
+- **Trigger:** a contact may run a hazardous activity: a template activity, or an activity on the spacecraft's dynamic list.
+- **Flow** (BD-101):
+  1. Approvals are per contact. At the approval lead time (default 15 min) before the contact's `contact.start`, or at once if the contact execution is built later, passplan-executive asks the Ops Lead to approve each hazardous activity that may run in that contact.
+  2. The Ops Lead grants or denies each request in the UI before its deadline: a template activity's earliest start, or for a dynamic activity the contact's `contact.start`. A decision after the deadline, or a second decision, is refused.
+  3. A granted activity may start in that contact, by automation or by an operator, in either DynamicListMode and during a hold. The grant lapses at the contact's `contact.stop`. A retry of the same task needs no new approval (BD-85).
+  4. Without a grant by the deadline, passplan-executive raises an `approval-missing` alert. A template activity that isn't granted, or is denied, is cancelled, even while its contact is held or its spacecraft paused. A dynamic activity stays on the list and doesn't start in that contact; its next contact gets a new request.
+- **Outcome:** no hazardous procedure runs without an Ops Lead's recorded approval for that contact. Sequence 16 in [sequences.md](sequences.md) shows a grant and a missed deadline.
 
 ### OS-08 Spacecraft mode changes (retired)
 Retired in rev. 7: spacecraft modes are out of scope for v1 (BD-45). The ID is not reused.
@@ -501,7 +557,7 @@ Retired in rev. 7: spacecraft modes are out of scope for v1 (BD-45). The ID is n
 
 ### OS-10 Schedule changes or a contact is requested
 - **Trigger:** Mission Planning publishes a revised schedule (e.g. after a contact request, an antenna change or a contact type change).
-- **Flow:** as OS-01. Contact executions are updated in place where the contact still exists; those for removed contacts are `cancelled`. An `active` contact execution finishes under the old schedule (BD-08). Dynamic lists are unaffected. If a replan withdraws an SPC load whose `spc-load` activity is still listed, an operator removes that activity in passplan-administrator, since Mission Planning only adds in v1 (BD-53).
+- **Flow:** as OS-01. Contact executions are updated in place where the contact still exists; those for removed contacts are `cancelled`. An `active` contact execution finishes under the old schedule (BD-08). A contact keeps its ID in every schedule version (BD-106). A rejected or cancelled contact that comes back in a later schedule gets a new contact execution in place of the old one (BD-105). Dynamic lists are unaffected. If a replan withdraws an SPC load whose `spc-load` activity is still listed, an operator removes that activity in passplan-administrator, since Mission Planning only adds in v1 (BD-53).
 
 ### OS-11 Missed or short contact
 - **Trigger:** the ground link doesn't come up (e.g. the GEP check fails and no spacecraft task succeeds), or it drops before LOS.
@@ -518,6 +574,8 @@ Retired in rev. 7: spacecraft modes are out of scope for v1 (BD-45). The ID is n
     - the task currently running, any open prompt, and whether the contact is held
     - remaining time to LOS in seconds, counting down
   - **As-executed history:** completed contact executions with the tasks that ran, each task's result and reason, and the contact's grade.
+
+  - **Alerts and approvals:** alerts for what passplan handled or can't handle (a rejected contact, a missing template, an invalid activity, a daily load at risk, a contact held up, a missing approval), and the approvals the Ops Lead has to give, with their deadlines.
 
   The UI also shows each spacecraft's PassplanMode, DynamicListMode and active `schedule_version`, with a prominent marker on paused spacecraft.
   The v1 UI is basic. It will be extended through UX design and testing focused on operator needs (BD-75).
@@ -582,7 +640,12 @@ system, and nothing outside the laptop is needed.
 | **spacecraft** (emulator) | *n* vehicles. Each one executes commands and its on-board schedule, models its battery, storage and transmitter, and generates telemetry: SOH and **command verification**. Can inject faults (command rejection) |
 | **ground** (emulator) | Ground sites and antennas. Raises AOS/LOS for scheduled contacts; carries commands and telemetry only while a contact is up and the transmitter is on; can inject a missed contact or an early LOS |
 | **sim-clock** | Shared simulated time; adjustable speed; pause. Every container reads time from it |
-| **kafka** | Apache Kafka event broker, as a single node in KRaft mode (no ZooKeeper) for the laptop |
+| **kafka** | Apache Kafka event broker, as a single node in KRaft mode (no ZooKeeper) for the laptop. A one-shot **kafka-init** container creates the topics at start-up |
+| **postgres** | PostgreSQL: passplan-executive's state and outbox (ADR 0006), and passplan-administrator's dynamic lists (BD-95) |
+| **redis** | Redis: state that speeds up a restart (ADR 0008) |
+
+[deployment.md](deployment.md) shows the containers, their storage and what each uses,
+drawn from the model.
 
 ### 6.2 Default scenario
 
@@ -591,7 +654,7 @@ system, and nothing outside the laptop is needed.
 | Spacecraft *n* | 12, LEO sun-synchronous (~550 km), 2 planes | yes |
 | Ground sites | **Svalbard** (~78.2° N, 15.4° E) and **Alaska** (Fairbanks area, ~64.8° N, 147.7° W) | yes |
 | Antennas per site | **3** | yes, per site |
-| Clock speed | 60x | yes, also pause |
+| Clock speed | 10x | yes, from 1x to 30x (BD-99), also pause |
 | Schedule horizon | 24 h | yes |
 | On-board schedule | generated and loaded once per day; runs 00:00:00Z to 23:59:59Z (BD-36) | no |
 | DynamicListMode at start | automated for every spacecraft | yes, per spacecraft |
@@ -653,10 +716,10 @@ forced cancel at a task's bound.
   - A ground task runs only within the contact window, and is cancelled at `contact.stop`.
   - The task of a dynamic activity runs only within the dynamic window, and is cancelled at its end.
   - A task starts only if it can finish (`expected_duration_s` plus a configurable margin) before its bound.
-- **Concurrency:** one task at a time per contact execution. At most one spacecraft task commands a spacecraft at a time, across all its contacts, until command-control confirms that it finished (BD-90); ground tasks of two contacts whose windows overlap may run at the same time. Different spacecraft run in parallel.
+- **Concurrency:** one task at a time per contact execution. At most one spacecraft task commands a spacecraft at a time, across all its contacts, until command-control confirms that it finished (BD-90); ground tasks of two contacts whose windows overlap may run at the same time. Different spacecraft run in parallel. passplan-executive relies on command-control to finish a cancelled execution within 2 s (BD-102).
 - **Auditability:** every contact execution and task transition, approval, prompt and response, hold, resume, task command, DynamicListMode and PassplanMode change is recorded as an event with time, actor and reason.
 - **Loose coupling:** all integration uses versioned event schemas (CloudEvents envelope on Kafka) and versioned APIs. passplan holds no direct knowledge of the other applications' internals.
-- **State:** restarting passplan-executive must not lose the passplan (planned and as-executed contact executions), holds, open prompts, or each spacecraft's DynamicListMode and PassplanMode.
+- **State:** restarting passplan-executive must not lose the passplan (planned and as-executed contact executions), holds, open prompts, approvals, or each spacecraft's DynamicListMode and PassplanMode.
 - **Security (demo level):** simple role-based access in the UI (Ops Lead, Operator). Real identity integration is out of scope.
 
 ---
@@ -703,7 +766,11 @@ These capabilities are decided as out of scope for v1. They get CAP IDs and requ
 | Operators overriding any restriction automation applies, such as starting or retrying a task that fails a pre-start check | Pre-start checks apply to everything an operator starts or retries | BD-86 |
 | passplan-executive checking that contact windows on one antenna don't overlap | Mission Planning leaves the turnaround time | BD-91 |
 | An archive application that keeps the event record of every contact | passplan-executive keeps the as-executed history for at least 7 days (REQ-052) | BD-84 |
-| Track planned vs active schedule versions | A successful SPC load activates its schedule; `schedule_version` is carried | BD-06 |
+| Track planned vs active schedule versions | A load is uploaded when its task passes, and active when the spacecraft reports its `schedule_version` (BD-107) | BD-06 |
+| An Ops Lead action to release a spacecraft for commanding when command-control never confirms a cancel | The spacecraft's later contacts are held up, and passplan-executive raises `contact-held-up` | BD-102 |
+| Kubernetes deployment, with a local kind cluster | Docker Compose on one laptop; the applications are built Kubernetes-ready | BD-100 |
+| Central log collection and search (Elasticsearch and Kibana) | Logs on stdout, already in their format | BD-93 |
+| Running passplan-executive safely with more than one instance (leader election with fencing), and command-control enforcing a task's bound itself | One instance under Compose | #39 |
 
 ---
 
@@ -722,11 +789,15 @@ The full list of decisions and assumptions is in `docs/behavior-decisions.md`.
 
 ## 11. Open questions
 
-- **O-3** Where the contact executor runs: proposed inside passplan-executive, with the procedures running in command-control (BD-97); to be confirmed.
+- **O-3** Closed: the contact executor runs inside passplan-executive, and the procedures in command-control (BD-98).
 - **O-4** Closed: a local folder mounted into the containers (BD-95).
 - **O-5** Closed: dynamic lists are in passplan-administrator's own database (BD-95).
 
-Decided in rev. 7: everything in `docs/behavior-decisions.md` (BD-01 to BD-97),
+Decided in rev. 8: BD-99 to BD-111, among them clock speeds up to 30x, approvals per
+contact, command-control's cancel guarantee, one producer per topic, contact identity,
+contacts that come back, and uploaded vs active SPC loads.
+
+Decided in rev. 7: everything in `docs/behavior-decisions.md` (BD-01 to BD-98),
 including the contact execution and task lifecycles, contact windows,
 non-overlap, scope, prompts, holds, forced cancels, grading, skip-ahead
 dynamic lists, ordered template activities (former O-1), predicted AOS/LOS timing,
@@ -747,6 +818,8 @@ Decided in rev. 5:
 | Term | Meaning |
 |---|---|
 | **Activity** | A planned procedure call (procedure name, arguments, constraints, timing); a template activity or a dynamic activity. It becomes a task when passplan-executive starts it (BD-41) |
+| **Alert** | A message to operators about something passplan handled or can't handle, such as a rejected contact or a missing approval; one of a fixed list of codes |
+| **Approval** | An Ops Lead's grant for one hazardous activity in one contact; it lapses at that contact's `contact.stop` (BD-101) |
 | **Ad-hoc contact** | A scheduled contact outside the spacecraft's on-board schedule; uses the Blind acquisition contact type |
 | **AOS / LOS** | Acquisition / loss of signal: when the spacecraft comes into and goes out of view of the antenna |
 | **Blind acquisition** | Contacting a spacecraft outside its on-board scheduled contacts by commanding its transmitter on from the ground; a contact type |
@@ -755,7 +828,7 @@ Decided in rev. 5:
 | **Command verification** | Spacecraft telemetry confirming a command was accepted and executed |
 | **Constellation schedule** | The one active schedule: on-board schedules, dynamic lists, the contact schedule and the passplan |
 | **Contact** | Mission Planning's booking of one antenna for one spacecraft over a visibility, with AOS, LOS and a contact type |
-| **Contact execution** | passplan-executive's run of one contact: `scheduled → active (held) → complete`, or `rejected` / `cancelled`; graded pass or fail |
+| **Contact execution** | passplan-executive's run of one contact: `scheduled → active (held) → complete`, or `rejected` / `cancelled`; graded pass, fail or skipped |
 | **Contact schedule** | Mission Planning's list of contacts, each with antenna, AOS, LOS and contact type |
 | **Contact template** | JSON document defining a contact's ordered tasks, their earliest starts and the dynamic window; identified by its contact type |
 | **Contact type** | Field of a contact template (e.g. LEOP, Nominal, Anomaly, Blind acquisition); one template per type; assigned to each contact by Mission Planning; independent of spacecraft mode (out of scope in v1) |
@@ -788,7 +861,7 @@ Decided in rev. 5:
 | **SCID** | Spacecraft identifier: the target of a task execution |
 | **SOH** | State of health: real-time housekeeping telemetry |
 | **Spacecraft task** | A task whose procedure has scope spacecraft; runs only between AOS and LOS |
-| **SPC load** | Stored program command load: the mechanism for loading a schedule onto one spacecraft. In v1 generated once per day for 00:00:00Z to 23:59:59Z and uploaded by an `spc-load` activity on the dynamic list; a successful load activates it |
+| **SPC load** | Stored program command load: the mechanism for loading a schedule onto one spacecraft. In v1 generated once per day for 00:00:00Z to 23:59:59Z and uploaded by an `spc-load` activity on the dynamic list. Uploaded when that task passes, active when the spacecraft reports its `schedule_version` (BD-107) |
 | **Task** | The run of one activity in one contact execution: `starting → running (prompting) → complete (pass, fail, cancelled)`; a retry goes through `retrying` back to `starting`, and a cancel through `cancelling` to `complete` |
 | **Task execution** | One attempt by command-control to execute a task, reporting step progress k/N and a final result; a retry is a new task execution |
 | **Template activity** | An activity defined by the contact template; belongs to one contact execution and counts as fail if it doesn't run |

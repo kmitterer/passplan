@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Spacecraft{% endblock %}
+{% block main %}
+<h1>Spacecraft</h1>
+<form id="selection" class="selection" onsubmit="return false">
+  <p class="note">Tick one or more spacecraft, then:</p>
+  {% include "_selection.html" %}
+</form>
+<table id="spacecraft-list" class="contacts">
+  <thead><tr><th>Select</th><th>SCID</th><th>PassplanMode</th><th>DynamicListMode</th><th>Schedule version</th></tr></thead>
+  <tbody id="spacecraft-rows" hx-get="/fragments/spacecraft-list" hx-trigger="sse:spacecraft-list" hx-swap="innerHTML">
+  {% include "_spacecraft_rows.html" %}
+  </tbody>
+</table>
+{% endblock %}

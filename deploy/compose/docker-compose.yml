@@ -1,0 +1,359 @@
+# passplan demo: eight applications and their infrastructure (design.md §10.1).
+# Run from the repository root:  make up   (or ./scripts/dev.ps1 up)
+# Host ports are bound to 127.0.0.1 only. Secrets come from deploy/compose/.env (git-ignored).
+# CPU limits are caps against a runaway container, not a budget that adds up to 4 cores:
+# total use is checked by TC-49 against REQ-701's 4 cores (design.md §10.1).
+name: passplan
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=16m,mode=1777"]
+  stop_grace_period: 20s
+  restart: unless-stopped
+
+x-app: &app
+  <<: *hardening
+  user: "10001:10001"
+  healthcheck:
+    # bash and /dev/tcp, not a Python process: that costs about 0.3 s of CPU each time, and
+    # inside the container's CPU quota it delays the application's own work (#18).
+    test:
+      - CMD
+      - bash
+      - -c
+      - >-
+        exec 3<>/dev/tcp/127.0.0.1/8080
+        && printf 'GET /readyz HTTP/1.0\r\n\r\n' >&3
+        && read -r -t 2 _ code _ <&3 && [ "$$code" = 200 ]
+    interval: 10s
+    timeout: 4s
+    start_period: 30s
+    start_interval: 2s
+    retries: 3
+
+x-app-env: &app-env
+  SERVICE_VERSION: "0.1.0"
+  SERVICE_ENVIRONMENT: demo
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  SHUTDOWN_DRAIN_S: "3"
+  SHUTDOWN_TIMEOUT_S: "12"
+
+x-infra-ready: &infra-ready
+  kafka-init:
+    condition: service_completed_successfully
+  redis:
+    condition: service_healthy
+
+services:
+  passplan-ui:
+    <<: *app
+    image: passplan/passplan-ui:${PASSPLAN_TAG:-dev}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        APP: passplan-ui
+    ports: ["127.0.0.1:8100:8080"]
+    environment:
+      <<: *app-env
+      REDIS_PASSWORD: ${REDIS_PASSWORD_PASSPLAN_UI:?set in deploy/compose/.env}
+      EXECUTIVE_URL: http://passplan-executive:8080
+      ADMINISTRATOR_URL: http://passplan-administrator:8080
+    depends_on:
+      <<: *infra-ready
+      passplan-executive:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 160M}
+
+  passplan-executive:
+    <<: *app
+    image: passplan/passplan-executive:${PASSPLAN_TAG:-dev}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        APP: passplan-executive
+    ports: ["127.0.0.1:8101:8080"]
+    environment:
+      <<: *app-env
+      REDIS_PASSWORD: ${REDIS_PASSWORD_PASSPLAN_EXECUTIVE:?set in deploy/compose/.env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_PASSWORD: ${PASSPLAN_EXECUTIVE_DB_PASSWORD:?set in deploy/compose/.env}
+      COMMAND_CONTROL_URL: http://command-control:8080
+      FAULTS_ENABLED: "true"
+    depends_on:
+      <<: *infra-ready
+      postgres:
+        condition: service_healthy
+      passplan-administrator:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 256M}
+
+  passplan-administrator:
+    <<: *app
+    image: passplan/passplan-administrator:${PASSPLAN_TAG:-dev}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        APP: passplan-administrator
+    ports: ["127.0.0.1:8102:8080"]
+    environment:
+      <<: *app-env
+      REDIS_PASSWORD: ${REDIS_PASSWORD_PASSPLAN_ADMINISTRATOR:?set in deploy/compose/.env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_PASSWORD: ${PASSPLAN_ADMINISTRATOR_DB_PASSWORD:?set in deploy/compose/.env}
+      CONTENT_DIR: /content
+      SCENARIO: default
+    volumes:
+      - ../../content:/content:ro
+    depends_on:
+      <<: *infra-ready
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 192M}
+
+  sim-clock:
+    <<: *app
+    image: passplan/sim-clock:${PASSPLAN_TAG:-dev}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        APP: sim-clock
+    ports: ["127.0.0.1:8103:8080"]
+    environment:
+      <<: *app-env
+      REDIS_PASSWORD: ${REDIS_PASSWORD_SIM_CLOCK:?set in deploy/compose/.env}
+      CONTENT_DIR: /content
+      SCENARIO: default
+    volumes:
+      - ../../content:/content:ro
+    depends_on:
+      <<: *infra-ready
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 128M}
+
+  mission-planning:
+    <<: *app
+    image: passplan/mission-planning:${PASSPLAN_TAG:-dev}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        APP: mission-planning
+    ports: ["127.0.0.1:8104:8080"]
+    environment:
+      <<: *app-env
+      REDIS_PASSWORD: ${REDIS_PASSWORD_MISSION_PLANNING:?set in deploy/compose/.env}
+      CONTENT_DIR: /content
+      SCENARIO: default
+      LOADS_DIR: /data/loads
+    volumes:
+      - ../../content:/content:ro
+      - ../../data/loads:/data/loads:rw
+    depends_on:
+      <<: *infra-ready
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 128M}
+
+  command-control:
+    <<: *app
+    image: passplan/command-control:${PASSPLAN_TAG:-dev}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        APP: command-control
+    ports: ["127.0.0.1:8105:8080"]
+    environment:
+      <<: *app-env
+      REDIS_PASSWORD: ${REDIS_PASSWORD_COMMAND_CONTROL:?set in deploy/compose/.env}
+      LOADS_DIR: /data/loads
+      ADMINISTRATOR_URL: http://passplan-administrator:8080
+    volumes:
+      - ../../data/loads:/data/loads:ro
+    depends_on:
+      <<: *infra-ready
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 128M}
+
+  ground:
+    <<: *app
+    image: passplan/ground:${PASSPLAN_TAG:-dev}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        APP: ground
+    ports: ["127.0.0.1:8106:8080"]
+    environment:
+      <<: *app-env
+      REDIS_PASSWORD: ${REDIS_PASSWORD_GROUND:?set in deploy/compose/.env}
+    depends_on:
+      <<: *infra-ready
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 128M}
+
+  spacecraft:
+    <<: *app
+    image: passplan/spacecraft:${PASSPLAN_TAG:-dev}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        APP: spacecraft
+    ports: ["127.0.0.1:8107:8080"]
+    environment:
+      <<: *app-env
+      REDIS_PASSWORD: ${REDIS_PASSWORD_SPACECRAFT:?set in deploy/compose/.env}
+      CONTENT_DIR: /content
+      SCENARIO: default
+    volumes:
+      - ../../content:/content:ro
+    depends_on:
+      <<: *infra-ready
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 128M}
+
+  kafka:
+    <<: *hardening
+    image: apache/kafka:3.9.2
+    hostname: kafka
+    ports: ["127.0.0.1:19092:19092"]
+    environment:
+      CLUSTER_ID: passplan-demo-kraft-01
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENERS: INTERNAL://:9092,EXTERNAL://:19092,CONTROLLER://:9093
+      # Containers use kafka:9092; tests on the host use 127.0.0.1:19092.
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://127.0.0.1:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_NUM_PARTITIONS: "3"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS: "3"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_NUM_PARTITIONS: "3"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_LOG4J_ROOT_LOGLEVEL: WARN
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx256m
+      LOG_DIR: /tmp/kafka-logs
+    tmpfs: ["/tmp:size=64m,mode=1777", "/opt/kafka/config:size=4m,mode=1777"]
+    volumes: ["kafka-data:/var/lib/kafka/data"]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9092"]
+      interval: 5s
+      timeout: 3s
+      start_period: 30s
+      retries: 10
+    deploy:
+      resources:
+        limits: {cpus: "1.5", memory: 640M}
+
+  kafka-init:
+    <<: *hardening
+    image: apache/kafka:3.9.2
+    restart: "no"
+    entrypoint: ["bash", "/scripts/init-topics.sh"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_HEAP_OPTS: -Xmx128m
+      KAFKA_LOG4J_OPTS: -Dlog4j.configuration=file:/opt/kafka/config/tools-log4j.properties
+      LOG_DIR: /tmp/kafka-logs
+      TOPICS_FILE: /topics/topics.txt
+    volumes:
+      - ./kafka/init-topics.sh:/scripts/init-topics.sh:ro
+      - ./kafka/topics.txt:/topics/topics.txt:ro
+    depends_on:
+      kafka:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 384M}
+
+  postgres:
+    <<: *hardening
+    image: postgres:18.2-alpine
+    user: postgres
+    ports: ["127.0.0.1:15432:5432"]
+    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=50"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set in deploy/compose/.env}
+      PASSPLAN_EXECUTIVE_DB_PASSWORD: ${PASSPLAN_EXECUTIVE_DB_PASSWORD:?set in deploy/compose/.env}
+      PASSPLAN_ADMINISTRATOR_DB_PASSWORD: ${PASSPLAN_ADMINISTRATOR_DB_PASSWORD:?set in deploy/compose/.env}
+    tmpfs: ["/tmp:size=16m,mode=1777", "/var/run/postgresql:size=1m,mode=1777"]
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./postgres/init-databases.sh:/docker-entrypoint-initdb.d/10-databases.sh:ro
+    healthcheck:
+      # TCP, so the temporary init server (sockets only) doesn't count as ready
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"]
+      interval: 5s
+      timeout: 3s
+      start_period: 20s
+      retries: 10
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 256M}
+
+  redis:
+    <<: *hardening
+    image: redis:8.4.0-alpine
+    user: "999:1000"
+    entrypoint: ["sh", "/scripts/start.sh"]
+    ports: ["127.0.0.1:16379:6379"]
+    environment:
+      REDIS_HEALTHCHECK_PASSWORD: ${REDIS_HEALTHCHECK_PASSWORD:?set in deploy/compose/.env}
+      REDIS_PASSWORD_PASSPLAN_UI: ${REDIS_PASSWORD_PASSPLAN_UI:?set in deploy/compose/.env}
+      REDIS_PASSWORD_PASSPLAN_EXECUTIVE: ${REDIS_PASSWORD_PASSPLAN_EXECUTIVE:?set in deploy/compose/.env}
+      REDIS_PASSWORD_PASSPLAN_ADMINISTRATOR: ${REDIS_PASSWORD_PASSPLAN_ADMINISTRATOR:?set in deploy/compose/.env}
+      REDIS_PASSWORD_SIM_CLOCK: ${REDIS_PASSWORD_SIM_CLOCK:?set in deploy/compose/.env}
+      REDIS_PASSWORD_MISSION_PLANNING: ${REDIS_PASSWORD_MISSION_PLANNING:?set in deploy/compose/.env}
+      REDIS_PASSWORD_COMMAND_CONTROL: ${REDIS_PASSWORD_COMMAND_CONTROL:?set in deploy/compose/.env}
+      REDIS_PASSWORD_GROUND: ${REDIS_PASSWORD_GROUND:?set in deploy/compose/.env}
+      REDIS_PASSWORD_SPACECRAFT: ${REDIS_PASSWORD_SPACECRAFT:?set in deploy/compose/.env}
+    volumes:
+      - redis-data:/data
+      - ./redis/start.sh:/scripts/start.sh:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - REDISCLI_AUTH="$$REDIS_HEALTHCHECK_PASSWORD" redis-cli --no-auth-warning --user healthcheck ping | grep -q PONG
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+      retries: 10
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 128M}
+
+volumes:
+  kafka-data:
+  postgres-data:
+  redis-data:

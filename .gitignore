@@ -1,0 +1,38 @@
+# Secrets: only .env.example (placeholders) is committed
+.env
+.env.*
+!.env.example
+
+# Local tools (uv, Python 3.13) and environments
+.tools/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+
+# Data written while the demo runs (ADR 0010)
+data/
+
+# Test output
+test-results/
+reports/
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Agent worktrees
+.worktrees/
+
+# Temporary content written by acceptance tests
+content/**/zz-test-*

@@ -1,0 +1,35 @@
+[project]
+name = "service-kit"
+version = "0.1.0"
+description = "Service plumbing: settings, logs, metrics, tracing, health, shutdown, Kafka, Redis, PostgreSQL"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "contracts",
+    "simclock",
+    "fastapi>=0.115",
+    "uvicorn>=0.34",
+    "pydantic>=2.10",
+    "aiokafka>=0.12",
+    "redis>=5.2",
+    "prometheus-client>=0.21",
+    "ecs-logging>=2.2",
+    "opentelemetry-api>=1.29",
+    "opentelemetry-sdk>=1.29",
+]
+
+[project.optional-dependencies]
+# Only passplan-executive and passplan-administrator own a database; emulator images
+# must not carry these packages.
+postgres = [
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncpg>=0.30",
+    "alembic>=1.14",
+]
+
+[tool.uv.sources]
+contracts = { workspace = true }
+simclock = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.14,<0.15"]
+build-backend = "uv_build"

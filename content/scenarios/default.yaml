@@ -1,0 +1,31 @@
+# The default scenario (design.md §6.1, REQ-703): 12 spacecraft in two planes, two ground
+# sites with three antennas each, three days of visibilities.
+scenario: default
+clock:
+  start_time: "2027-01-04T00:00:00.000Z"  # simulated
+  speed: 10        # 0 < speed <= 30
+  paused: false
+spacecraft:        # SCIDs "101" to "112"
+  - {scid: "101", dynamic_list_mode: automated, passplan_mode: operating}
+  - {scid: "102", dynamic_list_mode: automated, passplan_mode: operating}
+  - {scid: "103", dynamic_list_mode: automated, passplan_mode: operating}
+  - {scid: "104", dynamic_list_mode: automated, passplan_mode: operating}
+  - {scid: "105", dynamic_list_mode: automated, passplan_mode: operating}
+  - {scid: "106", dynamic_list_mode: automated, passplan_mode: operating}
+  - {scid: "107", dynamic_list_mode: automated, passplan_mode: operating}
+  - {scid: "108", dynamic_list_mode: automated, passplan_mode: operating}
+  - {scid: "109", dynamic_list_mode: automated, passplan_mode: operating}
+  - {scid: "110", dynamic_list_mode: automated, passplan_mode: operating}
+  - {scid: "111", dynamic_list_mode: automated, passplan_mode: operating}
+  - {scid: "112", dynamic_list_mode: automated, passplan_mode: operating}
+sites:
+  - {site: svalbard, antennas: [SVB-1, SVB-2, SVB-3]}
+  - {site: fairbanks, antennas: [FBK-1, FBK-2, FBK-3]}
+# Made by tools/scenario/make_visibilities.py from a fixed seed; relative to this file.
+visibilities: default/visibilities.csv
+planning:
+  daily_at: "12:00:00"   # when the next day's schedule, load file and spc-load are made
+  turnaround_s: 240      # BD-91: LOS + 2 min to the next AOS - 2 min on one antenna
+  contact_type: nominal  # unless the visibility row names one
+activities: []           # extra activities Mission Planning adds: {at, scid, procedure_id, arguments}
+faults: []               # increment 7

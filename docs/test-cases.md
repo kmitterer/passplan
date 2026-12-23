@@ -1,7 +1,9 @@
 # Acceptance test cases
 
-- Status: updated 2026-12-21 with the owner's changes: a maximum of 60x, no full-day run, and
-  no Elasticsearch or Kibana yet (BD-93, BD-94)
+- Status: updated 2026-12-21 with the owner's changes: a maximum of 30x (BD-99, 2026-12-22; it was 60x), no full-day run, and
+  no Elasticsearch or Kibana yet (BD-93, BD-94). Updated 2026-12-22: Kubernetes and TC-61
+  deferred to v2 (BD-100); the lead may correct a test case during the v1 build and records
+  each correction in [v1-build-log.md](v1-build-log.md) for the owner's review
 - These decide whether passplan v1 is done. How they are run and who writes them is in
   [ways-of-working.md](ways-of-working.md).
 
@@ -19,11 +21,11 @@
 - **Repeatable:** fixed scenario and fixed start time. Random values are used only in TC-62,
   from a recorded seed, so a failing run can be repeated exactly. A case that passes only
   sometimes counts as failed.
-- **Clock speed:** 10x unless a case says otherwise, and never above 60x. Times below are simulated, with a
+- **Clock speed:** 10x unless a case says otherwise, and never above 30x. Times below are simulated, with a
   tolerance of 2 s, unless marked "real".
 
-**Clock speed risk.** At 60x the 30 s watchdog lasts 0.5 s of real time, and the 10 s
-telemetry staleness limit 0.17 s. Normal message delays could then cause false stalls and
+**Clock speed risk.** At 30x the 30 s watchdog lasts 1 s of real time, and the 10 s
+telemetry staleness limit 0.33 s. Normal message delays could then cause false stalls and
 failed checks. TC-62 looks for this.
 
 **Deferred** cases aren't run in the initial development and don't count towards done.
@@ -62,7 +64,7 @@ The **Nominal contact** has the template in CONOPS §4.3: `gep-check` at AOS −
 | TC-19 | An `spc-load` is still listed after its day has ended | Never starts in automated, manual or held; shown as expired; not in the forecast | REQ-027 |
 | TC-20 | An `spc-load` is listed and no contact is left before its day starts | One alert and one contact request, with SCID, reason and time window | REQ-012, REQ-045 |
 | TC-21 | Two contacts of one spacecraft on different antennas, 60 s apart | The first's teardown and the second's setup run at the same time, and neither is delayed | REQ-032 |
-| TC-22 | As TC-21, but the first contact's spacecraft task never confirms its cancel at LOS | The second contact's ground tasks run. Its spacecraft tasks don't start, an operator's start is refused, and an alert is raised. Once the confirmation arrives they start late if they still fit | REQ-028 |
+| TC-22 | As TC-21, but the first contact's spacecraft task confirms its cancel only after the first contact's `contact.stop` (corrected 2026-12-22) | The second contact's ground tasks run. Its spacecraft tasks don't start, an operator's start is refused, and an alert is raised. Once the confirmation arrives they start late if they still fit | REQ-028 |
 
 ## 4. Failures and prompts
 
@@ -70,14 +72,15 @@ The **Nominal contact** has the template in CONOPS §4.3: `gep-check` at AOS −
 |---|---|---|---|
 | TC-23 | `health-check` fails at step 3 | `task.complete` carries fail, step 3 and the message; the UI shows it. The next activity starts. Grade fail | REQ-031, REQ-033, REQ-047 |
 | TC-24 | A dynamic activity fails | Not started again automatically in this contact; the next one runs; it is tried in the next contact. An operator can start it by hand in this one | REQ-035, REQ-037 |
-| TC-25 | command-control goes quiet for 31 s: before `task.begin`, between steps, and after `task.cancel` | One `task.stall` each, with `waiting_for` begin, advance and finish. When it carries on, one `task.recover`. The task doesn't fail | REQ-031 |
+| TC-25 | command-control goes quiet for 31 s: before `task.begin`, between steps, and after `task.cancel` | One `task.stall` each, with `waiting_for` begin, advance and finish. When it carries on, one `task.recover`. No task fails because of the stall; the one being cancelled completes as cancelled (corrected 2026-12-22) | REQ-031 |
 | TC-26 | A procedure prompts and the operator answers retry | The old execution is cancelled. Only after its `task.finish` does a new one start, with a new execution ID. Nothing else starts meanwhile | REQ-042 |
 | TC-27 | As TC-26, answered cancel | Task completes as cancelled and the next activity starts | REQ-042 |
 | TC-28 | A retry that can't finish in time; then one that runs out of time while the old execution is being cancelled | First: refused with the reason, and the prompt stays open. Second: the task completes as cancelled | REQ-042 |
 | TC-29 | A prompt is never answered | No stall. The task is cancelled at its bound | REQ-031, REQ-039, REQ-042 |
 | TC-30 | A result arrives for an execution that has been replaced by a retry | Ignored; the current execution isn't affected | REQ-031 |
 | TC-31 | The ground link never comes up | Contact times don't move. Spacecraft tasks fail or are cancelled with reasons. Grade fail. Unfinished dynamic activities stay on the list | REQ-036, REQ-047, REQ-704 |
-| TC-32 | The link drops 2 minutes before LOS | As TC-31 for the tasks after the drop; earlier passes are kept | REQ-036, REQ-047, REQ-704 |
+| TC-32 | The link drops 2 minutes before LOS | As TC-31 for the spacecraft tasks after the drop (ground tasks may still pass); earlier passes are kept (corrected 2026-12-22) | REQ-036, REQ-047, REQ-704 |
+| TC-63 | A procedure script ignores `task.cancel` and keeps running, and its task is cancelled at its bound; later, command-control is restarted while another execution of the spacecraft runs (not the `ignore-cancel` fault, which breaks this on purpose) (added 2026-12-22) | The cancelled execution's `task.finish` is `cancelled`, within 2 s (real) of the `task.cancel`, and the spacecraft's next task starts. After the restart, the open execution finishes as `fail` ("interrupted by restart") and the spacecraft's next task can start | REQ-064 |
 
 ## 5. Operator control
 
@@ -89,6 +92,7 @@ The **Nominal contact** has the template in CONOPS §4.3: `gep-check` at AOS −
 | TC-36 | A spacecraft is paused for a whole contact | `contact.start` and `contact.stop` still fire; no task runs; grade skipped; template activities cancelled ("paused") | REQ-040, REQ-041 |
 | TC-37 | A spacecraft is paused during a task and resumed before LOS | The task finishes and is recorded; late activities then start if they fit. Other spacecraft aren't affected | REQ-040, REQ-041 |
 | TC-38 | A hazardous activity is approved, denied, and left unanswered | Approval requested at least 15 min before `contact.start`. It runs only if approved | REQ-023, REQ-024 |
+| TC-64 | A hazardous dynamic activity is listed through three contacts of its spacecraft. Contact 1: approved, but a constraint is false (`set-telemetry`), so it doesn't run. Contact 2: denied. Contact 3: approved (added 2026-12-22) | One `approval.request` per contact, at its `contact.start` − 15 min, `deadline` its `contact.start`. Contact 1: not run; the grant doesn't carry over. Contact 2: a new request; after the deny the activity stays on the list and is neither selected nor startable by an operator, and no `approval-missing` alert is raised. Contact 3: a new request; after the grant it is selected and runs | REQ-023, REQ-035 |
 | TC-39 | The Operator role tries to approve and to pause; then the Ops Lead does | Operator refused (403), nothing changes. Ops Lead succeeds | REQ-054 |
 | TC-40 | Each kind of operator action is taken once | One `operator-action.record` each, per spacecraft, with actor, time and reason | REQ-063 |
 
@@ -98,7 +102,7 @@ The **Nominal contact** has the template in CONOPS §4.3: `gep-check` at AOS −
 |---|---|---|---|
 | TC-41 | Three contacts are active, one with a prompt and one with a stall | All three are shown without any selection, with task states, step k of N, prompt, stall and a countdown to LOS. Changes show within 1 s (real) | REQ-051, REQ-053 |
 | TC-42 | The operator opens an upcoming contact | Forecast shown, clearly marked as predicted. Dynamic activities look different from template ones. No forecast is loaded before it is opened | REQ-050, REQ-056 |
-| TC-43 | A contact that completed 6 days ago | Still in the history, with grade, results and reasons | REQ-052 |
+| TC-43 | Contacts that completed earlier in the run, after they have left the active view (corrected 2026-12-22, see v1-build-log.md) | In the history, newest first, with grade, results and reasons. The 7-day retention is checked by a unit test of the purge rule | REQ-052 |
 
 ## 7. Restarts and Redis
 
@@ -106,25 +110,25 @@ The **Nominal contact** has the template in CONOPS §4.3: `gep-check` at AOS −
 |---|---|---|---|
 | TC-44 | passplan-executive is killed during a task, a hold and an open prompt, and starts again after 20 s (real) | Everything is as it was. The running task is matched to its execution, not started twice. Contact times that passed meanwhile are applied | REQ-062 |
 | TC-45 | passplan-executive is killed after saving a change and before publishing its event | The event is published once it is back; none is lost | REQ-061 |
-| TC-46 | Each application in turn is killed and restarted mid-contact, after at least 1,000 events | Same state as before. It reads only the events after its saved position, never the earlier ones (measured from its first position) | REQ-705 |
-| TC-47 | Redis is emptied while passplan-executive and passplan-ui are stopped | Both rebuild. No contact, task, hold, prompt or list is lost | REQ-062, REQ-705 |
+| TC-46 | Each application in turn is killed and restarted mid-contact, after the stack's topics hold at least 1,000 events | Same state as before. For each partition it consumes from a saved position (consumers that re-read a compacted topic by design log `consumer-replayed` and are exempt), it resumes at or after the end offset before the kill and no later than the end offset after it (corrected 2026-12-22) | REQ-705 |
+| TC-47 | Every key of passplan-executive and passplan-ui is deleted while both are stopped (the emulators' keys stay; losing them restarts the scenario, `redis-keys.md`) (corrected 2026-12-22) | Both rebuild. No contact, task, hold, prompt or list is lost | REQ-062, REQ-705 |
 | TC-48 | Every event is delivered twice | Same results as once; no task runs twice | REQ-030, REQ-037 |
-| TC-59 | After TC-62, every key in Redis is listed | Each matches one pattern in `redis-keys.md`, with the right type and expiry. An application is refused another's prefix | REQ-705 |
+| TC-59 | After TC-62 (or alone), every key in Redis is listed | Each matches one pattern in `redis-keys.md`, with the right type and expiry. An application is refused another's prefix | REQ-705 |
 
 ## 8. Demo, logs and platform
 
 | ID | Given and when | Then | Requirements |
 |---|---|---|---|
-| TC-49 | One `docker compose up` on a clean laptop | All containers healthy, contacts running. Total use stays within 4 cores and 8 GB. Memory and image size of each container are reported against the targets in `design.md` §9 | REQ-701 |
-| TC-50 | The clock is set to 1x, 10x and 60x, then paused | Every application agrees on the simulated time to within 50 ms (real). Nothing starts while the clock is paused | REQ-702 |
-| TC-51 | The same scenario is run twice | Same contacts, tasks, results and grades | REQ-703 |
+| TC-49 | One `docker compose up` on a clean laptop | All containers healthy, contacts running. Total use stays within 4 cores and 8 GB. Memory and image size of each container are reported against the targets in `design.md` §10.1 | REQ-701 |
+| TC-50 | The clock is set to 1x, 10x and 30x, then paused | Every application agrees on the simulated time to within 50 ms (real). Nothing starts while the clock is paused | REQ-702 |
+| TC-51 | The same scenario is run twice from `clean`, 45 simulated minutes each at 30x, compared on contacts that begin at least 2 minutes after both runs are ready (corrected 2026-12-22) | Same contacts, tasks, results and grades | REQ-703 |
 | TC-52 | Each fault is injected from a scenario and on demand | Each has the effect described in TC-22 to TC-32 | REQ-704 |
 | TC-53 | Kafka, then PostgreSQL, is stopped and started | `/healthz` stays 200. `/readyz` turns 503, then 200 again | REQ-901, REQ-902 |
 | TC-54 | SIGTERM during a request | Request completes, `/readyz` turns 503, exit code 0 within the time limit | REQ-903 |
 | TC-55 | A few good and bad requests | `/metrics` shows rate, errors and duration for each route | REQ-904 |
-| TC-56 | All log lines from TC-62 are checked | Every line is one JSON object with only the fields in `logging.md`, and the right types. No secret, argument value or event body | REQ-905 |
+| TC-56 | All log lines from TC-62 (or all lines so far, when run alone) are checked | Every line is one JSON object with only the fields in `logging.md`, and the right types. No secret, argument value or event body | REQ-905 |
 | TC-57 | **Deferred.** Search Elasticsearch for one contact ID, then for one of its trace IDs | The contact's story in order; and one task followed through passplan-executive and command-control | REQ-706 |
 | TC-58 | **Deferred.** Elasticsearch is stopped for 5 min (real) during contacts | Contact results unchanged. The missing log lines arrive afterwards | REQ-706 |
-| TC-60 | **Deferred.** The default scenario runs a full day at 60x (24 min real), without faults | Every contact is graded pass. No stall, no `error` log line, no restart, and memory doesn't keep growing | REQ-701, REQ-702, REQ-703 |
-| TC-61 | passplan-executive is deployed to a local kind cluster | Runs as non-root with a read-only file system; probes pass; one API call works | REQ-901, REQ-902, REQ-904 |
-| TC-62 | Three contacts without faults, while the clock speed changes at arbitrary moments between 1x and 60x: during tasks, near AOS and LOS, and while a cancel is pending. Run with at least five seeds | Same results and grades as at a steady 10x. No false stall, no task started or cancelled at the wrong simulated time, no `error` log line, no restart | REQ-702, REQ-703, REQ-031 |
+| TC-60 | **Deferred.** The default scenario runs a full day at 30x (48 min real), without faults | Every contact is graded pass. No stall, no `error` log line, no restart, and memory doesn't keep growing | REQ-701, REQ-702, REQ-703 |
+| TC-61 | **Deferred.** v2 (BD-100). passplan-executive is deployed to a local kind cluster | Runs as non-root with a read-only file system; probes pass; one API call works | REQ-901, REQ-902, REQ-904 |
+| TC-62 | Three contacts without faults, while the clock speed changes between 1x and 30x at random moments, including during tasks, within a few seconds of AOS and LOS, and while a cancel is pending. Run with at least five recorded seeds (corrected 2026-12-22) | Same results and grades as at a steady 10x. No false stall, no task started or cancelled at the wrong simulated time, no `error` log line, no restart | REQ-702, REQ-703, REQ-031 |

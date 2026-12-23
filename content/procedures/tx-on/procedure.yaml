@@ -1,0 +1,8 @@
+procedure_id: tx-on
+version: 1
+description: Turn on the transmitter
+scope: spacecraft
+arguments: []
+constraints: []
+expected_duration_s: 20
+hazardous: false

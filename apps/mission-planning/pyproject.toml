@@ -1,0 +1,23 @@
+[project]
+name = "mission-planning"
+version = "0.1.0"
+description = "Mission Planning emulator"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "contracts",
+    "simclock",
+    "pyyaml>=6.0",
+    "service-kit",
+]
+
+[project.scripts]
+mission-planning = "mission_planning.main:run"
+
+[tool.uv.sources]
+contracts = { workspace = true }
+simclock = { workspace = true }
+service-kit = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.14,<0.15"]
+build-backend = "uv_build"

@@ -1,0 +1,6 @@
+{% if not contacts %}<p class="empty">No contact is active.</p>{% endif %}
+{% for c in contacts %}
+<div class="panel-wrap" hx-get="/fragments/contact/{{ c.contact_id }}" hx-trigger="sse:contact-{{ c.contact_id }}" hx-swap="innerHTML">
+{% include "_contact.html" %}
+</div>
+{% endfor %}
