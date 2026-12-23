@@ -1395,3 +1395,121 @@ async def test_operator_actions_and_approvals_reread_what_they_changed(rig: Rig)
 
 def test_times_are_rfc3339_with_milliseconds() -> None:
     assert format_time(datetime(2030, 1, 1, tzinfo=UTC)) == "2030-01-01T00:00:00.000Z"
+
+
+# ---------------------------------------------------------------------------- a big fleet (#45)
+
+FLEET = 200
+
+
+class Counted:
+    """Counts the Redis round trips and the status hashes written."""
+
+    def __init__(self, rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.calls = 0
+        self.hsets = 0
+        self.pipelines_before = rig.redis.pipelines
+        redis = rig.redis
+        for name in ("get", "set", "hgetall", "hget", "hset", "smembers", "sadd", "zrange"):
+            monkeypatch.setattr(redis, name, self._counted(getattr(redis, name)))
+        pipeline = type(redis).pipeline
+
+        def counted_pipeline(*args: Any, **kwargs: Any) -> Any:
+            pipe = pipeline(redis, *args, **kwargs)
+            hset = pipe.hset
+
+            def counted_hset(*a: Any, **k: Any) -> Any:
+                self.hsets += 1
+                return hset(*a, **k)
+
+            pipe.hset = counted_hset  # type: ignore[method-assign]
+            return pipe
+
+        monkeypatch.setattr(redis, "pipeline", counted_pipeline)
+
+    def _counted(self, call: Any) -> Any:
+        async def counted(*args: Any, **kwargs: Any) -> Any:
+            self.calls += 1
+            return await call(*args, **kwargs)
+
+        return counted
+
+    def trips(self, rig: Rig) -> int:
+        return self.calls + rig.redis.pipelines - self.pipelines_before
+
+
+async def test_a_status_refresh_of_a_big_fleet_takes_two_round_trips_and_writes_the_changes(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.executive.fleet = [status(f"zz-test-{n:03}") for n in range(FLEET)]
+    await rig.updater.load()
+    counted = Counted(rig, monkeypatch)
+    await rig.updater.apply_statuses(rig.executive.fleet)
+    assert (counted.trips(rig), counted.hsets) == (1, 0)  # nothing changed: one read
+    assert "spacecraft-list" not in rig.sent
+    rig.executive.fleet[7] = {**status("zz-test-007"), "passplan_mode": "paused"}
+    await rig.updater.apply_statuses(rig.executive.fleet)
+    assert (counted.trips(rig), counted.hsets) == (3, 1)  # one read, one write of one hash
+    assert {"spacecraft-zz-test-007", "spacecraft-list"} <= set(rig.sent)
+    assert "spacecraft-zz-test-008" not in rig.sent
+    assert (await rig.store.status("zz-test-007") or {})["passplan_mode"] == "paused"
+    statuses = await rig.store.statuses()
+    assert len(statuses) == FLEET
+    assert statuses[7]["passplan_mode"] == "paused"
+
+
+async def test_schedule_events_of_a_big_fleet_share_one_fleet_read(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The work per event doesn't grow with the fleet: a burst of forecasts for every
+    spacecraft reads /v1/spacecraft once or twice, not once per event."""
+    rig.executive.fleet = [status(f"zz-test-{n:03}") for n in range(FLEET)]
+    await rig.updater.load()
+    rig.executive.calls.clear()
+    counted = Counted(rig, monkeypatch)
+    for n in range(FLEET):
+        body = {"scid": f"zz-test-{n:03}", "computed_at": at(n), "contacts": []}
+        await rig.updater.handle(event(events.FORECAST_UPDATE, body), None)
+    await rig.updater.settle()
+    fleet_reads = [c for c in rig.executive.calls if c[0] == "spacecraft"]
+    assert 1 <= len(fleet_reads) <= 2
+    assert counted.hsets == 0  # no status changed
+    # per event: the upcoming list's read and write and the forecast's check, a few trips
+    assert counted.trips(rig) / FLEET < 8
+
+
+async def test_an_event_applied_late_is_logged_once_per_interval(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    await rig.updater.load()
+    wall = rig.clock.wall
+    assert isinstance(wall, ManualWallClock)
+
+    class Record:
+        topic, partition, offset = "passplan.alert.v1", 0, 1
+
+        def __init__(self, seconds_ago: float) -> None:
+            self.timestamp = int((wall.now().timestamp() - seconds_ago) * 1000)
+
+    def lagging() -> list[Any]:
+        return [r for r in caplog.records if getattr(r, "event.action", "") == "apply-lagging"]
+
+    wall.advance(5)
+    await rig.updater.handle(event("unknown.v1", {}), Record(0.5))
+    assert lagging() == []
+    await rig.updater.handle(event("unknown.v1", {}), Record(2.5))
+    assert len(lagging()) == 1
+    assert getattr(lagging()[0], "event.duration") == 2_500_000_000
+    assert lagging()[0].levelname == "WARNING"
+    await rig.updater.handle(event("unknown.v1", {}), Record(3))
+    assert len(lagging()) == 1  # within the interval: counted, not logged
+    wall.advance(11)
+    await rig.updater.handle(event("unknown.v1", {}), Record(1.5))
+    assert len(lagging()) == 2
+    assert lagging()[1].details["late"] == 2  # type: ignore[attr-defined]
+    # an event older than the start-up load counts from the load
+    wall.advance(11)
+    rig.updater._loaded_at = wall.now().timestamp()
+    await rig.updater.handle(event("unknown.v1", {}), Record(600))
+    assert len(lagging()) == 2

@@ -204,6 +204,7 @@ Lead for pause, resume, grant and deny), 404 `<kind>-not-found`, 422 for a bad b
 |---|---|---|
 | `state-loaded` | info | The UI's Redis cache was filled from passplan-executive's API at start-up |
 | `view-not-loaded` | warn | A screen couldn't be rendered (passplan-executive or Redis unreachable; the page says so), the start-up load failed (retried every 1 to 2 s), or an event couldn't be applied because passplan-executive didn't answer or Redis failed (two messages: `Event not applied: passplan-executive didn't answer`, `Event not applied: Redis error`) |
+| `apply-lagging` | warn | An event, or the re-read it asked for, was applied more than 1 s (real) after it reached Kafka (its record's timestamp; events older than the start-up load count from the load). At most one line per 10 s: `event.duration` the longest lag since the last line, `details.late` how many were late, `details.applied` the last one's event type or re-read key, `details.jobs` the re-reads pending (#45) |
 
 `event.reason` codes of passplan-ui (on `view-not-loaded` and `request-failed`), with the
 error's own text in `details.reason`: `redis-error` (Redis failed, or no pool connection
