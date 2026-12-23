@@ -37,6 +37,7 @@ flowchart LR
     redisData[("redis-data")]
     passplanUi --> kafka
     passplanUi --> redis
+    passplanUi --> passplanExecutive
     passplanExecutive --> kafka
     passplanExecutive --> redis
     passplanExecutive --> postgres
@@ -79,7 +80,7 @@ flowchart LR
 
 | Container | Kind | Image | Host port | Runs | Uses | Mounts |
 |---|---|---|---|---|---|---|
-| passplan-ui | Application container | `passplan/passplan-ui` | 8100 | passplan-ui | kafka, redis |  |
+| passplan-ui | Application container | `passplan/passplan-ui` | 8100 | passplan-ui | kafka, redis, passplan-executive |  |
 | passplan-executive | Application container | `passplan/passplan-executive` | 8101 | passplan-executive | kafka, redis, postgres |  |
 | passplan-administrator | Application container | `passplan/passplan-administrator` | 8102 | passplan-administrator | kafka, redis, postgres | content (ro) |
 | sim-clock | Application container | `passplan/sim-clock` | 8103 | sim-clock | kafka, redis | content (ro) |

@@ -132,6 +132,7 @@ package PassPlanDeployment {
         // Uses
         connection : Uses connect passplanUi to kafka;
         connection : Uses connect passplanUi to redis;
+        connection : Uses connect passplanUi to passplanExecutive;
         connection : Uses connect passplanExecutive to kafka;
         connection : Uses connect passplanExecutive to redis;
         connection : Uses connect passplanExecutive to postgres;
