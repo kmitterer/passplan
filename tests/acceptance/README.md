@@ -22,7 +22,7 @@ still check that `PUT /v1/clock` accepts exactly 30 (paused) and refuses more.
 
 **`slow` (#49):** tests that take more than about 3 min real at 10x: the daily-schedule
 checks (about 72 min from a fresh scenario), TC-11's changing-speed runs, TC-09's
-arguments test, TC-18, TC-23, TC-31, TC-32, TC-38, TC-46, TC-51, TC-62, TC-64, TC-66, and the
+arguments test, TC-18, TC-23, TC-31, TC-32, TC-38, TC-46, TC-51, TC-62, TC-64, TC-66, TC-67's two clean runs, and the
 approval-while-held, spacecraft command-table and ground downlink-gating checks. The full
 verification runs everything.
 
@@ -115,6 +115,13 @@ new procedures `early`, `over`, `boom`). Settled names in their `ASSUMED`: 409 `
 (support/operator.py), `uploaded_load` on `GET /v1/spacecraft`, `data-load-state` and
 `data-uploaded-schedule-version` on the spacecraft's element (support/ui.py), and
 `set-telemetry` of `schedule_version` (support/rf.py).
+
+Contact IDs (#28, BD-106): Mission Planning's IDs are checked in the form
+`support/planning.py` selects, `PASSPLAN_CONTACT_IDS=identity` (`c-<16 hex>`, the default)
+or `numbered` (the old `C-<scid>-<nnnn>`, if #28 is cut); stand-ins always use a random
+`c-<16 hex>`, which both contracts accept. TC-67 (`test_tc67_contact_ids.py`, the only file
+that needs #28) runs a copy of the default scenario from 11:50 twice from clean
+(`destructive`, `slow`) and checks a moved contact and an old-form ID on a stand-in.
 
 Overrides: `PASSPLAN_COMPOSE_FILE`, `PASSPLAN_COMPOSE_ENV_FILE`, `PASSPLAN_COMPOSE_PROJECT`,
 `PASSPLAN_HOST`, `PASSPLAN_KAFKA_BOOTSTRAP`, `PASSPLAN_CONTENT_DIR`, `PASSPLAN_LOADS_DIR`.
