@@ -1,7 +1,7 @@
 """The contact timeline, "Active (beta)" (REQ-066, BD-112).
 
-One table of the contacts around now, in AOS order: the completed ones, then the active
-ones, then a line that marks now, then the upcoming ones. A contact keeps its row from
+One table of the contacts around now: the completed ones, then the active ones, then a line
+that marks now, then the upcoming ones, each group in AOS order. A contact keeps its row from
 scheduled to complete. The window is set either side in hours or in contacts; every active
 contact is shown whatever the window.
 
@@ -115,8 +115,9 @@ class Reads:
 
 
 def select(items: list[dict[str, Any]], window: Window, now: datetime) -> list[dict[str, Any]]:
-    """The contacts the window shows, in AOS order: every active one, the completed ones
-    that ended within ``before`` and the upcoming ones with AOS within ``after``."""
+    """The contacts the window shows: the completed ones that ended within ``before``,
+    every active one, then the upcoming ones with AOS within ``after``; each group in AOS
+    order."""
     past = sorted(
         (c for c in items if c["state"] in PAST and _ended(c) <= now),
         key=_ended,

@@ -520,8 +520,9 @@ package PassPlanRequirements {
 
     requirement <'REQ-066'> contactTimeline : ServiceRequirement {
         doc /* The UI shall offer a contact timeline, "Active (beta)", for shared
-             * situational awareness on a wall display (BD-112). It lists, in one table in
-             * AOS order, the contacts in a window around now: by default those that ended
+             * situational awareness on a wall display (BD-112). It lists, in one table
+             * grouped as completed, active and upcoming, each group in AOS order, the
+             * contacts in a window around now: by default those that ended
              * in the last hour and those whose AOS is in the next hour, either side
              * settable in hours or in number of contacts. Every active contact is shown
              * whatever the window; the window limits only the completed and upcoming
