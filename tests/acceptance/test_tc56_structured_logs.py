@@ -2,10 +2,11 @@
 JSON object with only the fields of docs/logging.md §2, with the right types; no secret,
 argument value or event body.
 
-The test case reads the log lines from TC-62, which needs later increments. Until then it
-reads everything the applications have logged so far (`docker compose logs`). Its file
-sorts after the other increment-1 tests, so in a full run that includes the lines written
-during TC-50 to TC-55: clock changes, outages, shutdowns and restarts.
+The test case reads the log lines from TC-62: that check is in test_tc62_speed_changes.py,
+right after TC-62, so it runs on exactly the lines TC-62 made (increment 7). The checks here
+read everything the applications have logged so far (`docker compose logs`); this file
+sorts after the earlier tests, so in a full run that includes the lines written during
+TC-44 to TC-55: clock changes, outages, kills, shutdowns and restarts.
 
 Secrets: the resolved compose configuration gives the values of the containers' secret
 environment variables (names with PASSWORD, SECRET, TOKEN or KEY) and the passwords in any
@@ -21,7 +22,6 @@ import re
 import time
 import uuid
 from collections import Counter
-from urllib.parse import urlsplit
 
 import pytest
 
@@ -30,30 +30,9 @@ from support import http as web
 
 pytestmark = [pytest.mark.tc("TC-56"), pytest.mark.req("REQ-905")]
 
-SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN|KEY|CREDENTIAL", re.IGNORECASE)
-MIN_SECRET_LEN = 6
-EVENT_BODY_MARKERS = ('"specversion"', "'specversion'")
+EVENT_BODY_MARKERS = logs.EVENT_BODY_MARKERS
 PROBES = {"/healthz", "/readyz", "/metrics"}
 PLAIN_PROBE_200 = re.compile(r"\bGET (/healthz|/readyz|/metrics)\b.*\b200\b")
-
-
-def _secrets() -> dict[str, str]:
-    """name -> value of every secret in the containers' environment. Never printed."""
-    found: dict[str, str] = {}
-    for service, svc in compose.resolved_config().get("services", {}).items():
-        env = svc.get("environment") or {}
-        if isinstance(env, list):
-            env = dict(item.split("=", 1) for item in env if "=" in item)
-        for name, value in env.items():
-            if not isinstance(value, str):
-                continue
-            if SECRET_NAME.search(name) and len(value) >= MIN_SECRET_LEN:
-                found[f"{service}:{name}"] = value
-            if "://" in value:
-                password = urlsplit(value).password
-                if password and len(password) >= MIN_SECRET_LEN:
-                    found[f"{service}:{name} (password in URL)"] = password
-    return found
 
 
 @pytest.fixture(scope="module")
@@ -106,7 +85,7 @@ def test_tc56_every_line_is_ecs_json_with_logging_md_fields(
 def test_tc56_no_secret_canary_or_event_body_in_logs(
     app: str, all_logs: dict[str, list[str]], canaries: dict[str, str]
 ) -> None:
-    secrets = _secrets()
+    secrets = logs.secret_values()
     problems: list[str] = []
     for number, line in enumerate(all_logs[app], start=1):
         for name, value in secrets.items():

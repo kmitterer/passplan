@@ -11,17 +11,20 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
-from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
+from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, ConsumerRebalanceListener
 from aiokafka.client import AIOKafkaClient
 from aiokafka.structs import TopicPartition
 from contracts import CloudEvent
 from opentelemetry import trace
+from pydantic import ValidationError
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from service_kit import actions, tracing
-from service_kit.backoff import retry_until_started
+from service_kit.backoff import backoff_delays, retry_until_started
 from service_kit.metrics import CONSUMER_LAG, EVENTS_CONSUMED, EVENTS_PUBLISHED
 
 log = logging.getLogger(__name__)
@@ -33,6 +36,14 @@ leaves partitions with buffered records out of the next fetch, so events for the
 for the fetch in flight: its wait bounds the latency, and at 30x 500 ms is 15 s simulated."""
 LINGER_MS = 0
 """Producers send at once (design.md §6.6)."""
+INVALID_PAYLOAD = "invalid-payload"
+"""``event.reason`` of an ``event-rejected``: the CloudEvent's data doesn't validate."""
+TRANSIENT_ERRORS: tuple[type[BaseException], ...] = (
+    OSError,
+    RedisConnectionError,
+    RedisTimeoutError,
+)
+"""Handler failures that mean a dependency is away for a moment, not a bad event."""
 TOMBSTONE = "tombstone"
 """The ``type`` label of a tombstone in ``events_published_total``."""
 
@@ -185,9 +196,14 @@ class EventConsumer:
     - ``start_offsets`` set (state in Redis): every partition is assigned to this consumer,
       which starts from the positions that the application saved with its state; partitions
       without one start at ``auto_offset_reset`` (``latest``: from now).
-    - neither: every partition from ``auto_offset_reset``, nothing saved (the clock follower).
+    - neither: every partition is assigned to this consumer and starts at
+      ``auto_offset_reset``; nothing is saved (the clock follower).
 
     The handler runs in a consumer span that continues the event's trace.
+
+    Once its partitions are assigned (and again after a rebalance), the consumer logs
+    ``consumer-resumed`` once per topic, with ``labels.topic`` and ``details.offsets``: each
+    partition (a string) and the offset of the first event it reads there (design.md §6.8).
 
     ``caught_up`` is set once the handler has seen every event that was on the assigned
     partitions when the consumer started (with ``start_offsets``), or once it has started
@@ -205,7 +221,12 @@ class EventConsumer:
         group_id: str | None = None,
         auto_offset_reset: str = "earliest",
         start_offsets: StartOffsets | None = None,
+        replay: bool = False,
     ) -> None:
+        """``replay``: the consumer has no saved position by design; it reads a compacted
+        topic from the beginning at every start to rebuild what it keeps in memory (the
+        clock follower, passplan-executive's catalog). It logs ``consumer-replayed`` instead
+        of ``consumer-resumed``."""
         if group_id is not None and start_offsets is not None:
             raise ValueError("use a consumer group or saved offsets, not both")
         self.name = name
@@ -216,6 +237,7 @@ class EventConsumer:
         self._group_id = group_id
         self._auto_offset_reset = auto_offset_reset
         self._start_offsets = start_offsets
+        self._replay = replay
         self._consumer: AIOKafkaConsumer | None = None
         self._task: asyncio.Task[None] | None = None
         self.started = asyncio.Event()
@@ -243,9 +265,7 @@ class EventConsumer:
 
     async def _run(self) -> None:
         async def start() -> None:
-            subscribe = self._topics if self._start_offsets is None else []
             consumer = AIOKafkaConsumer(
-                *subscribe,
                 bootstrap_servers=self._bootstrap,
                 client_id=self._client_id,
                 group_id=self._group_id,
@@ -256,7 +276,9 @@ class EventConsumer:
             )
             try:
                 await consumer.start()
-                if self._start_offsets is not None:
+                if self._group_id is not None:
+                    consumer.subscribe(self._topics, listener=_ResumeLogger(self.name, consumer))
+                else:
                     await self._assign_from_saved(consumer)
             except BaseException:
                 await consumer.stop()
@@ -284,7 +306,8 @@ class EventConsumer:
                 self.caught_up.set()
 
     async def _assign_from_saved(self, consumer: AIOKafkaConsumer) -> None:
-        assert self._start_offsets is not None
+        """Assign every partition of the topics, from the saved positions if any, else from
+        ``auto_offset_reset``; then log where each starts."""
         # consumer.topics() fetches the metadata but keeps it to itself, and
         # partitions_for_topic() only knows subscribed topics: read the fetched metadata.
         cluster = await consumer._client.fetch_all_metadata()
@@ -294,7 +317,11 @@ class EventConsumer:
             partitions = sorted(cluster.partitions_for_topic(topic) or ())
             if not partitions:
                 raise LookupError("topic has no partitions yet")
-            positions = await self._start_offsets(topic, partitions)
+            positions = (
+                await self._start_offsets(topic, partitions)
+                if self._start_offsets is not None
+                else {}
+            )
             for partition in partitions:
                 tp = TopicPartition(topic, partition)
                 assignment.append(tp)
@@ -309,10 +336,13 @@ class EventConsumer:
             else:
                 await consumer.seek_to_beginning(tp)
         ends = await consumer.end_offsets(assignment)
+        starts = {tp: await consumer.position(tp) for tp in assignment}
         self._catch_up = {}
-        for tp in assignment:
-            if ends[tp] > await consumer.position(tp):
-                self._catch_up[(tp.topic, tp.partition)] = ends[tp]
+        if self._start_offsets is not None:
+            for tp in assignment:
+                if ends[tp] > starts[tp]:
+                    self._catch_up[(tp.topic, tp.partition)] = ends[tp]
+        log_resumed(self.name, starts, replay=self._replay)
 
     async def _commit(self, record: Any) -> None:
         assert self._consumer is not None
@@ -360,23 +390,115 @@ class EventConsumer:
             context=tracing.extract(carrier),
             kind=trace.SpanKind.CONSUMER,
         ):
+            labels = {
+                "topic": record.topic,
+                "cloudevent_id": event.id,
+                "cloudevent_type": event.type,
+            }
+            await self._call_handler(event, record, labels)
+
+    async def _call_handler(self, event: CloudEvent, record: Any, labels: dict[str, str]) -> None:
+        """Run the handler. A payload that doesn't validate is rejected (warn). Redis or the
+        network away for a moment (a restart, TC-46) doesn't lose the event: it is handled
+        again with backoff and jitter until that works; handlers are idempotent (inbox, saved
+        offsets). Any other failure is a bug: the event is skipped (warn with the stack
+        trace) so that the partition isn't stuck."""
+        attempt = 0
+        for delay in backoff_delays():
             try:
                 await self._handler(event, record)
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                log.exception(
-                    "Event handler failed",
+            except ValidationError:
+                log.warning(
+                    "Event rejected: its payload doesn't validate",
                     extra={
-                        "event.action": actions.EVENT_IGNORED,
-                        "event.reason": "handler-failed",
-                        "labels": {
-                            "topic": record.topic,
-                            "cloudevent_id": event.id,
-                            "cloudevent_type": event.type,
+                        "event.action": actions.EVENT_REJECTED,
+                        "event.reason": INVALID_PAYLOAD,
+                        "labels": labels,
+                    },
+                )
+            except TRANSIENT_ERRORS as exc:
+                attempt += 1
+                log.log(
+                    logging.WARNING if attempt == 1 else logging.DEBUG,
+                    "Event not handled: a dependency is away; trying again",
+                    extra={
+                        "event.action": actions.DEPENDENCY_UNAVAILABLE,
+                        "event.outcome": "failure",
+                        "labels": labels,
+                        "details": {
+                            "dependency": f"{self.name}-handler",
+                            "attempt": attempt,
+                            "error": type(exc).__name__,
                         },
                     },
                 )
+                await asyncio.sleep(delay)
+                continue
+            except Exception:
+                log.warning(
+                    "Event handler failed; event skipped",
+                    exc_info=True,
+                    extra={
+                        "event.action": actions.EVENT_IGNORED,
+                        "event.reason": "handler-failed",
+                        "labels": labels,
+                    },
+                )
+            return
+
+
+def log_resumed(
+    consumer_name: str, starts: Mapping[TopicPartition, int], *, replay: bool = False
+) -> None:
+    """Log ``consumer-resumed`` (``consumer-replayed`` for a consumer that re-reads a
+    compacted topic from the beginning by design) once: ``details.offsets`` maps
+    ``"<topic>:<partition>"`` to the next offset the consumer reads there (design.md §6.8)."""
+    offsets = {
+        f"{tp.topic}:{tp.partition}": starts[tp]
+        for tp in sorted(starts, key=lambda tp: (tp.topic, tp.partition))
+    }
+    log.info(
+        "Consumer replayed" if replay else "Consumer resumed",
+        extra={
+            "event.action": actions.CONSUMER_REPLAYED if replay else actions.CONSUMER_RESUMED,
+            "details": {"consumer": consumer_name, "offsets": offsets},
+        },
+    )
+
+
+class _ResumeLogger(ConsumerRebalanceListener):  # type: ignore[misc]
+    """Logs where a consumer group's partitions start, after each assignment."""
+
+    def __init__(self, name: str, consumer: AIOKafkaConsumer) -> None:
+        self._name = name
+        self._consumer = consumer
+
+    async def on_partitions_revoked(self, revoked: Any) -> None:
+        return None
+
+    async def on_partitions_assigned(self, assigned: Any) -> None:
+        if not assigned:
+            return
+        starts: dict[TopicPartition, int] = {}
+        try:
+            # aiokafka refreshes the committed offsets before it calls this, so position()
+            # may be awaited here (see its group coordinator's _on_join_complete).
+            async with asyncio.timeout(REQUEST_TIMEOUT_MS / 1000):
+                for tp in assigned:
+                    starts[tp] = await self._consumer.position(tp)
+        except Exception:
+            log.warning(
+                "Consumer resumed; starting offsets unknown",
+                extra={
+                    "event.action": actions.CONSUMER_RESUMED,
+                    "event.outcome": "unknown",
+                    "details": {"consumer": self._name},
+                },
+            )
+            return
+        log_resumed(self._name, starts)
 
 
 async def _acknowledged(pending: Sequence[tuple[str, asyncio.Future[Any]]]) -> None:

@@ -25,14 +25,16 @@ from datetime import timedelta
 
 import pytest
 
-from support import admin, content, faults, kafka, names, passes, rf, simtime, standins, ui
+from support import admin, config, content, faults, kafka, names, passes, rf, simtime, standins, ui
 from support import executive as ex
 from support import operator as op
 
-pytestmark = [pytest.mark.tc("TC-18"), pytest.mark.req("REQ-011")]
+pytestmark = [pytest.mark.tc("TC-18"), pytest.mark.req("REQ-011"), pytest.mark.slow]
 
 SHOWN_WITHIN_REAL_S = 10.0
-ADVANCE_REAL_S = 1200.0  # at 30x: up to 10 h (simulated) to the next contact
+# up to 10 h (simulated) to the next contact, at 10x (D-34): an hour real at most. Two
+# contacts of one spacecraft, an orbit apart: about 12 to 15 min real, so `slow`.
+ADVANCE_REAL_S = 10 * 3600 / config.MAX_TEST_SPEED
 
 
 def _version_shown(scid: str) -> tuple[object, object]:

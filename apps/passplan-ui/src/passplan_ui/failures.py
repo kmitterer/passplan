@@ -37,10 +37,11 @@ def reason_code(exc: BaseException) -> str:
     return ANSWER_INVALID
 
 
-def failure(exc: BaseException) -> dict[str, Any]:
-    """``event.outcome``, ``event.reason`` and ``details.reason`` for a failure."""
+def failure(exc: BaseException, **details: Any) -> dict[str, Any]:
+    """``event.outcome``, ``event.reason`` and ``details.reason`` for a failure; ``details``
+    adds context that isn't an ID (``labels`` hold IDs only), such as the operator action."""
     return {
         "event.outcome": "failure",
         "event.reason": reason_code(exc),
-        "details": {"reason": str(exc)},
+        "details": {**details, "reason": str(exc)},
     }

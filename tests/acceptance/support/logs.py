@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from support import compose
 
@@ -49,6 +50,7 @@ LABELS = {
     "execution_id",
     "procedure_id",
     "prompt_id",
+    "approval_id",  # logging.md §2 (b638f44)
     "cloudevent_id",
     "cloudevent_type",
     "topic",
@@ -180,4 +182,31 @@ def with_code(lines: list[dict[str, Any]], code: str, **labels: str) -> list[dic
             continue
         if all(f.get(f"labels.{k}") == v for k, v in labels.items()):
             found.append(f)
+    return found
+
+
+# TC-56: secrets that must never be logged.
+SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN|KEY|CREDENTIAL", re.IGNORECASE)
+MIN_SECRET_LEN = 6
+EVENT_BODY_MARKERS = ('"specversion"', "'specversion'")
+
+
+def secret_values() -> dict[str, str]:
+    """name -> value of every secret in the containers' environment (names with PASSWORD,
+    SECRET, TOKEN or KEY, and passwords in URLs), from the resolved compose configuration.
+    Never printed."""
+    found: dict[str, str] = {}
+    for service, svc in compose.resolved_config().get("services", {}).items():
+        env = svc.get("environment") or {}
+        if isinstance(env, list):
+            env = dict(item.split("=", 1) for item in env if "=" in item)
+        for name, value in env.items():
+            if not isinstance(value, str):
+                continue
+            if SECRET_NAME.search(name) and len(value) >= MIN_SECRET_LEN:
+                found[f"{service}:{name}"] = value
+            if "://" in value:
+                password = urlsplit(value).password
+                if password and len(password) >= MIN_SECRET_LEN:
+                    found[f"{service}:{name} (password in URL)"] = password
     return found

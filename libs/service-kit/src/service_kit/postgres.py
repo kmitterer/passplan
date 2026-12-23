@@ -58,6 +58,9 @@ class Database:
             pool_size=5,
             max_overflow=0,
             pool_pre_ping=True,
+            # Statement parameters hold event bodies and argument values: keep them out of
+            # exception texts, and so out of the logs (logging.md §3).
+            hide_parameters=True,
             pool_recycle=300,
             connect_args={"timeout": CONNECT_TIMEOUT_S, "command_timeout": 5},
         )

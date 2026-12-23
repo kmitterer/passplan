@@ -50,6 +50,10 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | D-31 | 6 | (BD-111) The latest event for a compacted key wins: passplan-executive applies a template or procedure update even when its `version` is lower than the one it holds, so reverting a content file (e.g. a `git revert`) takes effect. Before, it kept the higher version, and a test that restored `nominal.yaml` left tx-off 10 s early for the rest of the session | apps (passplan-executive); BD-111, design §4.8 |
 | D-32 | 6 | (Owner, 2026-12-22) The increment 6 retest was shortened and then stopped: after one full run, the destructive suite and TC-11 at 30x ×3 on the fixed build, the second full run on the same stack was cut, and increment 6 merged. Increment 7 is not merged for the Wednesday demo; it and the open issues move to v1.5 | this log, milestone `v1.5` |
 | D-33 | 6 | Misses only by timing under load are test-case concerns, not product bugs, unless they recur; the measured numbers are recorded below | test-case corrections |
+| D-34 | 7, 8 | (Owner, 2026-12-22) The demo runs at 1x, so acceptance tests run at 1x to 10x only (`ACC_MAX_SPEED`, default 10) and 30x-only timing problems are out of scope. The product keeps its 30x limit (BD-99); TC-50 still checks that 30 is accepted, with the clock paused | tests/acceptance/support/config.py |
+| D-44 | 7 | `set-telemetry` keeps its increment 3 answer, 200 with `{scid, values{}}`; every other fault kind answers 202 `{fault_id, kind}`. sim-clock's scenario runner counts any 2xx as posted | design.md §6.7, §6.8 |
+| D-45 | 7 | command-control's frame grace (#52): none when no frame for the SCID has arrived in the last 1 s real; otherwise at most min(0.3 s real, 1.5 s simulated). A timeout with no link then ends on time, and one with frames flowing ends at most 1.5 s simulated late at any speed | apps/command-control runner.py |
+| D-46 | 7 | #44 (0.3 to 0.4 s event-loop stalls in passplan-executive) stays open in v1.5: no stall occurred in about 6 h of increment 7 testing. `event-loop-lag` now logs `gc_ms`, `gc_generation` and `throttled_ms`, so the next one shows whether garbage collection or CPU throttling causes it | #44 |
 
 ## Test case corrections
 
@@ -69,6 +73,14 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | TC-41 (test) | The poller's longest gap is held to 1 s, TC-41's own limit, not 0.5 s | A 0.52 s gap came from the test host; passplan-ui answered under 0.3 s |
 | Watchdog spec (test) | `task.recover` after a command-control restart may come up to 5 s simulated after `task.begin`, not 2 s | Missed by 2.3 s and 2.4 s: command-control works off its backlog after the restart |
 | TC-08, spacecraft spec (test) | Use the tests' own `zz-test-` SCIDs, or a date not on board | From increment 6, scenario spacecraft run real contacts and daily SPC loads, so tests collided with them |
+| TC-11, TC-50 and the clock, command-control, ground and UI specs (tests) | Speeds capped at 10x (D-34): TC-11's 30x case dropped and its cycle is 10/4/6/8; TC-50 runs at 1x and 10x and PUTs 30 while paused; budgets scaled to the cap | The owner's demo runs at 1x |
+| TC-49 (test) | Checks total CPU use against 4 cores, not the sum of the limits | design.md §10.1, D-25: limits are caps |
+| TC-44 (test) | A contact time that passed while passplan-executive was down is checked against the restart time, not the first ready `/readyz` | The executive applies passed times during start-up, up to 2 s before its first ready check |
+| TC-47, TC-59 (tests) | The inspector's password and the keys to delete are sent to redis-cli as bytes | On Windows, text mode added a CR: Redis answered WRONGPASS and the deletes did nothing |
+| TC-52 (test) | The injector accepts set-telemetry's 200 `{scid, values{}}` | D-44 |
+| TC-56 (test) | `approval_id` added to the allowed labels | logging.md §2 lists it since increment 6 |
+| TC-59 (test) | Keys that expired between SCAN and TYPE are left out | Listing about 5,700 keys takes minutes on an aged stack |
+| TC-47 (test) | The keys to delete are listed with one SCAN, without asking each key's type | Asking each one took minutes at 10x, so the contacts ended while the executive was stopped |
 
 ## Increment 6 results and open points (2026-12-22)
 
@@ -76,3 +88,16 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 - #40 (Redis connections) fixed: passplan-ui held 2 to 8 connections over about 2.5 h, where it used to reach 100.
 - **Open, sev-2:** on a stack about 2.5 h old, passplan-ui fell behind: new contacts showed about 9 s late and `/upcoming` stayed empty (5 of 10 UI tests failed). passplan-ui was at about 98 % of its 1-CPU cap. Each spacecraft event re-reads all of `/v1/spacecraft` and writes 2 Redis calls per spacecraft; the tests had grown the fleet to 142 (130 `zz-test-`). The demo's fleet is the scenario's only, so it is less exposed, but this is first in the UI work.
 - Not run after the fixes: reruns of TC-33, TC-41 and the watchdog test, and a full second run on an aged stack.
+
+## Increment 7 results (2026-12-23)
+
+- Built: #46 (scripted scenario faults, hardening), #45 (passplan-ui writes only changed statuses, in one pipeline, paced at 0.5 s; `apply-lagging` warning), #47 (`command-rejected`), #48 (`event-rejected`, `invalid-payload`), #44 diagnostics, #49 (slow tests marked), #52 (D-45).
+- Verified on a clean default stack at 10x or below (D-34):
+  - not destructive, slow tests included: 258 passed, 8 failed (3 h 09 min);
+  - destructive: 32 passed, 2 failed (57 min);
+  - the quick run again on the same stack: 241 passed, 6 failed (59 min).
+  - Every failure was #52 (7 tests) or a test bug (TC-47, TC-56, TC-59, fixed above). After the #52 fix the 7 tests, TC-51 and TC-62 all passed on a clean stack.
+- Increment 6's open reruns pass: TC-33, TC-41 and the watchdog test.
+- #45: on a stack about 1 h old after a full quick run, passplan-ui's pages answered in 13 to 73 ms, it used 11.5 % CPU and 7 Redis connections, and logged no lag after start-up. Total use about 96 % of 400 %.
+- Measured times: full verification about 4 h 06 min; the quick run 59 min (about 75 min with the quick destructive tests).
+- Open: #44 (D-46).

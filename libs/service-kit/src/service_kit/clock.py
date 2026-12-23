@@ -81,6 +81,7 @@ def clock_follower(clock: SimClock, bootstrap_servers: str, service_name: str) -
         apply,
         group_id=None,
         auto_offset_reset="earliest",
+        replay=True,
     )
 
 

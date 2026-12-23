@@ -1,4 +1,4 @@
-"""TC-50 (REQ-702): the clock is set to 1x, 10x and 30x, then paused. Every application agrees
+"""TC-50 (REQ-702): the clock is set to 1x and 10x, then paused. Every application agrees
 on the simulated time to within 50 ms (real). Nothing starts while the clock is paused.
 
 How agreement is measured. Each application's `GET /v1/clock` (design.md §3) is read with
@@ -33,7 +33,7 @@ from support import http as web
 
 pytestmark = [pytest.mark.tc("TC-50"), pytest.mark.req("REQ-702")]
 
-SPEEDS = [1, 10, 30]
+SPEEDS = config.speeds_within([1, 10, 30])  # D-34: tests run at 1x to 10x, so 30 is dropped
 TOLERANCE_REAL_S = 0.050  # TC-50
 ROUNDING_SIM_S = 0.001  # times carry milliseconds (design.md §2.4)
 PROPAGATION_S = 10.0  # bound on waiting for every application to take a new anchor
@@ -147,11 +147,13 @@ def test_tc50_applications_agree_at_speed(
 def test_tc50_paused_clock_stands_still_and_agrees(
     clients: dict[str, httpx.Client], restore_clock, report: list[str]
 ) -> None:
-    # Pause from the fastest speed, so that any application still running would drift most.
-    _set_clock(config.MAX_SPEED, paused=False)
-    _wait_for_everyone(clients, config.MAX_SPEED, paused=False)
-    _set_clock(config.MAX_SPEED, paused=True)
-    views = _wait_for_everyone(clients, config.MAX_SPEED, paused=True)
+    # Pause from the fastest speed tests use (D-34), so that any application still running
+    # would drift most.
+    top = config.MAX_TEST_SPEED
+    _set_clock(top, paused=False)
+    _wait_for_everyone(clients, top, paused=False)
+    _set_clock(top, paused=True)
+    views = _wait_for_everyone(clients, top, paused=True)
     version = views["sim-clock"].clock_version
 
     first = _sample_all(clients)
@@ -184,7 +186,7 @@ def test_tc50_every_application_follows_the_published_anchor(
     clients: dict[str, httpx.Client], restore_clock, report: list[str]
 ) -> None:
     """Each application's sim_time matches the latest `sim-clock.clock.set.v1` anchor on
-    `sim-clock.clock.v1` (design.md §3 formula), at 1x, 10x, 30x and paused."""
+    `sim-clock.clock.v1` (design.md §3 formula), at 1x, 10x and paused (at 30x)."""
     problems: list[str] = []
     for speed, paused in [(s, False) for s in SPEEDS] + [(config.MAX_SPEED, True)]:
         _set_clock(speed, paused)
@@ -261,11 +263,11 @@ def test_tc50_put_clock_accepts_exactly_the_maximum_speed(
     clients: dict[str, httpx.Client], restore_clock
 ) -> None:
     """design.md §3 (BD-99): PUT /v1/clock accepts 0 < s <= 30, so exactly 30 is accepted
-    and every application runs at 30x."""
-    resp = clock.put_clock(config.MAX_SPEED, paused=False)
+    and every application takes it. Paused (D-34: tests never run the clock above 10x)."""
+    resp = clock.put_clock(config.MAX_SPEED, paused=True)
     assert resp.is_success, f"PUT /v1/clock speed={config.MAX_SPEED}: HTTP {resp.status_code}"
-    _set_clock(config.MAX_SPEED, paused=False)
-    _wait_for_everyone(clients, config.MAX_SPEED, paused=False)
+    _set_clock(config.MAX_SPEED, paused=True)
+    _wait_for_everyone(clients, config.MAX_SPEED, paused=True)
 
 
 @pytest.mark.parametrize("bad_speed", [30.5, 31, 60, 600, 0, -1])

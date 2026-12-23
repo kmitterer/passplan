@@ -22,7 +22,11 @@ import pytest
 from support import executive as ex
 from support import faults, kafka, linkfaults, names, passes, simtime
 
-pytestmark = [pytest.mark.tc("TC-32"), pytest.mark.req("REQ-036", "REQ-047", "REQ-704")]
+pytestmark = [
+    pytest.mark.tc("TC-32"),
+    pytest.mark.req("REQ-036", "REQ-047", "REQ-704"),
+    pytest.mark.slow,
+]  # slow (#49): runs to a real contact at 10x, about 5 to 7 min real
 
 DROP_BEFORE_LOS_S = 120
 

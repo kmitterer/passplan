@@ -5,7 +5,7 @@ Approval requested at least 15 min before `contact.start`. It runs only if appro
 activities of a hazardous procedure of the tests' own (spacecraft, 10 s): `h-grant` at
 AOS + 10 s, `h-deny` at AOS + 30 s, `h-none` at AOS + 50 s. The contact (300 s) is published
 with its AOS 22 min ahead, so it is built more than 15 min before `contact.start`. The clock
-runs at 30x to just before the request time, then at 10x.
+runs at 10x throughout (D-34).
 
 - one `passplan.approval.request` per activity on `passplan.contact.v1` (scid,
   contact_execution_id, contact_id, approval_id, activity_id, procedure_id, deadline), at
@@ -30,7 +30,11 @@ from support import executive as ex
 from support import kafka, names, rf, simtime
 from support import operator as op
 
-pytestmark = [pytest.mark.tc("TC-38"), pytest.mark.req("REQ-023", "REQ-024")]
+pytestmark = [
+    pytest.mark.tc("TC-38"),
+    pytest.mark.req("REQ-023", "REQ-024"),
+    pytest.mark.slow,
+]  # slow (#49): 22 min simulated before the contact, about 3.5 min real at 10x
 
 AHEAD = timedelta(minutes=22)
 LEAD = timedelta(minutes=15)
