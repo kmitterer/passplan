@@ -20,7 +20,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from passplan_executive import engine, reconcile
 from passplan_executive.api import faults_router, router
-from passplan_executive.domain import Catalog, Procedure, Spacecraft, Template
+from passplan_executive.domain import (
+    Catalog,
+    DynamicApproval,
+    Procedure,
+    Spacecraft,
+    Telemetry,
+    Template,
+)
 from passplan_executive.forecaster import Forecaster
 from service_kit.fakes import FakeRedis
 from service_kit.problem import install_problem_handlers
@@ -235,6 +242,32 @@ def test_contact_detail_and_unknown(built: tuple[Spacecraft, Catalog, engine.Ctx
     assert missing.headers["content-type"].startswith("application/problem+json")
 
 
+@pytest.mark.req("REQ-023")
+def test_the_detail_shows_a_contacts_dynamic_approvals(
+    built: tuple[Spacecraft, Catalog, engine.Ctx],
+) -> None:
+    """A hazardous dynamic activity with an approval for this contact gets a row, so the
+    approval can be decided before the contact starts (BD-101)."""
+    sc, catalog, _ = built
+    first = sc.by_contact_id("C-101-0001")
+    assert first is not None
+    first.dynamic_approvals = [DynamicApproval("AP-1", "HZ", "tx-on", "denied")]
+    first.refusals["HZ"] = "approval-denied"
+    detail = _client(sc, catalog).get("/v1/contacts/C-101-0001").json()
+    row = detail["activities"][-1]
+    assert {k: row[k] for k in ("activity_id", "kind", "state", "hazardous")} == {
+        "activity_id": "HZ",
+        "kind": "dynamic",
+        "state": "planned",
+        "hazardous": True,
+    }
+    assert (row["approval_id"], row["approval"], row["reason"]) == (
+        "AP-1",
+        "denied",
+        "approval-denied",
+    )
+
+
 @pytest.mark.req("REQ-051")
 def test_an_active_contact_has_its_time_to_los(
     built: tuple[Spacecraft, Catalog, engine.Ctx],
@@ -253,6 +286,7 @@ def test_an_active_contact_has_its_time_to_los(
     assert "los_remaining_s" not in client.get("/v1/contacts/C-101-0002").json()
 
 
+@pytest.mark.req("REQ-011")
 def test_spacecraft_list(built: tuple[Spacecraft, Catalog, engine.Ctx]) -> None:
     sc, catalog, _ = built
     body = _client(sc, catalog).get("/v1/spacecraft").json()
@@ -263,11 +297,15 @@ def test_spacecraft_list(built: tuple[Spacecraft, Catalog, engine.Ctx]) -> None:
                 "passplan_mode": "operating",
                 "dynamic_list_mode": "automated",
                 "paused": False,
-                "schedule_version": 1,
+                "contact_schedule_version": 1,
                 "commanding": "free",
+                "expired_loads": [],
             }
         ]
     }
+    sc.telemetry = Telemetry(sampled_at=T0, values={"schedule_version": 4})
+    (view,) = _client(sc, catalog).get("/v1/spacecraft").json()["spacecraft"]
+    assert (view["schedule_version"], view["contact_schedule_version"]) == (4, 1)
 
 
 def test_the_fault_hook_holds_and_releases_the_outbox(

@@ -1,7 +1,7 @@
 package PassPlanBehavior {
     doc /* Behavior of contact and task execution: the events that drive the system,
          * the state machines that react to them, and the key sequences. Written from
-         * docs/behavior-decisions.md (BD-01 to BD-98) and CONOPS rev. 7.
+         * docs/behavior-decisions.md (BD-01 to BD-111) and CONOPS rev. 8.
          * Terms (BD-35): a procedure is the static script in command-control (C2);
          * a task is an instance of a procedure call (procedure, arguments,
          * constraints, timing); a task execution is one attempt by C2 to execute a
@@ -28,11 +28,13 @@ package PassPlanBehavior {
     }
     item def TemplateUpdate :> ContactTemplate {
         doc /* template.update: passplan-administrator created or changed a contact template
-             * (BD-61). */
+             * (BD-61). passplan-executive applies the latest one for a contact type, even
+             * if its version is lower than the one it holds (BD-111). */
     }
     item def ProcedureUpdate :> ProcedureCatalogChange {
         doc /* procedure.update: passplan-administrator created or changed a procedure
-             * (BD-61). */
+             * (BD-61). passplan-executive applies the latest one for a procedure, even if
+             * its version is lower than the one it holds (BD-111). */
     }
     item def ActivityAdd :> DynamicActivity {
         doc /* activity.add: Mission Planning adds one dynamic activity for one
@@ -43,7 +45,8 @@ package PassPlanBehavior {
     item def ActivityRemove :> ActivityRemoval {
         doc /* activity.remove: passplan-administrator reports that an Operator
              * removed an activity from a dynamic list. Mission Planning logs
-             * it (BD-73, REQ-105). Not sent when a completed activity is dropped. */
+             * it (BD-73, REQ-105). Not sent when a completed activity is dropped.
+             * On its own topic, passplan-administrator.activity.v1 (BD-103). */
     }
     item def DynamicListUpdate :> DynamicList {
         doc /* dynamic-list.update: the complete dynamic list allocated to one
@@ -83,11 +86,12 @@ package PassPlanBehavior {
              * REQ-009); or template-missing: its contact type has no template in the
              * catalog (REQ-004). Either way an alert is raised too (AlertRaise). */
     }
-    item def ContactComplete :> ContactExecutionStatus {
+    item def ContactComplete :> ContactOutcome {
         doc /* contact.complete: at contact.stop passplan-executive reports the contact's
              * grade to Mission Planning, with the contact ID Mission Planning assigned
              * and the result and reason of every template activity, including those
-             * that never started (BD-12, BD-42, BD-68, BD-71, REQ-047). */
+             * that never started (BD-12, BD-42, BD-68, BD-71, REQ-047). Carried by
+             * ActivityOutcomeFeed as well as ContactExecutionFeed (BD-103). */
         attribute result : ContactResult;
     }
     enum def ContactResult {
@@ -145,9 +149,11 @@ package PassPlanBehavior {
              * contact (BD-77). An expired spc-load never passes them (BD-54). One of
              * scope spacecraft is not selected while the spacecraft is commanded by
              * an earlier task (BD-90). Selection happens only while the spacecraft is
-             * operating, the contact execution is automated (not held) and the
-             * spacecraft's DynamicListMode is automated (guards of
-             * DynamicActivityStates; REQ-035, REQ-038, REQ-040, REQ-043). */
+             * operating, the contact execution is automated (not held), the
+             * spacecraft's DynamicListMode is automated and, for a hazardous
+             * activity, an approval is granted for this contact (guards of
+             * DynamicActivityStates; REQ-023, REQ-035, REQ-038, REQ-040, REQ-043,
+             * BD-101). */
     }
     item def ActivityStartCommand :> OperatorAction {
         doc /* Operator command start: start a planned template activity or a dynamic
@@ -166,11 +172,12 @@ package PassPlanBehavior {
              * passplan-administrator no longer contains the activity, because an operator
              * removed it (BD-26, BD-51, BD-53, REQ-005). */
     }
-    item def ActivityComplete :> ContactExecutionStatus {
+    item def ActivityComplete :> ActivityOutcome {
         doc /* activity.complete: published by passplan-executive, once, when a dynamic
              * activity's task passes, with the unique activity ID. passplan-administrator
              * drops the activity from the list; Mission Planning learns that it is
-             * done, e.g. that an SPC load is on board (BD-72, REQ-037). */
+             * done, e.g. that an SPC load is on board (BD-72, REQ-037). Carried by
+             * ActivityOutcomeFeed as well as ContactExecutionFeed (BD-103). */
     }
     item def TaskComplete :> ContactExecutionStatus {
         doc /* task.complete: published by passplan-executive, with its other task events, when
@@ -273,16 +280,36 @@ package PassPlanBehavior {
 
     item def ApprovalRequest :> ContactExecutionStatus {
         doc /* approval.request: published by passplan-executive on passplan.contact.v1 when
-             * a hazardous activity of an upcoming contact needs an Ops Lead's approval, at
-             * least the approval lead time (15 min) before contact.start (REQ-023). */
+             * a hazardous activity needs an Ops Lead's approval for one contact, at that
+             * contact's contact.start minus the approval lead time (default 15 min), or
+             * at once if the contact execution is built later (REQ-023). Approvals are
+             * per contact (BD-101): one request per activity and contact. For a template
+             * activity, the deadline is the activity's earliest start. For a dynamic
+             * activity, a request goes for each contact of its spacecraft, for every
+             * hazardous activity on the list at that contact's request time, and the
+             * deadline is that contact's contact.start; an activity listed later waits
+             * for the next contact. */
         attribute activityId : String;
         attribute deadline : String { doc /* Simulated UTC time by which it must be granted. */ }
     }
     item def ApprovalDecision :> OperatorAction {
         doc /* approval.grant or approval.deny: an Ops Lead answers an approval request over
-             * HTTP. Recorded as an operator-action.record; only a granted activity may
-             * start (REQ-023, REQ-054). */
+             * HTTP, before its deadline. Recorded as an operator-action.record; only a
+             * granted activity may start (REQ-023, REQ-054). A grant covers the
+             * request's contact only, and lapses at that contact's contact.stop if the
+             * activity didn't run there; a retry of the same task needs no new approval
+             * (BD-85, BD-101). A deny of a template activity cancels it at once
+             * (TemplateActivityStates). A deny of a dynamic activity keeps it on the
+             * list, but it can't start in that contact (guard approved of
+             * DynamicActivityStates); its next contact gets a new request (BD-101). */
         attribute granted : Boolean;
+    }
+    item def ApprovalDeadline {
+        doc /* approval.deadline: internal to passplan-executive. An approval request's
+             * deadline passed without a decision (REQ-023, BD-101). An alert
+             * approval-missing is raised (AlertRaise). A template activity completes as
+             * cancelled with reason approval-missing; a dynamic activity stays on the
+             * list, and isn't started in that contact. */
     }
     item def AlertRaise :> Alert {
         doc /* alert.raise: published by passplan-executive on passplan.alert.v1 when an
@@ -406,14 +433,20 @@ package PassPlanBehavior {
         doc /* One template activity in one contact execution (BD-41). Exists from the
              * moment its contact execution is built and must be resolved by
              * contact.stop. Its result is its task's result, or cancelled if no task
-             * ran (counts as fail, BD-34). Requirements: REQ-024, REQ-033, REQ-040,
-             * REQ-041, REQ-043, REQ-044, REQ-047. */
+             * ran (counts as fail, BD-34). Requirements: REQ-023, REQ-024, REQ-033,
+             * REQ-040, REQ-041, REQ-043, REQ-044, REQ-047. */
 
         attribute checksPass : Boolean {
-            doc /* Pre-start checks pass: constraints, approval, scope bounds and
-                 * time fit (REQ-021 to REQ-023, REQ-026), including the late-start fit
-                 * (BD-17); and for scope spacecraft, SpacecraftCommanding is free
-                 * (REQ-028). */
+            doc /* Pre-start checks pass: constraints, scope bounds and time fit
+                 * (REQ-021, REQ-022, REQ-026), including the late-start fit (BD-17); and
+                 * for scope spacecraft, SpacecraftCommanding is free (REQ-028). The
+                 * approval is the separate guard approved. */
+        }
+        attribute approved : Boolean {
+            doc /* The activity is not hazardous, or an Ops Lead granted its approval for
+                 * this contact (REQ-023, BD-101). Without it the activity doesn't start:
+                 * automation cancels it at its earliest start, and an Operator's start is
+                 * refused with approval-missing (design.md section 4.5, D-30). */
         }
         attribute spacecraftOperating : Boolean {
             doc /* The PassplanMode of the activity's spacecraft is operating. While it
@@ -436,15 +469,24 @@ package PassPlanBehavior {
                  * ignored; it is raised again when the pause or hold ends. */
         }
         transition due first planned accept ActivityDue
-            if spacecraftOperating and contactAutomated and checksPass
+            if spacecraftOperating and contactAutomated and approved and checksPass
             do action executeOnDue : TaskExecuteAction then executing;
         transition dueFailsChecks first planned accept ActivityDue
-            if spacecraftOperating and contactAutomated and not checksPass
+            if spacecraftOperating and contactAutomated and not (approved and checksPass)
             then complete.cancelled;
         transition operatorStart first planned accept ActivityStartCommand
-            if spacecraftOperating and checksPass
+            if spacecraftOperating and approved and checksPass
             do action executeOnCommand : TaskExecuteAction then executing;
         transition operatorCancel first planned accept CancelCommand then complete.cancelled;
+        // A hazardous activity's approval deadline (its earliest start) is absolute
+        // (lead decision, v1-build-log.md D-27): a missing approval or a deny cancels
+        // the activity even while its contact execution is held or its spacecraft
+        // paused, so these two have no spacecraftOperating or contactAutomated guard.
+        // Otherwise a hazardous task could start after a hold or pause on an approval
+        // that came too late for the Ops Lead's deadline (REQ-023, BD-101).
+        transition approvalMissing first planned accept ApprovalDeadline then complete.cancelled;
+        transition approvalDenied first planned accept d : ApprovalDecision
+            if not d.granted then complete.cancelled;
         // At contact.stop a planned template activity completes as cancelled, with
         // reason "paused" if passplan is paused then (BD-42).
         transition unresolved first planned accept ContactStop then complete.cancelled;
@@ -664,7 +706,7 @@ package PassPlanBehavior {
         doc /* One activity on the dynamic list allocated to a spacecraft (BD-25, BD-26,
              * BD-39, BD-41, BD-52). Tied to no contact; it may be started in several contacts until
              * a task passes. A removal that arrives while its task runs takes effect
-             * when the task completes. Requirements: REQ-005, REQ-035,
+             * when the task completes. Requirements: REQ-005, REQ-023, REQ-035,
              * REQ-037, REQ-038, REQ-040, REQ-043. */
 
         attribute removalRequested : Boolean {
@@ -684,6 +726,14 @@ package PassPlanBehavior {
                  * activities start only on an Operator's start command (BD-44,
                  * REQ-038). */
         }
+        attribute approved : Boolean {
+            doc /* The activity is not hazardous, or an Ops Lead granted its approval
+                 * for the contact execution in which it would start. Approvals are per
+                 * contact: a grant lapses at that contact's contact.stop, and a deny or
+                 * a missed deadline keeps the activity from starting in that contact
+                 * only. A retry of the same task needs no new approval (BD-85, BD-101,
+                 * REQ-023). */
+        }
 
         entry; then listed;
 
@@ -691,13 +741,16 @@ package PassPlanBehavior {
             doc /* On the list; the list order is the priority (BD-53). Projected into
                  * the forecast. After its task fails or is cancelled the activity is
                  * back here, but passplan-executive does not select it again until a later
-                 * contact; an Operator may still start it (BD-77). */
+                 * contact; an Operator may still start it (BD-77). A hazardous activity
+                 * whose approval for a contact is denied or missing stays here and isn't
+                 * started in that contact: ApprovalDecision and ApprovalDeadline change
+                 * only the guard approved, so no transition takes them (BD-101). */
         }
         transition select first listed accept ActivitySelect
-            if spacecraftOperating and contactAutomated and listAutomated
+            if spacecraftOperating and contactAutomated and listAutomated and approved
             do action executeOnSelect : TaskExecuteAction then executing;
         transition operatorStart first listed accept ActivityStartCommand
-            if spacecraftOperating
+            if spacecraftOperating and approved
             do action executeOnCommand : TaskExecuteAction then executing;
         transition removeListed first listed accept ActivityDelist then removed;
 
@@ -1403,5 +1456,49 @@ package PassPlanBehavior {
         first advance then finish;
         first recoverForUi then completeForUi;
         first finish then completeForUi;
+    }
+
+    occurrence def ApproveHazardousActivity {
+        doc /* OS-07, UC-07, BD-101: approvals are per contact (REQ-023). Contact 1 has a
+             * hazardous template activity: passplan-executive requests approval at contact
+             * 1's contact.start minus the approval lead time (15 min), the Ops Lead grants
+             * it before the deadline (the activity's earliest start), and the activity
+             * starts when it falls due. Contact 2 is the spacecraft's next contact, with a
+             * hazardous dynamic activity listed: its request gets no decision by contact 2's
+             * contact.start, so an alert approval-missing is raised and the activity stays
+             * on the list without starting in contact 2; contact 3 gets a new request. A
+             * deny would cancel a template activity at once, and keep a dynamic one from
+             * starting in that contact (design.md section 4.5). */
+        part opsLead : OpsLead;
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
+
+        message request1ForUi of ApprovalRequest from passplanExecutive to ui;
+        message showRequest1 of PassplanView from ui to opsLead;
+        message askGrant1 of ApprovalDecision from opsLead to ui;
+        message grant1 of ApprovalDecision from ui to passplanExecutive;
+        message grantedForUi of OperatorActionRecord from passplanExecutive to ui;
+        message open1 of ContactStart from passplanExecutive to passplanExecutive;
+        message due1 of ActivityDue from passplanExecutive to passplanExecutive;
+        message execute1 of TaskExecute from passplanExecutive to commandControl;
+        message execute1ForUi of TaskExecute from passplanExecutive to ui;
+        message request2ForUi of ApprovalRequest from passplanExecutive to ui;
+        message deadline2 of ApprovalDeadline from passplanExecutive to passplanExecutive;
+        message alert2ForUi of AlertRaise from passplanExecutive to ui;
+        message showAlert2 of PassplanView from ui to opsLead;
+
+        first request1ForUi then showRequest1;
+        first showRequest1 then askGrant1;
+        first askGrant1 then grant1;
+        first grant1 then grantedForUi;
+        first grant1 then open1;
+        first open1 then due1;
+        first due1 then execute1;
+        first due1 then execute1ForUi;
+        first execute1 then request2ForUi;
+        first request2ForUi then deadline2;
+        first deadline2 then alert2ForUi;
+        first alert2ForUi then showAlert2;
     }
 }

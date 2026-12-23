@@ -62,5 +62,18 @@ failed step), fail at step 1, or run five steps. TC-43 (corrected) checks contac
 earlier in the run; the 7-day retention is a builder unit test. The watchdog test that stops
 command-control is `destructive`.
 
+Since increment 6 the tests also act as operators and inject faults. `support/operator.py`
+holds passplan-executive's operator requests (design.md §2.3, §4.9: hold, resume, start,
+cancel, respond, grant, deny, pause, resume, dynamic-list mode), the 409 reason codes, and
+the request bodies and record fields the spec leaves open (its `ASSUMED`); the fixture
+`selections` puts paused or manual spacecraft back. `support/faults.py` posts the emulator
+faults of design.md §6.7 (`POST /v1/faults` on command-control, ground and spacecraft); the
+fixture `fault_injector` clears them in teardown. `support/prompting.py` is the prompt
+scenario of TC-26, TC-27 and TC-30; `support/passes.py` and `support/linkfaults.py` pick
+and judge real `nominal` contacts (TC-18, TC-23, TC-31, TC-32), as TC-11 does. New
+procedures in `support/executive.py` step every 10 s until cancelled, take 5 s to unwind a
+cancel, are hazardous (one also constrained, TC-64), or ignore a cancel and keep running
+(`ignorer`, TC-63: the cancel guarantee of REQ-064, not the `ignore-cancel` fault).
+
 Overrides: `PASSPLAN_COMPOSE_FILE`, `PASSPLAN_COMPOSE_ENV_FILE`, `PASSPLAN_COMPOSE_PROJECT`,
 `PASSPLAN_HOST`, `PASSPLAN_KAFKA_BOOTSTRAP`, `PASSPLAN_CONTENT_DIR`, `PASSPLAN_LOADS_DIR`.

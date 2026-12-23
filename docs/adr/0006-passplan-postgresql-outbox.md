@@ -32,3 +32,8 @@ stateless (twelve-factor), so it can run on Kubernetes.
 - One more container in the demo (PostgreSQL), used only by passplan-executive.
 - Events are delivered at least once, so consumers must be idempotent (they key on the CloudEvents `id`).
 - Single-instance execution avoids distributed timer coordination. Sharding by SCID can come later if needed.
+- `replicas: 1` with `Recreate` does not guarantee *at most* one instance on Kubernetes: a
+  pod stuck terminating, or a node cut off from the control plane, can overlap its
+  replacement. Two instances would both run timers and send `task.execute` with different
+  execution IDs, which command-control's idempotency doesn't catch. Compose (v1) runs one
+  container, so v1 is not affected. v2 needs leader election with a fencing epoch (design §8).

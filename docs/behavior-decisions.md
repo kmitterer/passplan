@@ -1,6 +1,6 @@
 # Behavior decisions (contact and procedure execution)
 
-- Status: Agreed (rev. 7 of the CONOPS)
+- Status: Agreed (rev. 8 of the CONOPS)
 - Date: 2026-12-19
 - Sources: the four worksheets (`behavior-questions.md` Q1 to Q16, `behavior-questions-followup.md` Q17 to Q26, `behavior-questions-round3.md` Q27 to Q30, `behavior-questions-round4.md` Q31 to Q36) and the terminology discussion that followed.
 
@@ -135,6 +135,17 @@ This is the consolidated record. Each decision `BD-nn` names the questions it co
 | BD-98 | **The contact executor runs inside passplan-executive.** It decides what starts and when, and grades the contact. The procedures run in command-control (BD-97). There are no separate workers in v1. Closes O-3. | User, 2026-12-21 |
 | BD-99 | **Clock speeds of 1x to 30x.** 30x is the maximum used and tested; it was 60x. At 60x the emulated RF path, the telemetry and the clock needed Kafka delays of a few tens of milliseconds at most, which costs CPU on a laptop. Amends BD-94. | User, 2026-12-22 |
 | BD-100 | **Kubernetes is v2.** passplan v1 runs under Docker Compose only; the Kubernetes manifests and the kind check (TC-61) move to v2. | User, 2026-12-22 |
+| BD-101 | **Approvals for hazardous dynamic activities are per contact.** The request goes at the next contact's `contact.start` − the approval lead time (REQ-023), with that time as the deadline. A grant covers that contact only and lapses if the activity doesn't run there; a task in a later contact needs a new approval (a retry of the same task doesn't, BD-85). A deny keeps the activity on its list but stops it being selected in that contact. | User, 2026-12-22 (MBSE review of increment 5, L) |
+| BD-102 | **command-control guarantees that a cancel ends the execution.** It finishes a cancelled execution within 2 s real, and after a restart finishes every open execution as `fail`. This is stated as an interface requirement, because SpacecraftCommanding is released only by `task.finish`. An Ops Lead action to release commanding by hand is deferred to v2 and recorded as a known risk. | User, 2026-12-22 (MBSE review of increment 5, M) |
+| BD-103 | **One writer per topic.** `activity.remove` moves to its own topic, `passplan-administrator.activity.v1`. Mission Planning and passplan-administrator get a narrower port carrying only `activity.complete` and `contact.complete`, instead of all of `ContactExecutionFeed`. | User, 2026-12-22 (MBSE review of increment 5, R and S) |
+| BD-104 | **The task execution machine covers every path command-control already takes** (design §6.3): a prompt without a failed step (`ctx.prompt`), a script that ends early or runs too many steps, an exception, a cancel for an unknown execution, and a restart. The model catches up with the code; `ctx.prompt` stays. | User, 2026-12-22 (MBSE review of increment 5, E) |
+| BD-105 | **A contact that comes back replaces its old execution.** A rejected or cancelled contact execution is replaced by a new one when the contact returns in a later schedule; the old row is not kept. The events already published and the logs are the record of the rejection or cancellation (REQ-060); REQ-052's history covers complete contacts only. | User, 2026-12-22 (MBSE review of increment 5, D) |
+| BD-106 | **A contact ID is an identity, not a position.** It has the form `c-<uid>`, 16 lowercase hexadecimal characters, is assigned once by Mission Planning, never changes or gets reused, and doesn't depend on any other contact (#28). | User, 2026-12-22 (#28) |
+| BD-107 | **"Uploaded" and "active" are separate facts for an SPC load.** passplan marks a load uploaded when its task passes; the active `schedule_version` is what spacecraft telemetry reports. If telemetry still shows the older version after the upload passed, passplan raises `load-at-risk`. Refines BD-06 and uses BA-01. | User, 2026-12-22 (MBSE review of increment 5, Q) |
+| BD-108 | **Two exceptions to "no replay" (REQ-705, ADR 0008).** Compacted reference topics (templates, procedures) are read from the start on every start-up. Telemetry kept in Redis may feed start decisions, since it is valid for only 10 s. | User, 2026-12-22 (MBSE review of increment 5, N) |
+| BD-109 | **A request and its notice may share an event name** (`contact.hold`, `contact.resume`, `task.prompt`). The topics differ; the catalog lists them as request/notice pairs. No rename. | User, 2026-12-22 (MBSE review of increment 5, T) |
+| BD-110 | **The platform requirements REQ-901 to REQ-905 apply to every application,** not only passplan-executive. Their IDs stay the same. | User, 2026-12-22 (MBSE review of increment 5) |
+| BD-111 | **The latest catalog event wins.** passplan-executive applies every `procedure.update` and `template.update` in the order of its topic, even when its `version` is lower than the one it holds, so that reverting a content file takes effect. `version` is for people; it orders nothing. | Lead, build log D-31; recorded 2026-12-22 (reassessment of the increment 5 review, W) |
 
 ## Assumptions added while consolidating
 

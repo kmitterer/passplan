@@ -95,6 +95,47 @@
           }
         }
       }
+    },
+    "/v1/faults": {
+      "post": {
+        "tags": [
+          "faults"
+        ],
+        "summary": "Clear the faults (mission-planning has none of its own yet)",
+        "operationId": "inject_fault_v1_faults_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Fault"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaultAccepted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A kind other than clear, or a field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -127,6 +168,41 @@
         ],
         "title": "ClockView",
         "description": "This application's view of simulated time."
+      },
+      "Fault": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "clear",
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "Fault",
+        "description": "``POST /v1/faults``: only ``clear``, with no other field."
+      },
+      "FaultAccepted": {
+        "properties": {
+          "fault_id": {
+            "type": "string",
+            "title": "Fault Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fault_id",
+          "kind"
+        ],
+        "title": "FaultAccepted",
+        "description": "The faults cleared."
       },
       "Health": {
         "properties": {

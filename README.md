@@ -148,9 +148,9 @@ the host against the Compose stack's host ports.
 | `CONTENT_DIR` | `content` | sim-clock, administrator, mission-planning, spacecraft | Content directory (mounted read-only at `/content`) |
 | `SCENARIO` | `default` | sim-clock, mission-planning, spacecraft | Scenario file `content/scenarios/<name>.yaml` |
 | `LOADS_DIR` | `data/loads` | mission-planning (writes), command-control (reads) | Load files `<scid>/<date>.json`; `/data/loads` in Compose. `LOAD_SPC` only reads files inside it |
-| `ADMINISTRATOR_URL` | `http://127.0.0.1:8102` | command-control | passplan-administrator, for procedure scripts; `http://passplan-administrator:8080` in Compose |
+| `ADMINISTRATOR_URL` | `http://127.0.0.1:8102` | command-control, ui | passplan-administrator: procedure scripts (command-control), dynamic-list edits (ui); `http://passplan-administrator:8080` in Compose |
 | `COMMAND_CONTROL_URL` | `http://127.0.0.1:8105` | executive | command-control, to reconcile executions at startup; `http://command-control:8080` in Compose |
-| `EXECUTIVE_URL` | `http://127.0.0.1:8101` | ui | passplan-executive's API, to load the screens at start-up and read history and forecasts; `http://passplan-executive:8080` in Compose |
+| `EXECUTIVE_URL` | `http://127.0.0.1:8101` | ui | passplan-executive's API: screens at start-up, history, forecasts, spacecraft modes and operator requests; `http://passplan-executive:8080` in Compose |
 | `FAULTS_ENABLED` | unset | executive | `true` adds `POST /v1/faults` (`hold-outbox`, `release-outbox`, TC-45); Compose sets it |
 
 Compose reads its secrets from `deploy/compose/.env`, which git ignores. `make up` creates

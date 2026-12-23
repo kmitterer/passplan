@@ -15,6 +15,7 @@ from service_kit import ServiceRuntime, Settings, build_app, component, serve, s
 from service_kit.kafka import EventProducer
 from service_kit.redis_store import RedisStore
 
+from mission_planning.api import router
 from mission_planning.outcomes import outcome_consumer
 from mission_planning.planner import Planner
 from mission_planning.state import PlanningState
@@ -49,7 +50,7 @@ def create_app(
         )
     )
     runtime.add(outcome_consumer(settings.kafka_bootstrap_servers, SERVICE, state))
-    app = build_app(runtime, title=SERVICE, description=__doc__ or "")
+    app = build_app(runtime, title=SERVICE, description=__doc__ or "", routers=[router])
     app.state.planner = planner
     return app
 

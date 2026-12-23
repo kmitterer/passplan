@@ -525,7 +525,13 @@ def _sequence(p: Pass, c: rf.Contact, start: dict[str, Any], load_files: rf.Load
         if n == 1:
             simtime.wait_until(burn_at + timedelta(seconds=20), simtime.real_s(25))
     version = max(1, int(start.get("schedule_version") or 0)) + 1
-    load_date = simtime.fmt(simtime.now())[:10]
+    # a date the spacecraft doesn't already report: from increment 6 passplan-executive runs
+    # the daily `spc-load` in real contacts, so today's or tomorrow's may be on board
+    day = simtime.now()
+    load_date = simtime.fmt(day)[:10]
+    while load_date == start.get("load_date"):
+        day += timedelta(days=1)
+        load_date = simtime.fmt(day)[:10]
     path = load_files.write(f"{load_date}.json", rf.load_file(scid, load_date, version, [c]))
     load_exe, recs, ups = p.run("load-spc", {"loadfile": path, "schedule_version": version})
     p.round_trip(load_exe, "LOAD_SPC")

@@ -3,7 +3,7 @@ package PassPlanStructure {
          * exchange and their interfaces. Kafka (events) and HTTP are the transport
          * and are not modeled as parts; each port def notes which one it uses.
          * Port defs are written from the provider's point of view; consumers use
-         * the conjugate (~). Terms follow the CONOPS glossary (rev. 7). Topics are
+         * the conjugate (~). Terms follow the CONOPS glossary (rev. 8). Topics are
          * allocated in docs/event-catalog.md section 3. */
 
     private import ScalarValues::*;
@@ -71,6 +71,11 @@ package PassPlanStructure {
              * prompting (with the prompt text), or finished with pass, fail or
              * cancelled and a descriptive message. */
     }
+    item def TaskExecutionRecord {
+        doc /* One task execution as command-control holds it: execution, task and
+             * procedure IDs, SCID, its state, the step reached and, once finished, its
+             * result and message (design.md section 6.3). */
+    }
     item def SpacecraftState {
         doc /* Latest decoded telemetry for one spacecraft: transmitter state,
              * battery, storage, active schedule_version, and values used by
@@ -92,6 +97,17 @@ package PassPlanStructure {
     item def ActivityRemoval {
         doc /* An activity an Operator removed from a dynamic
              * list, with its unique ID, the actor and the reason (BD-73). */
+    }
+    item def ActivityOutcome :> ContactExecutionStatus {
+        doc /* What became of a dynamic activity, reported by passplan-executive to the
+             * applications that list or plan it: its task passed (BD-72). One of the
+             * contact execution and task state changes, the only one they read
+             * (BD-103). */
+    }
+    item def ContactOutcome :> ContactExecutionStatus {
+        doc /* The grade of a contact execution, reported by passplan-executive to
+             * Mission Planning, with the result of every template activity (BD-12,
+             * BD-71). One of the contact execution and task state changes (BD-103). */
     }
     item def PassplanView {
         doc /* Read model for the UI: the passplan (upcoming contact executions with
@@ -165,7 +181,9 @@ package PassPlanStructure {
     }
     port def ActivityRemovalFeed {
         doc /* Events. passplan-administrator reports each activity an Operator
-             * removes from a dynamic list (BD-73). */
+             * removes from a dynamic list (BD-73), on a topic of its own,
+             * passplan-administrator.activity.v1, so that every topic has one
+             * producer (BD-103). */
         out item activityRemoval : ActivityRemoval;
     }
     port def ContactRequestIntake {
@@ -194,6 +212,12 @@ package PassPlanStructure {
         in item cancelRequest : TaskCancelRequest;
         out item status : TaskExecutionStatus;
     }
+    port def ExecutionQueryApi {
+        doc /* HTTP (read). Provided by command-control: GET /v1/executions/{execution_id}
+             * returns one task execution. passplan-executive uses it after a restart to
+             * learn what became of the executions it had open (REQ-062). */
+        out item execution : TaskExecutionRecord;
+    }
     port def TaskProgressFeed {
         doc /* Events. The task execution status command-control publishes, for
              * applications that only follow it, such as the UI (BD-74). The same
@@ -218,10 +242,19 @@ package PassPlanStructure {
     port def ContactExecutionFeed {
         doc /* Events. passplan-executive publishes contact.start/contact.stop, every contact
              * execution and task state change (including prompts), and every operator
-             * action. */
+             * action. The UI follows all of it; Mission Planning and
+             * passplan-administrator use the narrower ActivityOutcomeFeed (BD-103). */
         out item windowSignal : ContactWindowSignal;
         out item status : ContactExecutionStatus;
         out item operatorActionRecord : OperatorActionRecord;
+    }
+    port def ActivityOutcomeFeed {
+        doc /* Events. The part of passplan-executive's as-run events that Mission Planning
+             * and passplan-administrator read: activity.complete (on passplan.activity.v1)
+             * and contact.complete (on passplan.contact.v1). No task events and no
+             * other contact events (BD-72, BD-103). */
+        out item activityOutcome : ActivityOutcome;
+        out item contactOutcome : ContactOutcome;
     }
     port def ForecastFeed {
         doc /* Events. passplan-executive publishes forecasts, on a topic of their own so
@@ -269,10 +302,12 @@ package PassPlanStructure {
         port contactRequests : ~ContactRequestIntake;
         port catalog : ~CatalogService;
         port taskExecution : ~TaskExecutionService;
+        port executionQuery : ~ExecutionQueryApi;
         port spacecraftState : ~SpacecraftStateFeed;
         port contactStatus : ~ContactStatusFeed;
         port operatorApi : OperatorApi;
         port executionEvents : ContactExecutionFeed;
+        port activityOutcomes : ActivityOutcomeFeed;
         port forecasts : ForecastFeed;
         port alerts : AlertFeed;
         port clock : ~ClockFeed;
@@ -314,7 +349,7 @@ package PassPlanStructure {
         port activityRemovals : ActivityRemovalFeed;
         port dynamicLists : DynamicListFeed;
         port dynamicListApi : DynamicListApi;
-        port executionEvents : ~ContactExecutionFeed;
+        port activityOutcomes : ~ActivityOutcomeFeed;
         port clock : ~ClockFeed;
     }
 
@@ -332,7 +367,7 @@ package PassPlanStructure {
         port contactRequests : ContactRequestIntake;
         port catalog : ~CatalogService;
         port spacecraftState : ~SpacecraftStateFeed;
-        port executionEvents : ~ContactExecutionFeed;
+        port activityOutcomes : ~ActivityOutcomeFeed;
         port faults : FaultControl;
         port clock : ~ClockFeed;
     }
@@ -340,9 +375,11 @@ package PassPlanStructure {
     part def CommandControlEmulator {
         doc /* Emulator: executes tasks by running their procedures (commands and
              * telemetry checks) for a target SCID, reports step progress, prompts and
-             * results per task execution, accepts cancels,
+             * results per task execution, accepts cancels and guarantees that a
+             * cancelled execution finishes (REQ-064, BD-102),
              * decodes telemetry, publishes spacecraft state. */
         port taskExecution : TaskExecutionService;
+        port executionQuery : ExecutionQueryApi;
         port taskProgress : TaskProgressFeed;
         port catalog : ~CatalogService;
         port spacecraftState : SpacecraftStateFeed;
@@ -431,11 +468,12 @@ package PassPlanStructure {
 
         // Execution and state
         connect commandControl.taskExecution to passplanExecutive.taskExecution;
+        connect commandControl.executionQuery to passplanExecutive.executionQuery;
         connect commandControl.spacecraftState to passplanExecutive.spacecraftState;
         connect commandControl.spacecraftState to missionPlanning.spacecraftState;
         connect ground.contactStatus to passplanExecutive.contactStatus;
-        connect passplanExecutive.executionEvents to missionPlanning.executionEvents;
-        connect passplanExecutive.executionEvents to passplanAdministrator.executionEvents;
+        connect passplanExecutive.activityOutcomes to missionPlanning.activityOutcomes;
+        connect passplanExecutive.activityOutcomes to passplanAdministrator.activityOutcomes;
 
         // Emulated RF path
         connect ground.groundLink to commandControl.rf;

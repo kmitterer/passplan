@@ -27,8 +27,10 @@ from contracts import (
     ActivityComplete,
     ActivityGrade,
     AlertRaise,
+    ApprovalRequest,
     ContactComplete,
     ContactReject,
+    ContactRequest,
     ContactScheduleUpdate,
     ContactStart,
     ContactStop,
@@ -46,22 +48,29 @@ from contracts import (
     TaskRecover,
     TaskStall,
     events,
+    format_time,
 )
 from service_kit import actions
 
+from passplan_executive import codes
 from passplan_executive import machines as m
 from passplan_executive.domain import (
+    APPROVAL_DENIED,
+    APPROVAL_LEAD,
     APPROVAL_MISSING,
     BOUND_REACHED,
     CONTACT_STOPPED,
     NO_LONGER_FITS,
+    PAUSED,
     SCHEDULE_REPLACED,
     WATCHED,
     Activity,
     Catalog,
     ContactExecution,
     DynamicActivity,
+    DynamicApproval,
     Execution,
+    Procedure,
     Spacecraft,
     Task,
     absolute,
@@ -77,6 +86,9 @@ log = logging.getLogger(__name__)
 
 NewId = Callable[[], str]
 MAX_STEPS_PER_EVALUATION = 100
+CANCEL_SENT = ("cancelling", "retrying")
+"""Task states whose execution was already sent ``task.cancel``: the bound sends no other;
+a retry past its bound fails its checks when the finish comes (BD-85)."""
 """A guard against a rule that keeps firing: far more than one contact ever needs."""
 
 
@@ -186,21 +198,29 @@ def _warn(
     log.warning(message, extra=_extra(action, labels, reason, details))
 
 
-def _alert(ctx: Ctx, code: str, message: str, refs: dict[str, str]) -> None:
+def _alert(
+    ctx: Ctx,
+    code: str,
+    message: str,
+    refs: dict[str, str],
+    *,
+    severity: str = "warning",
+    traceparent: str | None = None,
+) -> None:
     alert = AlertRaise(
         scid=ctx.sc.scid,
         alert_id=ctx.new_id(),
         code=code,
-        severity="warning",
+        severity=severity,
         message=message[:500],
         refs=refs,
     )
-    ctx.emit(events.ALERT_RAISE, alert)
+    ctx.emit(events.ALERT_RAISE, alert, traceparent)
     labels = {"scid": ctx.sc.scid} | refs
     _warn("Alert raised", actions.ALERT_RAISED, labels, code, alert_id=alert.alert_id)
 
 
-def _ref(contact: ContactExecution) -> dict[str, str]:
+def ref(contact: ContactExecution) -> dict[str, str]:
     return {
         "scid": contact.scid,
         "contact_execution_id": contact.contact_execution_id,
@@ -314,7 +334,18 @@ def _build(ctx: Ctx, contact: ContactExecution) -> None:
     window = template.document.dynamic_window
     contact.window_start = absolute(window.start, contact.aos, contact.los)
     contact.window_end = absolute(window.end, contact.aos, contact.los)
+    before = {a.activity_id: a for a in contact.activities}
     contact.activities = build_activities(template, ctx.catalog, contact.aos, contact.los)
+    for activity in contact.activities:
+        old = before.get(activity.activity_id)
+        if (
+            old is not None
+            and activity.hazardous
+            and (old.procedure_id, old.earliest_start)
+            == (activity.procedure_id, activity.earliest_start)
+        ):
+            # The same activity at the same time: its approval request still stands.
+            activity.approval_id, activity.approval = old.approval_id, old.approval
     for activity in contact.activities:
         if activity.invalid:
             _alert(
@@ -343,7 +374,7 @@ def _reject(
     ctx.emit(
         events.CONTACT_REJECT,
         ContactReject(
-            **_ref(contact),
+            **ref(contact),
             reason=reason,
             overlapped_contact_id=overlapped.contact_id if overlapped else None,
         ),
@@ -432,6 +463,7 @@ def apply_dynamic_list(ctx: Ctx, update: DynamicListUpdate) -> None:
             known = DynamicActivity(item.activity_id, item.procedure_id, dict(item.arguments))
         else:
             known.procedure_id, known.arguments = item.procedure_id, dict(item.arguments)
+        known.added_at = item.added_at
         ordered.append(known)
     for gone in current.values():
         if gone.state == "executing":
@@ -664,6 +696,9 @@ def on_finish(ctx: Ctx, finish: TaskFinish) -> None:
     contact, task, _ = current
     if task.complete:
         return  # completed at contact.stop; the finish only frees the spacecraft
+    if m.top(task.state) == "retrying":
+        _retry_finished(ctx, contact, task)
+        return
     if finish.result == "pass" and m.top(task.state) == "starting":
         _task_fire(contact, task, "TaskBegin")  # its task.begin was not seen
     name = _task_fire(contact, task, "TaskFinish", result=finish.result)
@@ -673,6 +708,25 @@ def on_finish(ctx: Ctx, finish: TaskFinish) -> None:
     reason = (task.cancel_reason or finish.message) if name == "cancelConfirmed" else finish.message
     failed_step = finish.failed_step if m.leaf(task.state) == "fail" else None
     _complete_task(ctx, contact, task, reason, failed_step)
+
+
+def _retry_finished(ctx: Ctx, contact: ContactExecution, task: Task) -> None:
+    """The execution a retry cancelled has finished (BD-56): the pre-start checks run again
+    (BD-85). If they pass, a new execution of the same task starts; else the task completes
+    as cancelled."""
+    refusal = retry_checks(ctx, contact, task)
+    since = task.watch_since
+    name = _task_fire(contact, task, "TaskFinish", retryChecksPass=refusal is None)
+    if name is None:
+        return
+    if name in ("retryConfirmed", "retryConfirmedAfterStall"):
+        if name == "retryConfirmedAfterStall":
+            _recover(ctx, contact, task, since)
+        task.cancel_reason = None
+        _execute(ctx, contact, task, arguments_of(ctx.sc, contact, task))
+        return
+    why = refusal.text if refusal is not None else "the checks failed"
+    _complete_task(ctx, contact, task, f"retry refused: {why}", None)
 
 
 def _record_finish(ctx: Ctx, finish: TaskFinish) -> None:
@@ -709,6 +763,7 @@ def evaluate(ctx: Ctx) -> None:
     for contact in sorted(ctx.sc.contacts.values(), key=lambda c: (c.aos, c.contact_id)):
         if contact.phase in ("scheduled", "active"):
             _evaluate_contact(ctx, contact)
+    loads_at_risk(ctx)
     purge(ctx)
 
 
@@ -728,12 +783,17 @@ def next_due(sc: Spacecraft, now: datetime) -> datetime | None:
     for contact in sc.contacts.values():
         if contact.phase == "scheduled":
             times.append(contact.start_at)
+            if _approvals_to_request(contact) or not contact.dynamic_approvals_requested:
+                times.append(contact.start_at - APPROVAL_LEAD)
         elif contact.phase == "active":
             times.append(contact.stop_at)
             times.extend(t for t in (contact.window_start, contact.window_end) if t)
             times.extend(due_at(contact, a) for a in contact.activities if not a.complete)
+            times.extend(
+                a.earliest_start for a in contact.activities if a.hazardous and a.state == "planned"
+            )
             task = contact.open_task()
-            if task is not None and m.top(task.state) != "cancelling":
+            if task is not None and m.top(task.state) not in CANCEL_SENT:
                 times.append(task.bound)
             watchdog = task.watchdog_due() if task is not None else None
             if watchdog is not None:
@@ -746,23 +806,29 @@ def next_due(sc: Spacecraft, now: datetime) -> datetime | None:
 
 def _evaluate_contact(ctx: Ctx, contact: ContactExecution) -> None:
     if contact.phase == "scheduled":
+        if ctx.now >= contact.start_at - APPROVAL_LEAD:
+            _request_approvals(ctx, contact)
         if ctx.now < contact.start_at:
             return
         contact.state = m.CONTACT.fire(contact.state, "ContactStart")[1]
         ctx.touch(contact)
         ctx.fx.forecast = True
-        ctx.emit(events.CONTACT_START, ContactStart(**_ref(contact)))
+        ctx.emit(events.CONTACT_START, ContactStart(**ref(contact)))
         _info("Contact started", actions.CONTACT_STARTED, _labels(contact))
+        _request_approvals(ctx, contact)
     if ctx.now >= contact.stop_at:
         _stop(ctx, contact)
         return
+    _approval_deadlines(ctx, contact)
     for _ in range(MAX_STEPS_PER_EVALUATION):
         task = contact.open_task()
         if task is not None:
-            if m.top(task.state) != "cancelling" and ctx.now >= task.bound:
+            if m.top(task.state) not in CANCEL_SENT and ctx.now >= task.bound:
                 _cancel(ctx, contact, task, BOUND_REACHED)
             _watch(ctx, contact, task)
             return  # one task at a time per contact (REQ-032)
+        if contact.held or ctx.sc.paused:
+            return  # automation starts nothing (BD-21, BD-44)
         if not _start_next(ctx, contact):
             return
 
@@ -786,17 +852,24 @@ def _start_next(ctx: Ctx, contact: ContactExecution) -> bool:
     first_aos = next((a for a in pending if a.phase == "aos"), None)
     if first_aos is not None:
         return _try_template(ctx, contact, first_aos)
-    if (
-        contact.window_start is not None
-        and contact.window_end is not None
-        and contact.window_start <= ctx.now < contact.window_end
-        and _try_dynamic(ctx, contact)
-    ):
+    if contact.in_window(ctx.now) and _try_dynamic(ctx, contact):
         return True
     first_los = next((a for a in pending if a.phase == "los"), None)
     if first_los is not None:
         return _try_template(ctx, contact, first_los)
     return False
+
+
+# ---------------------------------------------------------------- pre-start checks
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """Why something can't start: a reason code (design.md §4.9) and a text (the reason in
+    events and the API)."""
+
+    code: str
+    text: str
 
 
 @dataclass(frozen=True)
@@ -806,56 +879,190 @@ class _Start:
     bound: datetime
     constraints: list[str]
     hazardous: bool
+    approval: str | None = None
+    expired: bool = False
 
 
-def _checks(ctx: Ctx, contact: ContactExecution, start: _Start) -> str | _Wait | None:
-    """The pre-start checks (design.md §4.4): ``None`` to start, a reason to refuse, or
-    :data:`WAIT` while another execution commands the spacecraft."""
-    if start.hazardous:
-        return APPROVAL_MISSING  # approvals come with increment 6 (REQ-023)
+def _checks(  # noqa: PLR0911 - one return per check, in order
+    ctx: Ctx, contact: ContactExecution, start: _Start, *, own_execution: str | None = None
+) -> Refusal | _Wait | None:
+    """The pre-start checks (design.md §4.4): ``None`` to start, a :class:`Refusal`, or
+    :data:`WAIT` while another execution commands the spacecraft (``own_execution``, a
+    retried task's, doesn't count)."""
+    sc = ctx.sc
+    if start.expired:
+        return Refusal(codes.EXPIRED_LOAD, "the day this spc-load covers has ended")
+    if start.hazardous and start.approval != "granted":
+        # One 409 code whether none came or it was denied (D-30); the reason says which.
+        why = APPROVAL_DENIED if start.approval == "denied" else APPROVAL_MISSING
+        return Refusal(codes.APPROVAL_MISSING, why)
     if not time_fit(ctx.now, start.expected_duration_s, start.bound):
-        return NO_LONGER_FITS
+        return Refusal(codes.DOES_NOT_FIT, NO_LONGER_FITS)
     if not in_scope(start.scope, contact, ctx.now):
-        return f"outside its scope window ({start.scope})"
-    if start.scope == "spacecraft" and ctx.sc.commanding != "free":
+        return Refusal(codes.OUTSIDE_SCOPE, f"outside its scope window ({start.scope})")
+    if (
+        start.scope == "spacecraft"
+        and sc.commanding != "free"
+        and sc.commanding_execution_id != own_execution
+    ):
         return WAIT
-    return check_constraints(start.constraints, ctx.sc.telemetry, ctx.now)
+    failed = check_constraints(start.constraints, sc.telemetry, ctx.now)
+    if failed is not None:
+        return Refusal(codes.CONSTRAINT_FALSE, failed)
+    return None
+
+
+def template_start(activity: Activity) -> _Start:
+    return _Start(
+        activity.scope,
+        activity.expected_duration_s,
+        activity.bound,
+        activity.constraints,
+        activity.hazardous,
+        activity.approval,
+    )
+
+
+def dynamic_start(
+    ctx: Ctx, contact: ContactExecution, activity: DynamicActivity, procedure: Procedure
+) -> _Start:
+    assert contact.window_end is not None
+    return _Start(
+        procedure.scope,
+        procedure.expected_duration_s,
+        contact.window_end,
+        procedure.constraints,
+        procedure.hazardous,
+        dynamic_approval_of(contact, activity.activity_id),
+        activity.expired(ctx.now),
+    )
+
+
+def dynamic_approval_of(contact: ContactExecution, activity_id: str) -> str | None:
+    """A dynamic activity's approval for this contact as the checks see it: ``granted``,
+    ``denied``, or ``None`` (not requested, not answered, missed or lapsed) (BD-101)."""
+    approval = contact.dynamic_approval(activity_id)
+    if approval is None or approval.approval not in ("granted", "denied"):
+        return None
+    return approval.approval
+
+
+def checks(
+    ctx: Ctx, contact: ContactExecution, start: _Start, *, own_execution: str | None = None
+) -> Refusal | None:
+    """The pre-start checks for an operator's request: another contact's execution
+    commanding the spacecraft is a refusal, not a wait (BD-90)."""
+    outcome = _checks(ctx, contact, start, own_execution=own_execution)
+    if isinstance(outcome, _Wait):
+        return Refusal(
+            codes.ANOTHER_CONTACT_COMMANDING,
+            "another contact's task still commands the spacecraft",
+        )
+    return outcome
+
+
+def retry_checks(ctx: Ctx, contact: ContactExecution, task: Task) -> Refusal | None:
+    """The pre-start checks for a retry of ``task`` (BD-85): its own execution doesn't
+    count as another one commanding; a granted approval still holds."""
+    procedure = ctx.catalog.procedure(task.procedure_id)
+    if procedure is None:
+        return Refusal(codes.ACTIVITY_INVALID, f"procedure {task.procedure_id} doesn't exist")
+    if task.kind == "template":
+        activity = contact.activity(task.activity_id)
+        start = (
+            template_start(activity)
+            if activity is not None
+            else _Start(
+                procedure.scope,
+                procedure.expected_duration_s,
+                task.bound,
+                procedure.constraints,
+                procedure.hazardous,
+            )
+        )
+    else:
+        listed = ctx.sc.dynamic_activity(task.activity_id)
+        start = _Start(
+            procedure.scope,
+            procedure.expected_duration_s,
+            task.bound,
+            procedure.constraints,
+            procedure.hazardous,
+            dynamic_approval_of(contact, task.activity_id),  # the grant holds (BD-85)
+            listed.expired(ctx.now) if listed is not None else False,
+        )
+    return checks(ctx, contact, start, own_execution=task.current_execution_id)
+
+
+def arguments_of(sc: Spacecraft, contact: ContactExecution, task: Task) -> dict[str, Any]:
+    """The arguments a task's activity runs with."""
+    if task.kind == "template":
+        activity = contact.activity(task.activity_id)
+        return dict(activity.arguments) if activity is not None else {}
+    listed = sc.dynamic_activity(task.activity_id)
+    return dict(listed.arguments) if listed is not None else {}
+
+
+def _held_up(ctx: Ctx, contact: ContactExecution) -> None:
+    """A start waits because another contact's execution commands the spacecraft (BD-90):
+    ``contact-held-up``, once per contact execution."""
+    sc = ctx.sc
+    if contact.held_up_alerted or sc.commanding_execution_id is None:
+        return
+    found = locate(sc, sc.commanding_execution_id)
+    if found is not None and found[0] is contact:
+        return
+    contact.held_up_alerted = True
+    ctx.touch(contact)
+    refs = {"contact_id": contact.contact_id, "execution_id": sc.commanding_execution_id}
+    holder = f" of contact {found[0].contact_id}" if found is not None else ""
+    traceparent = None
+    if found is not None:
+        refs["task_id"] = found[1].task_id
+        traceparent = task_traceparent(ctx, found[0], found[1])  # the task it waits for
+    _alert(
+        ctx,
+        "contact-held-up",
+        f"Contact {contact.contact_id}: spacecraft tasks wait until execution "
+        f"{sc.commanding_execution_id}{holder} finishes",
+        refs,
+        traceparent=traceparent,
+    )
 
 
 def _try_template(ctx: Ctx, contact: ContactExecution, activity: Activity) -> bool:
     if ctx.now < due_at(contact, activity):
         return False
     procedure = ctx.catalog.procedure(activity.procedure_id)
-    outcome: str | _Wait | None
+    outcome: Refusal | _Wait | None
     if activity.invalid or procedure is None:
-        outcome = f"procedure {activity.procedure_id} doesn't exist"
-    else:
-        outcome = _checks(
-            ctx,
-            contact,
-            _Start(
-                activity.scope,
-                activity.expected_duration_s,
-                activity.bound,
-                activity.constraints,
-                activity.hazardous,
-            ),
+        outcome = Refusal(
+            codes.ACTIVITY_INVALID, f"procedure {activity.procedure_id} doesn't exist"
         )
+    else:
+        outcome = _checks(ctx, contact, template_start(activity))
     if isinstance(outcome, _Wait):
+        _held_up(ctx, contact)
         return False
     ctx.touch(contact)
     if outcome is not None:
         fired = m.TEMPLATE_ACTIVITY.fire(activity.state, "ActivityDue", checksPass=False)
         activity.state = fired[1]
-        activity.result, activity.reason = "cancelled", outcome
+        activity.result, activity.reason = "cancelled", outcome.text
         _info(
             "Activity not started",
             actions.ACTIVITY_REFUSED,
             _labels(contact, activity_id=activity.activity_id),
-            reason=outcome,
+            reason=outcome.text,
         )
         return True
     activity.state = m.TEMPLATE_ACTIVITY.fire(activity.state, "ActivityDue", checksPass=True)[1]
+    start_template(ctx, contact, activity)
+    return True
+
+
+def start_template(ctx: Ctx, contact: ContactExecution, activity: Activity) -> Task:
+    """The task of a template activity that just entered ``executing``."""
     task = _start_task(
         ctx,
         contact,
@@ -867,7 +1074,7 @@ def _try_template(ctx: Ctx, contact: ContactExecution, activity: Activity) -> bo
         bound=activity.bound,
     )
     activity.task_id = task.task_id
-    return True
+    return task
 
 
 def _try_dynamic(ctx: Ctx, contact: ContactExecution) -> bool:
@@ -882,46 +1089,46 @@ def _try_dynamic(ctx: Ctx, contact: ContactExecution) -> bool:
         procedure = ctx.catalog.procedure(activity.procedure_id)
         if procedure is None:
             continue  # invalid: never started (REQ-005)
-        outcome = _checks(
-            ctx,
-            contact,
-            _Start(
-                procedure.scope,
-                procedure.expected_duration_s,
-                contact.window_end,
-                procedure.constraints,
-                procedure.hazardous,
-            ),
-        )
+        outcome = _checks(ctx, contact, dynamic_start(ctx, contact, activity, procedure))
         if isinstance(outcome, _Wait):
+            _held_up(ctx, contact)
             continue
         if outcome is not None:
-            if contact.refusals.get(activity.activity_id) != outcome:
-                contact.refusals[activity.activity_id] = outcome
+            if contact.refusals.get(activity.activity_id) != outcome.text:
+                contact.refusals[activity.activity_id] = outcome.text
                 ctx.touch(contact)
                 _info(
                     "Dynamic activity stays on the list",
                     actions.ACTIVITY_REFUSED,
                     _labels(contact, activity_id=activity.activity_id),
-                    reason=outcome,
+                    reason=outcome.text,
                 )
             continue
         activity.state = m.DYNAMIC_ACTIVITY.fire(activity.state, "ActivitySelect")[1]
-        contact.dynamic_tried.append(activity.activity_id)
-        contact.refusals.pop(activity.activity_id, None)
-        ctx.fx.dynamic_list = True
-        _start_task(
-            ctx,
-            contact,
-            activity_id=activity.activity_id,
-            kind="dynamic",
-            procedure_id=activity.procedure_id,
-            arguments=activity.arguments,
-            scope=procedure.scope,
-            bound=contact.window_end,
-        )
+        start_dynamic(ctx, contact, activity, procedure)
         return True
     return False
+
+
+def start_dynamic(
+    ctx: Ctx, contact: ContactExecution, activity: DynamicActivity, procedure: Procedure
+) -> Task:
+    """The task of a dynamic activity that just entered ``executing``; it isn't selected
+    again in this contact (BD-77)."""
+    assert contact.window_end is not None
+    contact.dynamic_tried.append(activity.activity_id)
+    contact.refusals.pop(activity.activity_id, None)
+    ctx.fx.dynamic_list = True
+    return _start_task(
+        ctx,
+        contact,
+        activity_id=activity.activity_id,
+        kind="dynamic",
+        procedure_id=activity.procedure_id,
+        arguments=activity.arguments,
+        scope=procedure.scope,
+        bound=contact.window_end,
+    )
 
 
 def _start_task(
@@ -936,26 +1143,32 @@ def _start_task(
     bound: datetime,
 ) -> Task:
     """Create the task and its first execution, and publish task.execute (REQ-030)."""
-    sc, now = ctx.sc, ctx.now
     task = Task(
         task_id=ctx.new_id(),
         contact_execution_id=contact.contact_execution_id,
         activity_id=activity_id,
         kind=kind,
-        scid=sc.scid,
+        scid=ctx.sc.scid,
         procedure_id=procedure_id,
         scope=scope,
         bound=bound,
-        started_at=now,
-        watch_since=now,
+        started_at=ctx.now,
         trace_id=ctx.new_trace_id(),
     )
+    contact.tasks.append(task)
+    _execute(ctx, contact, task, arguments)
+    return task
+
+
+def _execute(ctx: Ctx, contact: ContactExecution, task: Task, arguments: dict[str, Any]) -> None:
+    """A new execution of ``task`` (the first, or a retry's, BD-56): publish task.execute."""
+    sc, now = ctx.sc, ctx.now
     execution = Execution(
         execution_id=ctx.new_id(), task_id=task.task_id, requested_at=now, last_progress_at=now
     )
     task.current_execution_id = execution.execution_id
     task.executions.append(execution.execution_id)
-    contact.tasks.append(task)
+    task.watch_since = now
     contact.executions[execution.execution_id] = execution
     ctx.touch(contact)
     ctx.emit(
@@ -964,15 +1177,15 @@ def _start_task(
             scid=sc.scid,
             task_id=task.task_id,
             execution_id=execution.execution_id,
-            procedure_id=procedure_id,
+            procedure_id=task.procedure_id,
             arguments=arguments,
-            activity_id=activity_id,
-            kind=kind,
+            activity_id=task.activity_id,
+            kind=task.kind,
             contact_execution_id=contact.contact_execution_id,
         ),
         task_traceparent(ctx, contact, task),
     )
-    if scope == "spacecraft":
+    if task.scope == "spacecraft":
         sc.commanding = m.COMMANDING.fire(sc.commanding, "TaskExecute", scopeSpacecraft=True)[1]
         sc.commanding_execution_id = execution.execution_id
         ctx.fx.spacecraft = True
@@ -981,35 +1194,39 @@ def _start_task(
         actions.TASK_STARTED,
         _labels(
             contact,
-            activity_id=activity_id,
+            activity_id=task.activity_id,
             task_id=task.task_id,
             execution_id=execution.execution_id,
-            procedure_id=procedure_id,
+            procedure_id=task.procedure_id,
         ),
-        kind=kind,
+        kind=task.kind,
+        execution=len(task.executions),
     )
-    return task
 
 
-def _cancel(ctx: Ctx, contact: ContactExecution, task: Task, reason: str) -> None:
+def cancel_task(ctx: Ctx, contact: ContactExecution, task: Task, reason: str) -> bool:
     """``CancelCommand``: publish task.cancel; the task completes once command-control
-    confirms (REQ-039)."""
+    confirms (REQ-039). False if the task's state refuses it."""
     if _task_fire(contact, task, "CancelCommand") is None:
-        return
+        return False
     task.cancel_reason = reason
     task.watch_since = ctx.now
     ctx.touch(contact)
     _publish_cancel(ctx, contact, task, reason)
+    return True
 
 
-def _publish_cancel(ctx: Ctx, contact: ContactExecution, task: Task, reason: str) -> None:
+_cancel = cancel_task
+
+
+def publish_cancel(ctx: Ctx, contact: ContactExecution, task: Task, reason: str) -> None:
     ctx.emit(
         events.TASK_CANCEL,
         TaskCancel(
             scid=contact.scid,
             task_id=task.task_id,
             execution_id=task.current_execution_id,
-            reason=reason,
+            reason=reason[:500],
         ),
         task_traceparent(ctx, contact, task),
     )
@@ -1019,6 +1236,9 @@ def _publish_cancel(ctx: Ctx, contact: ContactExecution, task: Task, reason: str
         _labels(contact, task_id=task.task_id, execution_id=task.current_execution_id),
         reason=reason,
     )
+
+
+_publish_cancel = publish_cancel
 
 
 def _complete_task(
@@ -1033,7 +1253,7 @@ def _complete_task(
     ctx.emit(
         events.TASK_COMPLETE,
         TaskComplete(
-            **_ref(contact),
+            **ref(contact),
             task_id=task.task_id,
             activity_id=task.activity_id,
             kind=task.kind,
@@ -1049,7 +1269,7 @@ def _complete_task(
         "event.action": actions.TASK_COMPLETED,
         "event.outcome": "success" if result == "pass" else "failure",
         "labels": labels,
-        "details": {"result": result},
+        "details": {"result": result, "executions": len(task.executions)},
     }
     if result != "pass":
         extra = _extra(actions.TASK_COMPLETED, labels, reason, {"result": result})
@@ -1098,13 +1318,14 @@ def _settle_dynamic(ctx: Ctx, contact: ContactExecution, task: Task, result: str
 
 def _stop(ctx: Ctx, contact: ContactExecution) -> None:
     """``contact.stop`` at LOS + 2 min: unfinished tasks complete as cancelled, planned
-    activities are unresolved, and the contact is graded (REQ-036, REQ-047)."""
+    activities are unresolved, and the contact is graded (REQ-036, REQ-047). Paused with no
+    task run, it is skipped and its planned activities are cancelled "paused" (BD-42)."""
     ctx.touch(contact)
     ctx.fx.forecast = True
-    ctx.emit(events.CONTACT_STOP, ContactStop(**_ref(contact)))
+    ctx.emit(events.CONTACT_STOP, ContactStop(**ref(contact)))
     task = contact.open_task()
     if task is not None:
-        if m.top(task.state) != "cancelling" and ctx.now >= task.bound:
+        if m.top(task.state) not in CANCEL_SENT and ctx.now >= task.bound:
             _cancel(ctx, contact, task, BOUND_REACHED)  # a ground task's bound is contact.stop
         reason = task.cancel_reason or CONTACT_STOPPED
         name = _task_fire(contact, task, "ContactStop")
@@ -1113,20 +1334,25 @@ def _stop(ctx: Ctx, contact: ContactExecution) -> None:
             _publish_cancel(ctx, contact, task, reason)
         if name is not None:
             _complete_task(ctx, contact, task, reason, None)
+    skipped = ctx.sc.paused and not contact.tasks
     for activity in contact.activities:
         if activity.state == "planned":
             activity.state = m.TEMPLATE_ACTIVITY.fire(activity.state, "ContactStop")[1]
             activity.result = "cancelled"
-            activity.reason = "not started before contact.stop"
+            activity.reason = PAUSED if skipped else "not started before contact.stop"
+    _lapse_grants(contact)
     passed, why = grade(contact)
+    if skipped:
+        why = PAUSED
     contact.state = m.CONTACT.fire(
-        contact.state, "ContactStop", pausedWithNoTaskRun=False, gradedPass=passed
+        contact.state, "ContactStop", pausedWithNoTaskRun=skipped, gradedPass=passed
     )[1]
+    contact.held = False
     contact.result, contact.reason = m.leaf(contact.state), why
     ctx.emit(
         events.CONTACT_COMPLETE,
         ContactComplete(
-            **_ref(contact),
+            **ref(contact),
             result=contact.result,
             reason=why[:500],
             activities=[
@@ -1140,12 +1366,212 @@ def _stop(ctx: Ctx, contact: ContactExecution) -> None:
         ),
     )
     log.log(
-        logging.INFO if passed else logging.WARNING,
+        logging.INFO if contact.result != "fail" else logging.WARNING,
         "Contact complete",
         extra={
             "event.action": actions.CONTACT_COMPLETED,
-            "event.outcome": "success" if passed else "failure",
+            "event.outcome": "success" if contact.result != "fail" else "failure",
             "labels": _labels(contact),
             "details": {"result": contact.result, "reason": why},
         },
     )
+
+
+# ================================================================ approvals (§4.5)
+
+
+def _approvals_to_request(contact: ContactExecution) -> list[Activity]:
+    return [
+        a
+        for a in contact.activities
+        if a.hazardous and not a.invalid and a.state == "planned" and a.approval is None
+    ]
+
+
+def _request_approvals(ctx: Ctx, contact: ContactExecution) -> None:
+    """``approval.request`` for each hazardous activity, 15 min before ``contact.start`` or
+    at once if the contact is built later (REQ-023). A template activity's deadline is its
+    earliest start; a dynamic activity's is the contact's ``contact.start`` (BD-101)."""
+    for activity in _approvals_to_request(contact):
+        activity.approval_id = ctx.new_id()
+        activity.approval = "requested"
+        ctx.touch(contact)
+        _emit_request(
+            ctx,
+            contact,
+            approval_id=activity.approval_id,
+            activity_id=activity.activity_id,
+            procedure_id=activity.procedure_id,
+            deadline=activity.earliest_start,
+        )
+    _request_dynamic_approvals(ctx, contact)
+
+
+def _request_dynamic_approvals(ctx: Ctx, contact: ContactExecution) -> None:
+    """Once per contact, before its ``contact.start``: one request for each hazardous
+    activity on the list then, valid and not expired; one listed later waits for the next
+    contact (BD-101, D-26). A contact built after its ``contact.start`` requests none: its
+    deadline has passed."""
+    if contact.dynamic_approvals_requested:
+        return
+    contact.dynamic_approvals_requested = True
+    ctx.touch(contact)
+    if ctx.now >= contact.start_at:
+        return
+    for listed in ctx.sc.dynamic:
+        procedure = ctx.catalog.procedure(listed.procedure_id)
+        if (
+            listed.state != "listed"
+            or procedure is None
+            or not procedure.hazardous
+            or listed.expired(ctx.now)
+        ):
+            continue
+        approval = DynamicApproval(ctx.new_id(), listed.activity_id, listed.procedure_id)
+        contact.dynamic_approvals.append(approval)
+        ctx.fx.forecast = True
+        _emit_request(
+            ctx,
+            contact,
+            approval_id=approval.approval_id,
+            activity_id=listed.activity_id,
+            procedure_id=listed.procedure_id,
+            deadline=contact.start_at,
+        )
+
+
+def _emit_request(
+    ctx: Ctx,
+    contact: ContactExecution,
+    *,
+    approval_id: str,
+    activity_id: str,
+    procedure_id: str,
+    deadline: datetime,
+) -> None:
+    ctx.emit(
+        events.APPROVAL_REQUEST,
+        ApprovalRequest(
+            **ref(contact),
+            approval_id=approval_id,
+            activity_id=activity_id,
+            procedure_id=procedure_id,
+            deadline=deadline,
+        ),
+    )
+    _info(
+        "Approval requested",
+        actions.APPROVAL_REQUESTED,
+        _labels(contact, activity_id=activity_id),
+        approval_id=approval_id,
+    )
+
+
+def _approval_deadlines(ctx: Ctx, contact: ContactExecution) -> None:
+    """``ApprovalDeadline`` (REQ-023). A hazardous template activity not granted by its
+    earliest start is cancelled, ``approval-missing`` with an alert; this holds while the
+    contact is held or the spacecraft paused too (D-27). A dynamic approval still open at
+    ``contact.start`` is missed: the alert, and the activity stays listed but isn't started
+    in this contact (BD-101)."""
+    for activity in contact.activities:
+        if (
+            not activity.hazardous
+            or activity.state != "planned"
+            or activity.approval == "granted"
+            or ctx.now < activity.earliest_start
+        ):
+            continue
+        activity.state = m.TEMPLATE_ACTIVITY.fire(activity.state, "ApprovalDeadline")[1]
+        activity.result, activity.reason = "cancelled", APPROVAL_MISSING
+        ctx.touch(contact)
+        ctx.fx.forecast = True
+        _info(
+            "Activity not started",
+            actions.ACTIVITY_REFUSED,
+            _labels(contact, activity_id=activity.activity_id),
+            reason=activity.reason,
+        )
+        _missing_alert(ctx, contact, activity.activity_id, activity.approval_id, "its start")
+    if ctx.now < contact.start_at:
+        return
+    for approval in contact.dynamic_approvals:
+        if approval.approval != "requested":
+            continue
+        approval.approval = "missing"
+        ctx.touch(contact)
+        ctx.fx.forecast = True
+        _missing_alert(ctx, contact, approval.activity_id, approval.approval_id, "contact.start")
+
+
+def _missing_alert(
+    ctx: Ctx, contact: ContactExecution, activity_id: str, approval_id: str | None, when: str
+) -> None:
+    refs = {"contact_id": contact.contact_id, "activity_id": activity_id}
+    if approval_id is not None:
+        refs["approval_id"] = approval_id
+    _alert(
+        ctx,
+        "approval-missing",
+        f"Activity {activity_id} of contact {contact.contact_id} reached {when} without an "
+        "approval",
+        refs,
+    )
+
+
+def _lapse_grants(contact: ContactExecution) -> None:
+    """At ``contact.stop`` a dynamic grant lapses if its activity didn't run in the contact;
+    the next contact gets a new request (BD-101)."""
+    for approval in contact.dynamic_approvals:
+        if approval.approval == "granted" and approval.activity_id not in contact.dynamic_tried:
+            approval.approval = "lapsed"
+            _info(
+                "Approval lapsed",
+                actions.APPROVAL_LAPSED,
+                _labels(contact, activity_id=approval.activity_id),
+                approval_id=approval.approval_id,
+            )
+
+
+# ================================================================ daily loads (BD-36, BD-38)
+
+
+def loads_at_risk(ctx: Ctx) -> None:
+    """An ``spc-load`` still listed with no contact left before the day it covers starts:
+    one ``load-at-risk`` alert (critical) and one ``contact.request`` (REQ-012, REQ-045)."""
+    sc = ctx.sc
+    if sc.schedule_version is None:
+        return  # no schedule yet: no way to tell
+    for activity in sc.dynamic:
+        day = activity.load_day
+        if day is None or activity.at_risk_reported or activity.state != "listed":
+            continue
+        if ctx.now >= day:
+            continue  # its day has started: a late load is still allowed (BD-54)
+        if any(
+            c.phase in ("scheduled", "active") and c.aos < day and (c.window_end or c.los) > ctx.now
+            for c in sc.contacts.values()
+        ):
+            continue
+        activity.at_risk_reported = True
+        ctx.fx.dynamic_list = True
+        reason = (
+            f"spc-load {activity.activity_id} is listed and no contact is left before "
+            f"{format_time(day)}"
+        )
+        _alert(
+            ctx,
+            "load-at-risk",
+            reason,
+            {"activity_id": activity.activity_id, "procedure_id": activity.procedure_id},
+            severity="critical",
+        )
+        ctx.emit(
+            events.CONTACT_REQUEST,
+            ContactRequest(scid=sc.scid, reason=reason, window_start=ctx.now, window_end=day),
+        )
+        _info(
+            "Contact requested",
+            actions.CONTACT_REQUESTED,
+            {"scid": sc.scid, "activity_id": activity.activity_id},
+            window_end=format_time(day),
+        )

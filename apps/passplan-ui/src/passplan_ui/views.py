@@ -1,20 +1,23 @@
 """The four screens, their fragments and the SSE stream (design.md §7.1).
 
-Pages render from Redis; history and an opened contact's forecast are read from
-passplan-executive when asked for. Element ids and ``data-`` attributes are the ones settled
-with the verifier (design.md §7.1): times are RFC 3339 with milliseconds, booleans
-``"true"``/``"false"``.
+Pages render from Redis; history, an opened contact's forecast and the spacecraft statuses
+(whose expired loads depend on the time, REQ-027) are read from passplan-executive when
+asked for. Element ids and ``data-`` attributes are the ones settled with the verifier
+(design.md §7.1): times are RFC 3339 with milliseconds, booleans ``"true"``/``"false"``.
+The operator's requests are in :mod:`passplan_ui.controls`.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import urllib.parse
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
 from contracts import format_time, parse_time
+from contracts.lists import REASON_MAX_LENGTH
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
@@ -23,6 +26,7 @@ from service_kit import actions
 from simclock import SimClock
 
 from passplan_ui.executive import Executive, ExecutiveError, NotFoundError
+from passplan_ui.failures import failure
 from passplan_ui.hub import Hub
 from passplan_ui.store import UiStore
 
@@ -31,10 +35,13 @@ log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
 STATIC_DIR = HERE / "static"
 TEMPLATES = Jinja2Templates(directory=HERE / "templates")
-USERS = {"operator": "operator", "ops-lead": "ops-lead"}
-"""The two demo users and their roles (design.md §2.3, §7.1)."""
-DEFAULT_USER = "operator"
+ROLES = ("operator", "ops-lead")
+"""The demo roles (design.md §2.3, §7.1); the two fixed demo users are named after them."""
+DEFAULT_ROLE = "operator"
 USER_COOKIE = "demo_user"
+ROLE_COOKIE = "demo_role"
+USER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
+"""A demo user's name: sent as the ``X-Demo-User`` header, at most 64 characters."""
 UPCOMING_SPAN = timedelta(hours=24)
 ALERTS_SHOWN = 20
 FORM_MAX = 4096
@@ -86,15 +93,26 @@ def _state(request: Request) -> tuple[UiStore, Executive, Hub, SimClock]:
     return app.store, app.executive, app.hub, app.runtime.clock
 
 
+def role_of(request: Request) -> str:
+    role = request.cookies.get(ROLE_COOKIE, DEFAULT_ROLE)
+    return role if role in ROLES else DEFAULT_ROLE
+
+
 def user_of(request: Request) -> str:
-    user = request.cookies.get(USER_COOKIE, DEFAULT_USER)
-    return user if user in USERS else DEFAULT_USER
+    """The demo user's name; by default the role's."""
+    user = request.cookies.get(USER_COOKIE, "")
+    return user if USER_NAME.match(user) else role_of(request)
 
 
 def user_headers(request: Request) -> dict[str, str]:
     """Sent with every request made for the operator (design.md §2.3)."""
-    user = user_of(request)
-    return {"X-Demo-User": user, "X-Demo-Role": USERS[user]}
+    return {"X-Demo-User": user_of(request), "X-Demo-Role": role_of(request)}
+
+
+async def read_form(request: Request) -> dict[str, list[str]]:
+    """A form posted by the page. Read here, which saves a dependency (python-multipart)."""
+    body = (await request.body())[:FORM_MAX].decode("utf-8", "replace")
+    return urllib.parse.parse_qs(body)
 
 
 async def _header(request: Request) -> dict[str, Any]:
@@ -102,7 +120,9 @@ async def _header(request: Request) -> dict[str, Any]:
     anchor = clock.anchor
     return {
         "user": user_of(request),
-        "users": USERS,
+        "role": role_of(request),
+        "roles": ROLES,
+        "reason_max": REASON_MAX_LENGTH,
         "sim_time": clock.try_now(),
         "speed": anchor.speed if anchor else None,
         "paused": anchor.paused if anchor else None,
@@ -121,8 +141,7 @@ def _unavailable(request: Request, what: str, exc: Exception) -> Response:
         "View not loaded",
         extra={
             "event.action": actions.VIEW_NOT_LOADED,
-            "event.outcome": "failure",
-            "event.reason": str(exc),
+            **failure(exc),
             "labels": {"view": what},
         },
     )
@@ -152,7 +171,7 @@ async def active_page(request: Request) -> Response:
     try:
         context = {
             **await _header(request),
-            "contacts": await store.active(),
+            "contacts": await _offered(store, await store.active()),
             "alert_list": await store.alerts(ALERTS_SHOWN),
         }
     except (RedisError, OSError) as exc:
@@ -205,11 +224,8 @@ async def upcoming_contact_page(request: Request, contact_id: str) -> Response:
 
 @router.get("/spacecraft", response_class=HTMLResponse)
 async def spacecraft_index(request: Request) -> Response:
-    store = _state(request)[0]
     try:
-        scids = sorted(await store.scids())
-        statuses = [await store.status(scid) or {"scid": scid} for scid in scids]
-        context = {**await _header(request), "spacecraft": statuses}
+        context = {**await _header(request), "spacecraft": await _statuses(request)}
     except (RedisError, OSError) as exc:
         return _unavailable(request, "The spacecraft", exc)
     return _render(request, "spacecraft_index.html", context)
@@ -260,15 +276,19 @@ async def history_contact_page(request: Request, contact_id: str) -> Response:
 
 @router.post("/user")
 async def choose_user(request: Request) -> Response:
-    """The demo user and role picker: kept in a cookie. The form is read here, which saves
-    a dependency (python-multipart) for two fields."""
-    form = urllib.parse.parse_qs((await request.body())[:FORM_MAX].decode("utf-8", "replace"))
-    user = form.get("user", [""])[0]
+    """The demo user and role picker: ``name`` and ``role``, kept in two cookies and sent
+    with every request as ``X-Demo-User`` and ``X-Demo-Role``. A name that isn't valid is
+    left as it was."""
+    form = await read_form(request)
+    name = form.get("name", [""])[0].strip()
+    role = form.get("role", [""])[0]
     back = form.get("back", ["/"])[0]
     target = back if back.startswith("/") and not back.startswith("//") else "/"
     response = RedirectResponse(target, status_code=303)
-    if user in USERS:
-        response.set_cookie(USER_COOKIE, user, httponly=True, samesite="lax")
+    if role in ROLES:
+        response.set_cookie(ROLE_COOKIE, role, httponly=True, samesite="lax")
+    if USER_NAME.match(name):
+        response.set_cookie(USER_COOKIE, name, httponly=True, samesite="lax")
     return response
 
 
@@ -300,7 +320,9 @@ async def counts_fragment(request: Request) -> Response:
 @router.get("/fragments/active", response_class=HTMLResponse)
 async def active_fragment(request: Request) -> Response:
     store = _state(request)[0]
-    return _render(request, "_active.html", {"contacts": await store.active()})
+    return _render(
+        request, "_active.html", {"contacts": await _offered(store, await store.active())}
+    )
 
 
 @router.get("/fragments/contact/{contact_id}", response_class=HTMLResponse)
@@ -309,7 +331,7 @@ async def contact_fragment(request: Request, contact_id: str) -> Response:
     contact = await store.contact(contact_id)
     if contact is None or contact.get("state") != "active":
         return HTMLResponse("")
-    return _render(request, "_contact.html", {"c": contact})
+    return _render(request, "_contact.html", {"c": (await _offered(store, [contact]))[0]})
 
 
 @router.get("/fragments/alerts", response_class=HTMLResponse)
@@ -340,9 +362,23 @@ async def forecast_fragment(request: Request, contact_id: str) -> Response:
     return _render(request, "_forecast.html", {"contact": contact, "forecast": forecast})
 
 
+@router.get("/fragments/approvals/{contact_id}", response_class=HTMLResponse)
+async def approvals_fragment(request: Request, contact_id: str) -> Response:
+    """The approvals of an upcoming contact, decided before it starts (BD-101)."""
+    contact = await _state(request)[0].contact(contact_id)
+    if contact is None or contact.get("state") != "scheduled":
+        return HTMLResponse("")
+    return _render(request, "_approvals.html", {"contact": contact})
+
+
 @router.get("/fragments/spacecraft/{scid}", response_class=HTMLResponse)
 async def spacecraft_fragment(request: Request, scid: str) -> Response:
     return _render(request, "_spacecraft.html", await _spacecraft(request, scid))
+
+
+@router.get("/fragments/spacecraft-list", response_class=HTMLResponse)
+async def spacecraft_list_fragment(request: Request) -> Response:
+    return _render(request, "_spacecraft_rows.html", {"spacecraft": await _statuses(request)})
 
 
 # ---------------------------------------------------------------------------- reads
@@ -368,12 +404,49 @@ async def _forecast_of(
     return contact, mine
 
 
+async def _statuses(request: Request) -> list[dict[str, Any]]:
+    """Every spacecraft's status, read now from passplan-executive (its expired loads change
+    with the time, REQ-027) and cached; the cached ones if it doesn't answer."""
+    store, executive, _, _ = _state(request)
+    try:
+        for view in await executive.spacecraft():
+            await store.put_status(view)
+    except ExecutiveError as exc:
+        log.info(
+            "Spacecraft status not read; showing the cached one",
+            extra={"event.action": actions.VIEW_NOT_LOADED, **failure(exc)},
+        )
+    return [await store.status(scid) or {"scid": scid} for scid in sorted(await store.scids())]
+
+
 async def _spacecraft(request: Request, scid: str) -> dict[str, Any]:
     store = _state(request)[0]
+    status = next((s for s in await _statuses(request) if s["scid"] == scid), {})
     listed = await store.dynamic_list(scid)
     return {
         "scid": scid,
-        "status": await store.status(scid) or {},
+        "status": status,
+        "expired": set(status.get("expired_loads") or []),
         "dynamic_list": listed or {},
         "activities": (listed or {}).get("activities", []),
     }
+
+
+async def _offered(store: UiStore, contacts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each active contact with ``offered``: the activities its panel can start or cancel,
+    its own (template, and dynamic ones that ran in it) then its spacecraft's listed dynamic
+    activities, in list order (state ``listed``)."""
+    lists: dict[str, list[dict[str, Any]]] = {}
+    for contact in contacts:
+        scid = contact["scid"]
+        if scid not in lists:
+            lists[scid] = ((await store.dynamic_list(scid)) or {}).get("activities", [])
+        own = list(contact.get("activities") or [])
+        seen = {a["activity_id"] for a in own}
+        listed = [
+            {**a, "kind": "dynamic", "state": "listed"}
+            for a in lists[scid]
+            if a["activity_id"] not in seen
+        ]
+        contact["offered"] = own + listed
+    return contacts

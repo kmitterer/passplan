@@ -61,7 +61,8 @@ class ContactList(BaseModel):
 
 
 class ActivityView(BaseModel):
-    """A template activity, or a dynamic activity that ran in this contact."""
+    """A template activity, or a dynamic activity that ran in this contact or has an
+    approval for it (BD-101)."""
 
     activity_id: str
     kind: Literal["template", "dynamic"]
@@ -72,6 +73,13 @@ class ActivityView(BaseModel):
     state: Literal["planned", "executing", "complete"]
     result: Literal["pass", "fail", "cancelled"] | None = None
     reason: str | None = None
+    hazardous: bool = False
+    approval_id: str | None = None
+    """A hazardous activity's approval, once requested (REQ-023); a dynamic activity's is
+    for this contact only (BD-101)."""
+    approval: Literal["requested", "granted", "denied", "missing", "lapsed"] | None = None
+    """``missing``: the deadline passed without a decision; ``lapsed``: a dynamic grant
+    whose activity didn't run in this contact."""
 
 
 class PromptView(BaseModel):
@@ -87,7 +95,7 @@ class TaskView(BaseModel):
     activity_id: str
     kind: Literal["template", "dynamic"]
     procedure_id: str
-    state: Literal["starting", "running", "cancelling", "complete"]
+    state: Literal["starting", "running", "retrying", "cancelling", "complete"]
     """The model's TaskStates (top level)."""
     execution_id: str
     executions: list[str]
@@ -124,12 +132,23 @@ class ContactDetail(ContactItem):
 
 class SpacecraftView(BaseModel):
     scid: str
-    passplan_mode: str
-    dynamic_list_mode: str
+    passplan_mode: Literal["operating", "paused"]
+    dynamic_list_mode: Literal["automated", "manual"]
     paused: bool
-    schedule_version: int | None = None
+    schedule_version: int | None = Field(
+        default=None,
+        description="The active schedule_version: the one the spacecraft reports (REQ-011, "
+        "BD-36), so a load counts only once it reached the spacecraft",
+    )
+    contact_schedule_version: int | None = Field(
+        default=None, description="The latest contact schedule from Mission Planning"
+    )
     list_version: int | None = None
     commanding: str
+    expired_loads: list[str] = Field(
+        default_factory=list,
+        description="Listed spc-load activities whose day has ended (REQ-027): never started",
+    )
 
 
 class SpacecraftList(BaseModel):
@@ -197,14 +216,20 @@ def _detail(
             state=m.top(a.state),
             result=a.result,
             reason=a.reason,
+            hazardous=a.hazardous,
+            approval_id=a.approval_id,
+            approval=a.approval,
         )
         for a in c.activities
     ]
+    ran: set[str] = set()
     for task in c.tasks:
         if task.kind != "dynamic":
             continue
+        ran.add(task.activity_id)
         listed = sc.dynamic_activity(task.activity_id)
         procedure = executive.catalog.procedures.get(task.procedure_id)
+        approval = c.dynamic_approval(task.activity_id)
         activities.append(
             ActivityView(
                 activity_id=task.activity_id,
@@ -215,6 +240,28 @@ def _detail(
                 state="complete" if task.complete else "executing",
                 result=task.result,
                 reason=task.reason,
+                hazardous=approval is not None,
+                approval_id=approval.approval_id if approval else None,
+                approval=approval.approval if approval else None,
+            )
+        )
+    for approval in c.dynamic_approvals:
+        if approval.activity_id in ran:
+            continue
+        listed = sc.dynamic_activity(approval.activity_id)
+        procedure = executive.catalog.procedures.get(approval.procedure_id)
+        activities.append(
+            ActivityView(
+                activity_id=approval.activity_id,
+                kind="dynamic",
+                procedure_id=approval.procedure_id,
+                arguments=listed.arguments if listed else {},
+                expected_duration_s=procedure.expected_duration_s if procedure else None,
+                state="planned",
+                reason=c.refusals.get(approval.activity_id),
+                hazardous=True,
+                approval_id=approval.approval_id,
+                approval=approval.approval,
             )
         )
     tasks = []
@@ -335,19 +382,38 @@ async def get_contact(
 )
 async def list_spacecraft(request: Request) -> SpacecraftList:
     executive = _executive(request)
+    now = _now(request)
     return SpacecraftList(
         spacecraft=[
-            SpacecraftView(
-                scid=sc.scid,
-                passplan_mode=sc.passplan_mode,
-                dynamic_list_mode=sc.dynamic_list_mode,
-                paused=False,
-                schedule_version=sc.schedule_version,
-                list_version=sc.list_version,
-                commanding=sc.commanding,
-            )
+            spacecraft_view(sc, now)
             for sc in sorted(executive.fleet.values(), key=lambda s: s.scid)
         ]
+    )
+
+
+def active_schedule_version(sc: Spacecraft) -> int | None:
+    """The schedule_version in the spacecraft's latest state report (REQ-011, BD-36)."""
+    if sc.telemetry is None:
+        return None
+    value = sc.telemetry.values.get("schedule_version")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def spacecraft_view(sc: Spacecraft, now: datetime | None) -> SpacecraftView:
+    return SpacecraftView(
+        scid=sc.scid,
+        passplan_mode=sc.passplan_mode,
+        dynamic_list_mode=sc.dynamic_list_mode,
+        paused=sc.paused,
+        schedule_version=active_schedule_version(sc),
+        contact_schedule_version=sc.schedule_version,
+        list_version=sc.list_version,
+        commanding=sc.commanding,
+        expired_loads=[
+            a.activity_id
+            for a in sc.dynamic
+            if now is not None and a.state == "listed" and a.expired(now)
+        ],
     )
 
 

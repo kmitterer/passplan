@@ -197,7 +197,7 @@
         "tags": [
           "faults"
         ],
-        "summary": "Inject a fault: set-telemetry sets telemetry values now",
+        "summary": "Inject a fault: set telemetry values now, reject the next commands, or clear",
         "operationId": "inject_fault_v1_faults_post",
         "requestBody": {
           "content": {
@@ -211,11 +211,21 @@
         },
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "set-telemetry: the vehicle's values now",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VehicleView"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "reject-command or clear: accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaultAccepted"
                 }
               }
             }
@@ -231,7 +241,7 @@
             }
           },
           "422": {
-            "description": "Not valid, or a kind other than set-telemetry",
+            "description": "Unknown kind, or a field missing or bad",
             "content": {
               "application/json": {
                 "schema": {
@@ -289,28 +299,100 @@
         "properties": {
           "kind": {
             "type": "string",
-            "maxLength": 64,
-            "minLength": 1,
+            "enum": [
+              "set-telemetry",
+              "reject-command",
+              "clear"
+            ],
             "title": "Kind"
           },
           "scid": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9._-]{1,64}$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Scid"
           },
           "values": {
-            "$ref": "#/components/schemas/TelemetryOverrides"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TelemetryOverrides"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9_]{0,31}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "kind",
-          "scid",
-          "values"
+          "kind"
         ],
         "title": "Fault",
-        "description": "A fault to inject now. Only ``set-telemetry`` until increment 7."
+        "description": "``POST /v1/faults`` (design.md §6.4, §6.7): ``kind`` and the fields of that kind.\n\n``set-telemetry``: scid, values (sets them now; answers 200 with the vehicle's values).\n``reject-command``: scid, command, reason, optional count (default 1): the next\n``count`` commands of that name for that spacecraft are rejected with ``reason``.\n``clear``: nothing else; drops the pending ``reject-command`` faults."
+      },
+      "FaultAccepted": {
+        "properties": {
+          "fault_id": {
+            "type": "string",
+            "title": "Fault Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fault_id",
+          "kind"
+        ],
+        "title": "FaultAccepted",
+        "description": "A fault accepted (or the faults cleared)."
       },
       "HTTPValidationError": {
         "properties": {

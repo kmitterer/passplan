@@ -28,6 +28,10 @@ Pattern: `<service>:<entity>:<id>[:<attribute>]`, from general to specific.
 - **TTLs are in real time.** At 30x, a 5-minute TTL is 2.5 simulated hours. Caches get up to
   10% random extra time so that they don't all expire at once.
 - **An index and what it points to change in the same `MULTI`/`EXEC`.**
+- **Each application holds at most 20 connections** (`service_kit.redis_store`), from a
+  blocking pool: when all are in use, a command waits up to 5 s for one to come free, then
+  fails with a `RedisError` (issue #40). redis-py's default is 100 per client, opened on
+  demand.
 - **Redis Cluster isn't used in v1.** It would need hash tags on keys written together,
   such as `passplan-ui:{42}:...` by SCID. The key module is the only place to change.
 
@@ -67,12 +71,12 @@ of the compacted topic.
 
 | Pattern | Type | TTL | Written by | If lost |
 |---|---|---|---|---|
-| `passplan-ui:contact:{contact_id}` | hash: schedule details and status, ground AOS and LOS | 1 h once complete, rejected or cancelled | contact and task consumers | passplan-executive's API |
+| `passplan-ui:contact:{contact_id}` | hash: schedule details and status, ground AOS and LOS, `held`, its activities (with approvals) and refusals, for the operator controls | 1 h once complete, rejected or cancelled | contact and task consumers | passplan-executive's API |
 | `passplan-ui:contact:{contact_id}:tasks` | sorted set: task IDs in start order | 1 h once complete | contact and task consumers | passplan-executive's API |
 | `passplan-ui:task:{task_id}` | hash: state, step k of N, result, stall, open prompt, `contact_id` | 1 h once its contact is complete | contact and task consumers | passplan-executive's API |
 | `passplan-ui:contacts:active` | set: contact IDs | None | contact consumer | passplan-executive's API |
 | `passplan-ui:spacecraft:{scid}:contacts` | sorted set: upcoming (scheduled and rejected) contact IDs by AOS | None | schedule and forecast consumers (they read passplan-executive's API) | passplan-executive's API |
-| `passplan-ui:spacecraft:{scid}:dynamic-list` | string (JSON): the list | None | list consumer | Read the compacted topic |
+| `passplan-ui:spacecraft:{scid}:dynamic-list` | string (JSON): the list; never replaced by an older `list_version` (an edit's answer may arrive before the topic's update) | None | list consumer | Read the compacted topic |
 | `passplan-ui:spacecraft:{scid}:status` | hash: PassplanMode, DynamicListMode, active `schedule_version` | None | schedule and forecast consumers (they read passplan-executive's API) | passplan-executive's API |
 | `passplan-ui:scids` | set: SCIDs seen | None | every consumer | passplan-executive's API |
 | `passplan-ui:prompt:{prompt_id}` | hash: an open prompt | None | task consumer | passplan-executive's API |

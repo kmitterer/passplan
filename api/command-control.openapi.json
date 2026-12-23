@@ -147,6 +147,47 @@
           }
         }
       }
+    },
+    "/v1/faults": {
+      "post": {
+        "tags": [
+          "faults"
+        ],
+        "summary": "Inject a fault into the next executions of a procedure, or clear the faults",
+        "operationId": "inject_fault_v1_faults_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FaultRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaultAccepted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unknown kind, or a field missing or bad",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -354,6 +395,140 @@
         ],
         "title": "ExecutionView",
         "description": "One task execution; fields without a value are left out."
+      },
+      "FaultAccepted": {
+        "properties": {
+          "fault_id": {
+            "type": "string",
+            "title": "Fault Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fault_id",
+          "kind"
+        ],
+        "title": "FaultAccepted",
+        "description": "A fault accepted (or the faults cleared)."
+      },
+      "FaultRequest": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fail-step",
+              "prompt",
+              "stall",
+              "overrun",
+              "ignore-cancel",
+              "clear"
+            ],
+            "title": "Kind"
+          },
+          "scid": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scid"
+          },
+          "procedure_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Procedure Id"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "begin",
+                  "advance",
+                  "finish"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phase"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "FaultRequest",
+        "description": "``POST /v1/faults``: ``kind`` and the fields of that kind, no others (design.md §6.7).\n\n``fail-step``: scid, procedure_id, step. ``prompt``: scid, procedure_id, step, text.\n``stall``: scid, procedure_id, phase, seconds. ``overrun``: scid, procedure_id,\nseconds. ``ignore-cancel``: scid, procedure_id. Each of these but ``prompt`` may add\n``count`` (default 1). ``clear``: nothing else."
       },
       "HTTPValidationError": {
         "properties": {

@@ -12,7 +12,8 @@
   (6 files, OK). That run checks syntax and name resolution only: none of the findings below
   would fail it.
 - **Status (2026-12-22):** A, B and J are fixed (§7). The fixes that change no behavior are
-  applied (§8). Findings that need the owner's decision or a code change are listed in §8.
+  applied (§8). The owner decided the rest (BD-101 to BD-110, §9); the work is tracked in
+  issues #28 to #37.
 
 ## 1. Verdict
 
@@ -492,3 +493,154 @@ changed. The model validates, `coverage-check` passes and 563 unit tests pass.
 
 **Not done:** the missing sequences for UC-03, UC-07, UC-11 and restart reconciliation. They
 are new work, not fixes, and UC-07 depends on L.
+
+## 9. Owner's decisions on the open findings
+
+Decided 2026-12-22 and recorded in `docs/behavior-decisions.md`. The working list is
+`docs/inc-8-backlog.md`.
+
+| Finding | Decision | Issue | Milestone |
+|---|---|---|---|
+| D (contact identity) | BD-106: contact IDs `c-<16 hex>`, identity rule as a requirement | #28 | inc-8 |
+| D (overlap re-check) | Check overlap rejections again on every schedule change | #29 | inc-8 |
+| D (history) | BD-105: a contact that comes back replaces its old execution. This corrects §3.1 D: replacing doesn't break REQ-052 (complete contacts only) or REQ-060 (the events are already published) | #29 | inc-8 |
+| B (code) | `machines.py` gets the new guards | #30 | inc-8 |
+| L | BD-101: approvals per contact. Specified 2026-12-22 (REQ-023, TC-64) | #32 | inc-6 |
+| M | BD-102: command-control's cancel guarantee as a requirement; manual release is a v2 risk. Specified 2026-12-22 (REQ-064, TC-63, design §8) | #33 | inc-6 |
+| R, S | BD-103: `activity.remove` gets its own topic; narrower outcome port. Specified 2026-12-22 (`ActivityOutcomeFeed`, E-20) | #34 | inc-6 |
+| E | BD-104: the model catches up with command-control; `ctx.prompt` stays | #35 | inc-8 |
+| Q | BD-107: uploaded vs active | #36 | inc-8 |
+| N, T, REQ-9xx | BD-108 to BD-110 | #37 | inc-8 |
+| Missing sequences | UC-03, UC-07, UC-11, restart | #31 | inc-8 |
+
+## 10. Reassessment on `inc-6/spec` (`667185a`)
+
+- Date: 2026-12-22
+- Scope: every finding above, checked against the model and docs as they stand after the
+  increment 6 spec (`62359df`, `5d45147`, `0e78ab1`) and the generated views (`397198b`,
+  `17898fb`, `667185a`). Not a code review. `model-validate` passes (9 files).
+
+### 10.1 Verdict
+
+The architecture is still sound, and increment 6 made it stronger:
+- Every topic has one producer again (BD-103).
+- Commanding liveness is now a stated contract on command-control (REQ-064), not an
+  assumption.
+- Approvals close: they have deadlines, deny transitions, and a rule for when a grant lapses
+  (BD-101).
+
+The model is a better source of truth than at the review. Six documents are now generated from
+it, and tests fail when the docs drift, when the code's tables drift, or when the model and the
+Compose file disagree. So "the model wins" is now partly checked by tools (§5.3).
+
+The weakness §5.2 named is still the main one: rules settled during a build reach the build log
+before they reach the model (finding W).
+
+### 10.2 Status of the findings
+
+| Finding | Status |
+|---|---|
+| A, B, J | Fixed in the model and still in place. B's code is #30 (inc-8) |
+| C, F, G, H, I, K, O, P, U, V, sequences 1 to 5 | Fixed (§8) and still in place |
+| L | Specified for inc-6: REQ-023, `ApprovalDeadline`, `approvalMissing` and `approvalDenied` on `TemplateActivityStates`, guard `approved` on `DynamicActivityStates`, TC-64, D-26, D-27, D-30. Code in inc-6 (#32) |
+| M | Specified: REQ-064 on a new `CommandControlRequirement` (subject command-control), TC-63. The manual release is a recorded v2 risk (design §8) |
+| R, S | Specified: `passplan-administrator.activity.v1`, `ActivityOutcomeFeed`, E-20. Code in inc-6 (#34) |
+| D, E, N, Q, T, REQ-901 to REQ-905 | Open, decided (BD-104 to BD-110), inc-8 |
+| REQ-706 | Open, low: deferred in its doc only. It still has no verification case and no marker the coverage check reads |
+| Missing sequences | Open (#31, inc-8). UC-07 is now more urgent (finding Y) |
+| §5.3 no allocation | Partly addressed. `deployment.sysml` allocates the eight `demoSystem` parts to containers, and `components.sysml` breaks passplan-executive into components. There is still no `exhibit`, `perform` or `satisfy` (finding Z) |
+| §5.1 fencing, `not_after` | Not tracked anywhere (finding X) |
+
+### 10.3 New findings
+
+**W. Medium: build log D-31 changes behavior, but only the build log says so.**
+- passplan-executive now applies a template or procedure update even when its `version` is
+  lower than the one it holds ("the latest event for a compacted key wins").
+- The model, design.md, event-catalog.md and the behavior decisions don't say this.
+  `UpdateTemplate` and REQ-007 still read as if version order decides.
+- This is the drift pattern of §5.2, one increment later.
+- Fix: a BD, a sentence in REQ-007 or the `UpdateTemplate` doc, and design §4.8. It changes
+  no behavior, because the code already does it.
+- Process: recommended action 8 (every settled bullet goes back to the model in the same
+  increment) is still a manual step. A check that every build-log row names a model element,
+  BD or design section would make it visible.
+
+**X. Medium (v2): the two platform risks of §5.1 are not recorded.**
+- Single active instance without fencing, and bounds missed while passplan-executive is down
+  (`not_after` on `task.execute`).
+- Neither appears in ADR 0006, design §8, the backlog or an issue. Only BD-102's manual
+  release is recorded as a v2 risk.
+- ADR 0006 still presents `replicas: 1` with `Recreate` as enough for at most one instance.
+- Fix: add both to ADR 0006's consequences and design §8's v2 risks, with an issue in a v2
+  milestone. No v1 change.
+
+**Y. Medium: approvals are specified and coded in inc-6, but their sequence waits for inc-8.**
+- Approvals are now the most coupled behavior in the system. They involve:
+  - a deadline per contact;
+  - a deadline that holds even through a hold or a pause (D-27);
+  - a deny that acts at once on template activities and only for one contact on dynamic ones;
+  - a 409 refusal of operator starts (D-30);
+  - an alert.
+- They touch both activity machines, the UI, the Ops Lead and the outbox. No sequence shows
+  them together, and design §4.5 is the only place they are assembled.
+- Fix: move the UC-07 sequence from #31 into increment 6, so the verifier and builder work
+  from one picture.
+
+**Z. Low: the new component model is the natural place for allocation.**
+- `passplanExecutiveComponents.stateMachines` could `exhibit` the five passplan-executive
+  machines.
+- `contactBuilder` could `perform` `ApplyScheduledContact` and `CheckOverlap`,
+  `contactExecutor` could perform `StartTask`, and `grading` could perform `GradeContact`.
+- That answers §2's question ("which part implements REQ-028, in which machine") for
+  passplan-executive. It is a small model-only step and is checked by the validator.
+
+**AA. Medium: the structure doesn't show command-control's query API.**
+- `TaskExecutionService` says "Events" only. But passplan-executive calls
+  `GET /v1/executions/{id}` on restart (REQ-062, design §2.3 and §4.8).
+- `components.sysml` has to model that call as `commandControlLookup` serving the event port.
+- Fix: add an `ExecutionQueryApi` port def on `CommandControlEmulator` and connect it to
+  passplan-executive in `demoSystem`. This is part of #31's restart sequence.
+
+**AB. Low: design §10.1 is stale.**
+- It lists `content/` as mounted into three applications, but Compose also mounts it into
+  spacecraft. The generated deployment view and its Compose test show the right set.
+- Its CPU limits (1.0 per application) come from `inc-5/builder` (`89e1fa8`). This branch's
+  Compose file still has 0.25 to 0.5. This resolves when the builder branch merges, but the
+  design and Compose on one branch should agree.
+
+**AC. Low: the two activity machines guard approvals differently.**
+- `DynamicActivityStates` has an explicit guard `approved` on `select` and `operatorStart`.
+- `TemplateActivityStates` folds the approval into the `checksPass` prose, and the D-30 refusal
+  (409 `approval-missing`) is not visible there.
+- Both are correct. A guard `approved` on the template machine's `due` and `operatorStart`
+  would make the two machines read the same, and would put the approval check into the code's
+  tables (#30).
+
+### 10.4 Recommended next steps
+
+1. Fixes that change no behavior: W (documentation part), AA, AB and AC. They only bring the
+   artifacts in line with what the code and the decisions already say.
+2. Record X in ADR 0006 and design §8, and file a v2 issue.
+3. Move the UC-07 sequence (Y) into increment 6.
+4. Z, when §5.3's allocation work is next picked up.
+
+### 10.5 Applied on `inc-6/spec`
+
+- **W:** BD-111 records the rule. It is now in REQ-007, the docs of `TemplateUpdate` and
+  `ProcedureUpdate`, design §4.8 and the build log row D-31.
+- **AA:** new item `TaskExecutionRecord` and port def `ExecutionQueryApi` (command-control
+  provides it, passplan-executive consumes it), connected in `demoSystem`. The
+  `commandControlLookup` component now carries this port, not the event port.
+- **AB:** design §10.1 lists `content/` as mounted into spacecraft too. The CPU limits are left
+  as they are, because they resolve when `inc-5/builder` merges.
+- **AC:** `TemplateActivityStates` has a guard `approved`, and `checksPass` no longer covers
+  the approval. The guards are equivalent, and no transition was added or renamed.
+- **X:** both risks are in ADR 0006's consequences and in design §8. They are tracked in #39,
+  milestone v2.
+- **Y:** new sequence `ApproveHazardousActivity` (16) in the model and in `sequences.md`.
+  UC-07 is no longer part of #31.
+- **Z:** in `components.sysml`, `stateMachines` exhibits passplan-executive's seven machines,
+  `contactBuilder` performs `ApplyScheduledContact` and `CheckOverlap`, `contactExecutor`
+  performs `StartTask`, and `grading` performs `GradeContact`. `components.md` shows these
+  in a new Realizes column, and a test checks that each machine and activity is allocated
+  once.

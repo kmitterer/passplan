@@ -13,10 +13,16 @@ so nothing is missed. Then:
 - alerts go on the recent list; dynamic lists are read from their compacted topic;
 - a schedule or a forecast makes the UI read the spacecraft's upcoming contacts and status
   again; a forecast replaces one that is cached (one is loaded only when a contact is
-  opened, TC-42).
+  opened, TC-42);
+- an operator-action record (increment 6) makes the UI read its contact again, and the
+  spacecraft's status for a pause, resume or DynamicListMode change, whichever browser or
+  client sent the request.
 
 Re-reads run beside the consumer and coalesce per contact, so a slow answer doesn't delay
 the events behind it (TC-41: changes show within 1 s with several contacts active).
+
+The operator's requests sent through passplan-ui apply their answers at once
+(:meth:`Updater.apply_contact`, :meth:`Updater.apply_list`, :meth:`Updater.apply_statuses`).
 """
 
 from __future__ import annotations
@@ -36,6 +42,7 @@ from contracts import (
     ContactSignal,
     DynamicListUpdate,
     ForecastUpdate,
+    OperatorActionRecord,
     TaskAdvance,
     TaskBegin,
     TaskComplete,
@@ -49,6 +56,7 @@ from service_kit import actions
 from simclock import Anchor, SimClock
 
 from passplan_ui.executive import Executive, ExecutiveError, NotFoundError
+from passplan_ui.failures import failure
 from passplan_ui.hub import Hub
 from passplan_ui.store import UiStore
 
@@ -61,8 +69,15 @@ CONTACT_EVENTS = (
     events.CONTACT_HOLD,
     events.CONTACT_RESUME,
     events.CONTACT_COMPLETE,
+    events.APPROVAL_REQUEST,
 )
 TASK_EVENTS = (events.TASK_CANCEL, events.TASK_PROMPT, events.TASK_STALL, events.TASK_RECOVER)
+MODE_ACTIONS = ("passplan.pause", "passplan.resume", "dynamic-list-mode.set")
+SPACECRAFT_LIST = "spacecraft-list"
+READS_AT_ONCE = 4
+"""Re-reads from passplan-executive that run at once; the others wait their turn. Each holds
+at most one Redis connection, so this bounds the connections they use (issue #40)."""
+"""The SSE name of the spacecraft index's rows."""
 LOAD_RETRY_S = 1.0
 CLOCK_SETTLE_S = 0.05
 """Real seconds after a clock change takes effect before the pages are told."""
@@ -91,6 +106,7 @@ class Updater:
         self._task: asyncio.Task[None] | None = None
         self._jobs: dict[str, asyncio.Task[None]] = {}
         self._again: set[str] = set()
+        self._reads = asyncio.Semaphore(READS_AT_ONCE)
         self._handlers: dict[str, Callable[[CloudEvent], Awaitable[None]]] = {
             events.TASK_EXECUTE: self._on_execute,
             events.TASK_COMPLETE: self._on_task_complete,
@@ -102,6 +118,7 @@ class Updater:
             events.CONTACT_SCHEDULE_UPDATE: self._on_schedule,
             events.FORECAST_UPDATE: self._on_forecast,
             events.DYNAMIC_LIST_UPDATE: self._on_list,
+            events.OPERATOR_ACTION_RECORD: self._on_operator_action,
         }
         for event_type in CONTACT_EVENTS:
             self._handlers[event_type] = self._on_contact
@@ -134,11 +151,7 @@ class Updater:
             except (ExecutiveError, RedisError, OSError) as exc:
                 log.warning(
                     "State not loaded; trying again",
-                    extra={
-                        "event.action": actions.VIEW_NOT_LOADED,
-                        "event.outcome": "failure",
-                        "event.reason": str(exc),
-                    },
+                    extra={"event.action": actions.VIEW_NOT_LOADED, **failure(exc)},
                 )
                 await asyncio.sleep(LOAD_RETRY_S * (1 + random.random()))
 
@@ -180,8 +193,7 @@ class Updater:
                     "Event not applied: passplan-executive didn't answer",
                     extra={
                         "event.action": actions.VIEW_NOT_LOADED,
-                        "event.outcome": "failure",
-                        "event.reason": str(exc),
+                        **failure(exc),
                         "labels": {"cloudevent_type": event.type},
                     },
                 )
@@ -192,8 +204,12 @@ class Updater:
 
     def _later(self, key: str, read: Callable[[], Awaitable[None]]) -> None:
         """Run a re-read from passplan-executive beside the consumer, so that one slow
-        answer doesn't hold up the events behind it. Re-reads of the same thing coalesce:
-        one asked for while it runs runs once more afterwards (it reads the latest state)."""
+        answer doesn't hold up the events behind it.
+
+        Re-reads of the same thing coalesce: a key has at most one job, and the ones asked
+        for while it waits or runs make it run once more (it reads the latest state), so at
+        most one re-read per key is pending. At most :data:`READS_AT_ONCE` jobs read at once
+        (issue #40); the others wait without holding a connection."""
         if key in self._jobs:
             self._again.add(key)
             return
@@ -201,18 +217,20 @@ class Updater:
         async def run() -> None:
             try:
                 while True:
-                    self._again.discard(key)
-                    try:
-                        await read()
-                    except (ExecutiveError, RedisError, OSError) as exc:
-                        log.warning(
-                            "Event not applied: passplan-executive didn't answer",
-                            extra={
-                                "event.action": actions.VIEW_NOT_LOADED,
-                                "event.outcome": "failure",
-                                "event.reason": str(exc),
-                            },
-                        )
+                    async with self._reads:
+                        self._again.discard(key)
+                        try:
+                            await read()
+                        except RedisError as exc:
+                            log.warning(
+                                "Event not applied: Redis error",
+                                extra={"event.action": actions.VIEW_NOT_LOADED, **failure(exc)},
+                            )
+                        except (ExecutiveError, OSError) as exc:
+                            log.warning(
+                                "Event not applied: passplan-executive didn't answer",
+                                extra={"event.action": actions.VIEW_NOT_LOADED, **failure(exc)},
+                            )
                     if key not in self._again:
                         return
             finally:
@@ -237,6 +255,11 @@ class Updater:
             detail = await self.executive.contact(contact_id)
         except NotFoundError:
             return  # deleted 7 days after it finished
+        await self.apply_contact(detail, notify=notify)
+
+    async def apply_contact(self, detail: dict[str, Any], *, notify: bool = True) -> None:
+        """Store a contact as ``GET /v1/contacts/{id}`` returns it and tell the pages."""
+        contact_id = detail["contact_id"]
         was_active, is_active = await self.store.put_contact(detail)
         if not notify:
             return
@@ -255,9 +278,32 @@ class Updater:
     async def refresh_spacecraft(self, scid: str) -> None:
         """Read the spacecraft's upcoming contacts and status again."""
         await self.store.put_upcoming(scid, await self.executive.contacts(scid=scid))
-        for view in await self.executive.spacecraft():
+        await self.apply_statuses(await self.executive.spacecraft())
+        self.hub.send("upcoming")
+
+    async def apply_statuses(self, views: list[dict[str, Any]]) -> None:
+        """Store spacecraft statuses as ``GET /v1/spacecraft`` lists them and tell the
+        pages showing those that changed."""
+        changed = []
+        for view in views:
+            if await self.store.status(view["scid"]) != view:
+                changed.append(f"spacecraft-{view['scid']}")
             await self.store.put_status(view)
-        self.hub.send("upcoming", f"spacecraft-{scid}")
+        if changed:
+            self.hub.send(*changed, SPACECRAFT_LIST)
+
+    async def apply_list(self, update: dict[str, Any]) -> None:
+        """Store a dynamic list (``passplan.dynamic-list.update``'s body) and tell the
+        pages: the spacecraft's, and its active contacts' panels, which offer its activities.
+        """
+        scid = update["scid"]
+        if not await self.store.put_list(scid, update):
+            return
+        names = [f"spacecraft-{scid}"]
+        names += [
+            f"contact-{c['contact_id']}" for c in await self.store.active() if c["scid"] == scid
+        ]
+        self.hub.send(*names)
 
     async def _on_contact(self, event: CloudEvent) -> None:
         self._contact_later(event.data_as(ContactExecutionRef).contact_id)
@@ -323,9 +369,17 @@ class Updater:
             self.hub.send(f"forecast-{update.scid}")
 
     async def _on_list(self, event: CloudEvent) -> None:
-        update = event.data_as(DynamicListUpdate)
-        await self.store.put_list(update.scid, update.to_wire())
-        self.hub.send(f"spacecraft-{update.scid}")
+        await self.apply_list(event.data_as(DynamicListUpdate).to_wire())
+
+    async def _on_operator_action(self, event: CloudEvent) -> None:
+        record = event.data_as(OperatorActionRecord)
+        if record.contact_id:
+            self._contact_later(record.contact_id)
+        if record.action in MODE_ACTIONS:
+            self._later("statuses", self._refresh_statuses)
+
+    async def _refresh_statuses(self) -> None:
+        await self.apply_statuses(await self.executive.spacecraft())
 
     # ------------------------------------------------------------------------ the clock
 

@@ -276,7 +276,10 @@ def test_tc41_every_active_contact_is_shown_and_kept_current(
         ex.run_past(*contacts.values())
         for label, c in contacts.items():
             problems += _live_problems(label, c, seen[label], poller, sse)
+        # The longest wait between two answers the poller got. It includes the test's own
+        # side (thread scheduling on the host), so it is held to TC-41's 1 s, not less: a
+        # 0.52 s gap once failed here while passplan-ui answered every request in < 0.3 s.
         gap = poller.gaps()
-        if gap > 0.5:
+        if gap > ui.LIVE_WITHIN_S:
             problems.append(f"`/` once took {gap:.2f} s (real) to answer")
     assert not problems, "\n".join(problems)

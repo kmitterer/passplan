@@ -1,0 +1,7 @@
+{# Pause, resume and DynamicListMode for the selected spacecraft (`scid` fields of form #selection). #}
+<div class="controls selection-controls" hx-include="#selection, #action-reason" hx-target="#action-status" hx-swap="innerHTML">
+  <button type="button" id="act-pause" data-requires="ops-lead" hx-post="/actions/selections/pause">Pause (Ops Lead)</button>
+  <button type="button" id="act-unpause" data-requires="ops-lead" hx-post="/actions/selections/resume">Resume (Ops Lead)</button>
+  <button type="button" id="act-mode-manual" hx-post="/actions/selections/dynamic-list-mode" hx-vals='{"mode": "manual"}'>DynamicListMode manual</button>
+  <button type="button" id="act-mode-automated" hx-post="/actions/selections/dynamic-list-mode" hx-vals='{"mode": "automated"}'>DynamicListMode automated</button>
+</div>

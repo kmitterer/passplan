@@ -15,9 +15,10 @@ from collections.abc import Iterator
 
 import pytest
 
-from support import admin, clock, compose, config, content, names, procs, rf, simtime
+from support import admin, clock, compose, config, content, faults, names, procs, rf, simtime
 from support import executive as ex
 from support import http as web
+from support import operator as op
 
 _TC = re.compile(r"^TC-\d{2}$")
 _REQ = re.compile(r"^REQ-\d{3}$")
@@ -197,3 +198,28 @@ def executive_stopped(stack_ready: None) -> Iterator[None]:
 def at_10x(restore_clock: tuple[float, bool]) -> None:
     """The clock at 10x (test-cases.md §1), put back afterwards."""
     simtime.set_speed(10)
+
+
+@pytest.fixture
+def fault_injector(stack_ready: None) -> Iterator[faults.Injector]:
+    """Emulator faults on demand (design.md §6.7, support/faults.py); teardown clears the
+    pending faults of every emulator the test used."""
+    inj = faults.Injector()
+    try:
+        yield inj
+    finally:
+        inj.clear()
+
+
+@pytest.fixture
+def selections(stack_ready: None) -> Iterator[op.Selections]:
+    """SCIDs a test paused or switched to manual; teardown puts them back (Ops Lead resume,
+    then automated)."""
+    made = op.Selections()
+    try:
+        yield made
+    finally:
+        if made.paused:
+            op.unpause(sorted(made.paused), reason="acceptance-test cleanup")
+        if made.manual:
+            op.set_mode(sorted(made.manual), "automated", reason="acceptance-test cleanup")

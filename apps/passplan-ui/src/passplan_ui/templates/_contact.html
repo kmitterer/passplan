@@ -3,7 +3,7 @@
   data-antenna="{{ c.antenna }}" data-contact-type="{{ c.contact_type }}" data-state="{{ c.state }}"
   data-start-at="{{ c.start_at|t }}" data-stop-at="{{ c.stop_at|t }}" data-aos="{{ c.aos|t }}" data-los="{{ c.los|t }}"
   {% if c.ground_aos %}data-ground-aos="{{ c.ground_aos|t }}" {% endif %}{% if c.ground_los %}data-ground-los="{{ c.ground_los|t }}" {% endif %}
-  data-held="{{ c.held|b }}">
+  data-held="{{ c.held|b }}" hx-include="#action-reason" hx-target="#action-status" hx-swap="innerHTML">
   <h2>
     <span class="scid">{{ c.scid }}</span>
     <span class="contact-id">{{ c.contact_id }}</span>
@@ -11,6 +11,13 @@
     {% if c.held %}<span class="badge held">held</span>{% endif %}
     <span class="countdown-label">LOS in <span id="countdown-{{ c.contact_id }}" class="countdown" data-los="{{ c.los|t }}">--:--</span></span>
   </h2>
+  <div class="controls contact-controls">
+    {% if c.held %}
+    <button type="button" id="act-resume-{{ c.contact_id }}" hx-post="/actions/contacts/{{ c.contact_id }}/resume">Resume</button>
+    {% else %}
+    <button type="button" id="act-hold-{{ c.contact_id }}" hx-post="/actions/contacts/{{ c.contact_id }}/hold">Hold</button>
+    {% endif %}
+  </div>
   <dl class="times">
     <dt>Window</dt><dd>{{ c.start_at|hm }} to {{ c.stop_at|hm }}</dd>
     <dt>AOS</dt><dd>{{ c.aos|hm }}{% if c.ground_aos %} · ground {{ c.ground_aos|hm }}{% endif %}</dd>
@@ -39,11 +46,45 @@
     <tr class="prompt-row"><td colspan="8">
       <div id="prompt-{{ t.prompt.prompt_id }}" class="prompt" data-prompt-id="{{ t.prompt.prompt_id }}" data-task-id="{{ t.task_id }}"{% if t.prompt.failed_step %} data-failed-step="{{ t.prompt.failed_step }}"{% endif %}>
         <strong>Prompt</strong>{% if t.prompt.failed_step %} (step {{ t.prompt.failed_step }} failed){% endif %}: {{ t.prompt.text }}
+        <span class="controls">
+          <button type="button" id="act-respond-retry-{{ t.prompt.prompt_id }}" hx-post="/actions/prompts/{{ t.prompt.prompt_id }}/respond" hx-vals='{"response": "retry"}'>Retry</button>
+          <button type="button" id="act-respond-cancel-{{ t.prompt.prompt_id }}" hx-post="/actions/prompts/{{ t.prompt.prompt_id }}/respond" hx-vals='{"response": "cancel"}'>Cancel</button>
+        </span>
       </div>
     </td></tr>
     {% endif %}
     {% endfor %}
     {% if not c.tasks %}<tr class="empty"><td colspan="8">No task has started yet.</td></tr>{% endif %}
+    </tbody>
+  </table>
+  <table id="controls-{{ c.contact_id }}" class="activities">
+    <thead><tr><th>Activity</th><th>Procedure</th><th>Kind</th><th>State</th><th>Approval</th><th>Note</th><th>Request</th></tr></thead>
+    <tbody>
+    {% for a in c.offered %}
+    {% set base = "/actions/contacts/" ~ c.contact_id ~ "/activities/" ~ a.activity_id %}
+    <tr id="control-{{ c.contact_id }}-{{ a.activity_id }}" class="kind-{{ a.kind }}{% if a.approval == 'requested' %} attention{% endif %}"
+      data-contact-id="{{ c.contact_id }}" data-activity-id="{{ a.activity_id }}" data-procedure-id="{{ a.procedure_id }}"
+      data-kind="{{ a.kind }}" data-state="{{ a.state }}" data-result="{{ a.result or '' }}" data-hazardous="{{ a.hazardous|b }}"
+      data-approval="{{ a.approval or '' }}"{% if a.approval_id %} data-approval-id="{{ a.approval_id }}"{% endif %}>
+      <td>{{ a.activity_id }}</td>
+      <td>{{ a.procedure_id }}</td>
+      <td>{{ a.kind }}</td>
+      <td>{{ a.state }}{% if a.result %} ({{ a.result }}){% endif %}</td>
+      <td>{% if a.hazardous %}hazardous{% if a.approval %}, {{ a.approval }}{% endif %}{% endif %}</td>
+      <td>{{ a.reason or (c.refusals or {}).get(a.activity_id, "") }}</td>
+      <td class="controls">
+        {% if a.state != "complete" %}
+        <button type="button" id="act-start-{{ c.contact_id }}-{{ a.activity_id }}" hx-post="{{ base }}/start">Start</button>
+        <button type="button" id="act-cancel-{{ c.contact_id }}-{{ a.activity_id }}" hx-post="{{ base }}/cancel">Cancel</button>
+        {% endif %}
+        {% if a.approval == "requested" and a.approval_id %}
+        <button type="button" id="act-grant-{{ a.approval_id }}" data-requires="ops-lead" hx-post="/actions/approvals/{{ a.approval_id }}/grant">Approve (Ops Lead)</button>
+        <button type="button" id="act-deny-{{ a.approval_id }}" data-requires="ops-lead" hx-post="/actions/approvals/{{ a.approval_id }}/deny">Deny (Ops Lead)</button>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    {% if not c.offered %}<tr class="empty"><td colspan="7">No activity to start or cancel.</td></tr>{% endif %}
     </tbody>
   </table>
 </article>

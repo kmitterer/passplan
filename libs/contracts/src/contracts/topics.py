@@ -47,6 +47,13 @@ MISSION_PLANNING_ACTIVITY = TopicSpec(
 PASSPLAN_ACTIVITY = TopicSpec(
     "passplan.activity.v1", "passplan", SCID, retention_ms=RETENTION_7D_MS
 )
+# activity.remove has its own topic, so every topic has one producer (BD-103)
+ADMINISTRATOR_ACTIVITY = TopicSpec(
+    "passplan-administrator.activity.v1",
+    "passplan-administrator",
+    SCID,
+    retention_ms=RETENTION_7D_MS,
+)
 DYNAMIC_LIST = TopicSpec("passplan.dynamic-list.v1", "passplan", SCID, True)
 PROCEDURE = TopicSpec("passplan.procedure.v1", "passplan", "procedure ID", True)
 TEMPLATE = TopicSpec("passplan.template.v1", "passplan", "contact type", True)
@@ -71,6 +78,7 @@ TOPICS: tuple[TopicSpec, ...] = (
     CONTACT_SCHEDULE,
     MISSION_PLANNING_ACTIVITY,
     PASSPLAN_ACTIVITY,
+    ADMINISTRATOR_ACTIVITY,
     DYNAMIC_LIST,
     PROCEDURE,
     TEMPLATE,
