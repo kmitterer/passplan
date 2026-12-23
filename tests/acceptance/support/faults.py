@@ -2,7 +2,8 @@
 ground and spacecraft.
 
 Fixed by the spec: the body `{"kind": ..., ...}` with the fields of §6.7's table; 202 with
-`{fault_id, kind}`; 422 for an unknown kind or a missing or bad field; `{"kind": "clear"}`
+`{fault_id, kind}`, except `set-telemetry`, which takes effect at once: 200 with `{scid,
+values{}}` (§6.4, D-44); 422 for an unknown kind or a missing or bad field; `{"kind": "clear"}`
 removes the emulator's pending faults; faults are kept in memory and each applies once
 unless it has `count`. A fault that names a procedure applies to that procedure's next
 execution for that spacecraft after it is accepted.
@@ -48,6 +49,22 @@ def post(emulator: str, body: dict[str, Any]) -> httpx.Response:
         return c.post("/v1/faults", json=body)
 
 
+SET_TELEMETRY = "set-telemetry"
+
+
+def _telemetry_answer(emulator: str, body: dict[str, Any], resp: httpx.Response) -> dict:
+    """`set-telemetry` answers 200 with `{scid, values{}}` (design.md §6.4, §6.7, D-44)."""
+    what = f"{emulator} POST /v1/faults {SET_TELEMETRY}"
+    assert resp.status_code == 200, (
+        f"{what}: HTTP {resp.status_code} {resp.text[:200]!r}, expected 200 (D-44)"
+    )
+    answer = resp.json()
+    assert isinstance(answer, dict), f"{what} answered {answer!r}"
+    assert answer.get("scid") == body.get("scid"), f"{what} answered {answer!r}, wrong scid"
+    assert isinstance(answer.get("values"), dict), f"{what} answered {answer!r}, no values{{}}"
+    return answer
+
+
 class Injector:
     """Posts faults and remembers which emulators got one, so teardown can clear them."""
 
@@ -58,6 +75,8 @@ class Injector:
     def inject(self, emulator: str, body: dict[str, Any]) -> dict[str, Any]:
         self.used.add(emulator)
         resp = post(emulator, body)
+        if body.get("kind") == SET_TELEMETRY:
+            return _telemetry_answer(emulator, body, resp)
         assert resp.status_code == 202, (
             f"{emulator} POST /v1/faults {body.get('kind')}: HTTP {resp.status_code} "
             f"{resp.text[:200]!r}, expected 202 (design.md §6.7)"
