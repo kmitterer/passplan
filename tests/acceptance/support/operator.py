@@ -55,6 +55,7 @@ HELD = "held"
 DOES_NOT_FIT = "does-not-fit"
 CONSTRAINT_FALSE = "constraint-false"
 APPROVAL_MISSING = "approval-missing"
+APPROVAL_CLOSED = "approval-closed"  # a late or second decision (§4.5, BD-101)
 CANCEL_PENDING = "cancel-pending"
 NOT_RUNNING = "not-running"
 ANOTHER_CONTACT = "another-contact-commanding"
@@ -64,6 +65,7 @@ CODES = {
     DOES_NOT_FIT,
     CONSTRAINT_FALSE,
     APPROVAL_MISSING,
+    APPROVAL_CLOSED,
     CANCEL_PENDING,
     NOT_RUNNING,
     ANOTHER_CONTACT,

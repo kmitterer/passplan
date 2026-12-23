@@ -126,6 +126,57 @@
           }
         }
       }
+    },
+    "/v1/faults": {
+      "post": {
+        "tags": [
+          "faults"
+        ],
+        "summary": "Inject a fault into a contact's link, or clear the faults",
+        "operationId": "inject_fault_v1_faults_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Fault"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaultAccepted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unknown kind, or a field missing or bad",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Clock or state not ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -158,6 +209,96 @@
         ],
         "title": "ClockView",
         "description": "This application's view of simulated time."
+      },
+      "Fault": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "no-link",
+              "drop-early",
+              "late-aos",
+              "clear"
+            ],
+            "title": "Kind"
+          },
+          "scid": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scid"
+          },
+          "contact_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contact Id"
+          },
+          "seconds_before_los": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds Before Los"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "Fault",
+        "description": "``POST /v1/faults`` (design.md §6.7): ``kind`` and the fields of that kind, no others.\n\n``no-link``: scid, contact_id. ``drop-early``: scid, contact_id, seconds_before_los.\n``late-aos``: scid, contact_id, seconds. ``clear``: nothing else. A fault applies to\nthat one contact (no ``count``); a newer fault of the same kind replaces an older one."
+      },
+      "FaultAccepted": {
+        "properties": {
+          "fault_id": {
+            "type": "string",
+            "title": "Fault Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fault_id",
+          "kind"
+        ],
+        "title": "FaultAccepted",
+        "description": "A fault accepted (or the faults cleared)."
       },
       "Health": {
         "properties": {

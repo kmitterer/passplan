@@ -22,6 +22,7 @@ from passplan_executive.domain import (
     Activity,
     ContactExecution,
     DynamicActivity,
+    DynamicApproval,
     Execution,
     Spacecraft,
     Task,
@@ -56,6 +57,9 @@ contact_table = sa.Table(
     sa.Column("window_end", TS),
     sa.Column("refusals", JSONB),
     sa.Column("dynamic_tried", JSONB),
+    sa.Column("held_up_alerted", sa.Boolean),
+    sa.Column("dynamic_approvals_requested", sa.Boolean),
+    sa.Column("dynamic_approvals", JSONB),
 )
 activity_table = sa.Table(
     "activity",
@@ -78,6 +82,8 @@ activity_table = sa.Table(
     sa.Column("result", sa.Text),
     sa.Column("reason", sa.Text),
     sa.Column("task_id", sa.Text),
+    sa.Column("approval_id", sa.Text),
+    sa.Column("approval", sa.Text),
 )
 task_table = sa.Table(
     "task",
@@ -99,6 +105,10 @@ task_table = sa.Table(
     sa.Column("cancel_reason", sa.Text),
     sa.Column("started_at", TS),
     sa.Column("finished_at", TS),
+    sa.Column("watch_since", TS),
+    sa.Column("prompt_id", sa.Text),
+    sa.Column("prompt_text", sa.Text),
+    sa.Column("prompt_failed_step", sa.Integer),
     sa.Column("trace_id", sa.Text),
 )
 execution_table = sa.Table(
@@ -163,6 +173,9 @@ def _contact_row(c: ContactExecution) -> dict[str, Any]:
         "window_end": c.window_end,
         "refusals": c.refusals,
         "dynamic_tried": c.dynamic_tried,
+        "held_up_alerted": c.held_up_alerted,
+        "dynamic_approvals_requested": c.dynamic_approvals_requested,
+        "dynamic_approvals": [a.to_json() for a in c.dynamic_approvals],
     }
 
 
@@ -186,6 +199,8 @@ def _activity_row(contact_execution_id: str, a: Activity) -> dict[str, Any]:
         "result": a.result,
         "reason": a.reason,
         "task_id": a.task_id,
+        "approval_id": a.approval_id,
+        "approval": a.approval,
     }
 
 
@@ -208,6 +223,10 @@ def _task_row(t: Task) -> dict[str, Any]:
         "cancel_reason": t.cancel_reason,
         "started_at": t.started_at,
         "finished_at": t.finished_at,
+        "watch_since": t.watch_since,
+        "prompt_id": t.prompt_id,
+        "prompt_text": t.prompt_text,
+        "prompt_failed_step": t.prompt_failed_step,
         "trace_id": t.trace_id,
     }
 
@@ -232,6 +251,10 @@ def _task_from_row(row: Mapping[Any, Any]) -> Task:
         started_at=row["started_at"],
         finished_at=row["finished_at"],
         trace_id=row["trace_id"],
+        watch_since=row["watch_since"],
+        prompt_id=row["prompt_id"],
+        prompt_text=row["prompt_text"],
+        prompt_failed_step=row["prompt_failed_step"],
     )
 
 
@@ -257,7 +280,7 @@ def _spacecraft_row(sc: Spacecraft) -> dict[str, Any]:
         "scid": sc.scid,
         "passplan_mode": sc.passplan_mode,
         "dynamic_list_mode": sc.dynamic_list_mode,
-        "paused": False,
+        "paused": sc.paused,
         "commanding": sc.commanding,
         "commanding_execution_id": sc.commanding_execution_id,
         "schedule_version": sc.schedule_version,
@@ -396,6 +419,11 @@ async def load(connection: AsyncConnection, *, scid: str | None = None) -> dict[
             window_end=row["window_end"],
             refusals=dict(row["refusals"]),
             dynamic_tried=list(row["dynamic_tried"]),
+            held_up_alerted=bool(row["held_up_alerted"]),
+            dynamic_approvals_requested=bool(row["dynamic_approvals_requested"]),
+            dynamic_approvals=[
+                DynamicApproval.from_json(a) for a in row["dynamic_approvals"] or []
+            ],
         )
         contacts[contact.contact_execution_id] = contact
         of(contact.scid).contacts[contact.contact_execution_id] = contact
@@ -421,6 +449,8 @@ async def load(connection: AsyncConnection, *, scid: str | None = None) -> dict[
                 result=row["result"],
                 reason=row["reason"],
                 task_id=row["task_id"],
+                approval_id=row["approval_id"],
+                approval=row["approval"],
             )
         )
     tasks = select(task_table).order_by(task_table.c.started_at, task_table.c.task_id)

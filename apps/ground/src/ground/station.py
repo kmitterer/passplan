@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import uuid
 from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Any, Protocol
@@ -42,7 +43,7 @@ from service_kit.redis_store import next_offsets
 from simclock import SimClock
 
 from ground import metrics
-from ground.links import Links, Signal, SignalRecord
+from ground.links import LinkFault, LinkFaultKind, Links, Signal, SignalRecord
 
 log = logging.getLogger(__name__)
 
@@ -164,6 +165,25 @@ class Station:
             },
         )
 
+    # ------------------------------------------------------------------ faults (§6.7)
+
+    async def inject(
+        self, scid: str, contact_id: str, kind: LinkFaultKind, seconds: float = 0.0
+    ) -> str:
+        """Put a fault on a contact's link now; its ID. The signals follow at once."""
+        async with self._lock:
+            fault = LinkFault(str(uuid.uuid4()), kind, self._clock.now(), seconds)
+            self.links.add_fault(scid, contact_id, fault)
+        self._wake.set()
+        return fault.fault_id
+
+    async def clear_faults(self) -> int:
+        """Remove every fault; how many there were."""
+        async with self._lock:
+            count = self.links.clear_faults(self._clock.now())
+        self._wake.set()
+        return count
+
     # ------------------------------------------------------------------ schedules
 
     async def handle_schedule(self, event: CloudEvent, record: Any) -> None:
@@ -196,6 +216,13 @@ class Station:
             await pipe.execute()
 
     # ------------------------------------------------------------------ the gate
+
+    async def handle_rf(self, event: CloudEvent, record: Any) -> None:
+        """A record of either RF topic, by its topic."""
+        if record.topic == topics.UPLINK.name:
+            await self.handle_uplink(event, record)
+        else:
+            await self.handle_downlink(event, record)
 
     async def handle_uplink(self, event: CloudEvent, record: Any) -> None:
         """``command-control.uplink.v1`` → ``ground.space-uplink.v1`` while the link is up."""
@@ -288,7 +315,12 @@ class Station:
 def consumers(
     bootstrap_servers: str, client_id: str, station: Station, redis: aioredis.Redis
 ) -> list[EventConsumer]:
-    """The schedule consumer (from the start of the compacted topic) and the two RF gates."""
+    """The schedule consumer (from the start of the compacted topic) and the RF gate.
+
+    One consumer serves both RF directions: an idle consumer polls the broker every
+    ``FETCH_MAX_WAIT_MS``, which costs about 2 % of a core, and ground's CPU quota is
+    small (#26).
+    """
 
     async def offsets(topic: str, partitions: list[int]) -> dict[int, int]:
         return await next_offsets(redis, Ground.offset, topic, partitions)
@@ -304,20 +336,11 @@ def consumers(
             start_offsets=offsets,
         ),
         EventConsumer(
-            "uplink-consumer",
+            "rf-consumer",
             bootstrap_servers,
             client_id,
-            [topics.UPLINK.name],
-            station.handle_uplink,
-            auto_offset_reset="latest",
-            start_offsets=offsets,
-        ),
-        EventConsumer(
-            "downlink-consumer",
-            bootstrap_servers,
-            client_id,
-            [topics.SPACE_DOWNLINK.name],
-            station.handle_downlink,
+            [topics.UPLINK.name, topics.SPACE_DOWNLINK.name],
+            station.handle_rf,
             auto_offset_reset="latest",
             start_offsets=offsets,
         ),

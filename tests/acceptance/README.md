@@ -72,7 +72,8 @@ fixture `fault_injector` clears them in teardown. `support/prompting.py` is the 
 scenario of TC-26, TC-27 and TC-30; `support/passes.py` and `support/linkfaults.py` pick
 and judge real `nominal` contacts (TC-18, TC-23, TC-31, TC-32), as TC-11 does. New
 procedures in `support/executive.py` step every 10 s until cancelled, take 5 s to unwind a
-cancel, or are hazardous.
+cancel, are hazardous (one also constrained, TC-64), or ignore a cancel and keep running
+(`ignorer`, TC-63: the cancel guarantee of REQ-064, not the `ignore-cancel` fault).
 
 Since increment 7 the tests harden the stack (design.md §6.8). `support/hardening.py` holds
 the routes, fields and log codes for it, and what the spec leaves open (its `ASSUMED`):

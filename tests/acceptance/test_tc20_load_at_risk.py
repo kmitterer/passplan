@@ -27,6 +27,7 @@ import pytest
 
 from support import content, kafka, names, rf, simtime
 from support import executive as ex
+from support import standins as mp
 
 pytestmark = [pytest.mark.tc("TC-20"), pytest.mark.req("REQ-012", "REQ-045")]
 
@@ -64,7 +65,7 @@ def test_tc20_load_at_risk_raises_one_alert_and_one_contact_request(
     with kafka.Tap(*ex.TOPICS, names.CONTACT_REQUEST_TOPIC) as tap:
         seen = ex.Seen(tap, s.scid)
         added = simtime.now()
-        standins.mp_add(
+        mp.mp_add(
             s.scid,
             load,
             "spc-load",

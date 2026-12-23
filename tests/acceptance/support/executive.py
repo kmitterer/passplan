@@ -296,6 +296,35 @@ SLOW_CANCEL = _HEADER + textwrap.dedent(
 ).lstrip("\n")
 
 
+# Increment 6, TC-63 (REQ-064): catches the cancellation and keeps running. `ctx.sleep`
+# raises at once in a cancelled execution, so it carries on with asyncio and swallows every
+# further cancel, for `linger_real_s` (real), then tries a command. command-control must
+# still finish the execution as cancelled within 2 s (real) of `task.cancel` (§6.3, the
+# cancel guarantee) and publish nothing for it afterwards. Not the `ignore-cancel` fault.
+IGNORER = _HEADER + textwrap.dedent(
+    """
+    import asyncio
+
+    STEPS = 1
+
+
+    async def run(ctx, args):
+        try:
+            await ctx.sleep(float(args.get("sleep_s", 3600)))
+        except BaseException:
+            pass
+        loop = asyncio.get_running_loop()
+        end = loop.time() + float(args.get("linger_real_s", 20))
+        while loop.time() < end:
+            try:
+                await asyncio.sleep(0.5)
+            except BaseException:
+                pass
+        await ctx.send("GEP_CHECK")
+    """
+).lstrip("\n")
+
+
 @dataclass(frozen=True)
 class ProcSpec:
     scope: str
@@ -324,6 +353,8 @@ PROCS: dict[str, ProcSpec] = {
     "tick": ProcSpec("spacecraft", 20, script=TICK),
     "slowc": ProcSpec("spacecraft", 20, script=SLOW_CANCEL),
     "haz": ProcSpec("spacecraft", 10, hazardous=True),
+    "hazcon": ProcSpec("spacecraft", 10, (CONSTRAINT,), hazardous=True),  # TC-64
+    "ignorer": ProcSpec("spacecraft", 20, script=IGNORER),  # TC-63
     # increment 7
     "tickc": ProcSpec("spacecraft", 20, script=TICK_SLOW_CANCEL),
 }

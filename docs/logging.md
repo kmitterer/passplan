@@ -44,7 +44,7 @@ application → stdout (ECS JSON) → Filebeat → Elasticsearch → Kibana
 | `event.action` | keyword | Business events: `<item>-<past verb>`, from the list in the code |
 | `event.outcome` | keyword | `success`, `failure` or `unknown` |
 | `event.reason` | keyword | Why, as a short code such as `time-fit`, `bound-reached` or `approval-missing` |
-| `event.duration` | long | Nanoseconds, for requests and task executions |
+| `event.duration` | long | Nanoseconds, for requests, task executions and event-loop lag |
 | `http.request.method`, `http.response.status_code`, `url.path` | keyword, long, keyword | HTTP requests |
 | `error.type`, `error.message`, `error.stack_trace` | keyword, text, text | Exceptions. The whole stack trace is one field, so one exception is one entry |
 | `user.name`, `user.roles` | keyword | Operator actions. `user.name` is the demo user, never a real name or email |
@@ -79,6 +79,7 @@ A new field is added here first. IDs are strings in every application, including
 |---|---|---|
 | `event-ignored` | warn | A message isn't a CloudEvent (or has a type the topic doesn't carry); it is skipped. Every application |
 | `event-rejected` | warn | A CloudEvent's payload doesn't validate; it is skipped. Every application |
+| `event-loop-lag` | warn | The event loop woke more than 250 ms late (real) from a 100 ms sleep: something blocked it. `event.duration` is the lag. Every application (#27) |
 | `execution-requested` | info | command-control accepted a `task.execute` |
 | `execution-duplicate` | info | A `task.execute` with an `execution_id` already known is ignored (REQ-030) |
 | `execution-begun` | info | The script loaded; `task.begin` published |
@@ -89,12 +90,9 @@ A new field is added here first. IDs are strings in every application, including
 | `step-verified`, `step-failed` | debug | A step's result |
 | `command-accepted`, `command-rejected` | info | The spacecraft received a telecommand |
 | `fault-injected` | info | `POST /v1/faults` changed an emulator |
-
-`event.reason` codes of passplan-executive: `bound-reached`, `contact-stopped`, `no-longer-fits`,
-`constraint-false`, `approval-missing`, `schedule-replaced`, `not-started`, the alert codes,
-`unknown-execution`, `not-current`, `no-answer`, and for a failed task the code of
-command-control's message (`not-verified`, `condition-not-met`, `script-error`,
-`script-unavailable`, `step-failed`), else that message's first words joined by `-`.
+| `fault-applied` | info | A fault on demand took effect (design.md §6.7): bound to an execution (command-control; `details.kind`, `details.fault_id`) or rejected a command (spacecraft) |
+| `faults-cleared` | info | `POST /v1/faults` `{"kind": "clear"}` removed an emulator's pending faults (`details.dropped`); faults already bound to an execution still apply |
+| `cancel-ignored` | info | command-control ignored a `task.cancel` (an `ignore-cancel` fault): the script runs to its natural end and publishes its real `task.finish` then |
 | `schedule-applied` | info | ground applied a new contact schedule |
 | `signal-acquired`, `signal-lost` | info | ground published `signal.acquire` or `signal.lose` |
 | `uplink-dropped`, `downlink-dropped` | info | ground dropped a telecommand or frame outside a link |
@@ -113,7 +111,12 @@ command-control's message (`not-verified`, `condition-not-met`, `script-error`,
 | `task-completed` | info for pass, warn otherwise | `task.complete` published; for a fail or cancel `event.reason` is a code and `details.reason` the text |
 | `activity-completed` | info | A dynamic activity passed; `activity.complete` published |
 | `activity-refused` | info | A template activity was not started (it completes cancelled), or a dynamic one stays listed; `event.reason` says why |
-| `prompt-received` | info | command-control prompted; until increment 5 the task waits for its bound |
+| `prompt-received` | info | command-control prompted; `task.prompt` is published and the task waits for a response (increment 6) or its bound |
+| `task-stalled` | warn | The watchdog found no `task.begin`, progress or cancel confirmation for 30 s simulated; `task.stall` published; `event.reason` says what it waits for |
+| `task-recovered` | info | A stalled task progressed; `task.recover` published |
+| `contact-deleted` | info | A contact execution finished 7 simulated days ago was deleted (REQ-052) |
+| `forecast-published` | debug | A spacecraft's forecast was published on `passplan.forecast.v1`; `details.contacts` counts its contacts |
+| `forecast-not-published` | warn | Kafka refused a forecast; it is computed and tried again 1 s later |
 | `transition-refused` | debug | An event the task's state machine refuses in its state (e.g. a late `task.begin`) |
 | `event-duplicate` | info | An event already in the inbox is skipped (TC-48) |
 | `event-ignored` | warn | A task event for an unknown execution, or one that isn't current (BD-56) |
@@ -122,6 +125,69 @@ command-control's message (`not-verified`, `condition-not-met`, `script-error`,
 | `execution-reconciled` | info (warn if command-control can't tell) | Startup asked command-control about an unfinished execution |
 | `cache-not-written` | warn | A Redis write failed; PostgreSQL still has the change |
 | `fault-injected` | warn | `POST /v1/faults` held or released the outbox relay (`details.effect`: `outbox-held`, `outbox-released`) |
+
+`event.reason` codes of passplan-executive: `bound-reached`, `contact-stopped`, `no-longer-fits`,
+`constraint-false`, `approval-missing`, `schedule-replaced`, `not-started`, the alert codes,
+`unknown-execution`, `not-current`, `no-answer`; from increment 6 `paused`, `approval-denied`,
+`cancelled-by-operator`, `retry-by-operator`, `retry-refused`, and the 409 codes of §3.3 on
+`operator-refused`; for a failed task the code of command-control's message (`not-verified`, `condition-not-met`, `script-error`,
+`script-unavailable`, `step-failed`), else that message's first words joined by `-`.
+
+### 3.3 Actions of increment 6 (operator requests, approvals, loads)
+
+| `event.action` | Level | Application | When |
+|---|---|---|---|
+| `operator-action` | info | passplan-executive | An operator request was carried out; `passplan.operator-action.record` published (REQ-063). `user.name`, `user.roles`; `details.action` (`contact.hold`, `activity.start`, `prompt.respond`, `approval.grant`, `passplan.pause`, …) and `details.reason`; `labels` carry the scid and the IDs named |
+| `operator-refused` | info | passplan-executive | A request was refused with a 409; `event.reason` is the reason code below, `details.text` the explanation. Nothing changed and no record is published |
+| `approval-requested` | info | passplan-executive | `approval.request` published at contact.start − 15 min (§4.5): for each hazardous template activity (deadline its earliest start), and once per contact for each hazardous dynamic activity then listed (deadline contact.start, BD-101) |
+| `approval-lapsed` | info | passplan-executive | At contact.stop, a dynamic activity's grant for that contact lapsed because the activity didn't run in it (BD-101) |
+| `contact-requested` | info | passplan-executive | `contact.request` published for an `spc-load` at risk (REQ-045), once per load |
+| `alert-raised` | warn | passplan-executive | New `event.reason` codes: `approval-missing` (a hazardous template activity reached its earliest start, or a hazardous dynamic activity its contact's contact.start, undecided), `load-at-risk` (critical), `contact-held-up` (BD-90) |
+| `contact-request-received` | warn | mission-planning | A `contact.request` arrived; the demo plans from its scenario files and adds no contact. `event.reason` `not-planned`; the request's own reason (free text) is in `details.reason`, its window in `details.window_start` and `details.window_end` |
+
+**409 reason codes.** A refused request answers `409 application/problem+json` with
+`type` `urn:passplan:problem:<code>`, `detail` `"<code>: <text>"` and `code` (design.md §4.9).
+
+| Code | Meaning |
+|---|---|
+| `another-contact-commanding` | Another contact's execution holds the spacecraft's command authority (REQ-028) |
+| `expired-load` | The `spc-load` named is for a day that has ended (REQ-027, §4.4) |
+| `approval-missing` | A hazardous activity has no valid grant for the current contact: none came, or it was denied (REQ-023, D-30). `approval-denied` stays an `event.reason` and an activity's reason, not a 409 code |
+| `does-not-fit` | The procedure's expected duration doesn't fit before its bound |
+| `outside-scope` | A spacecraft task outside AOS to LOS, or a ground task outside the contact |
+| `outside-window` | A dynamic activity started outside the template's dynamic window |
+| `constraint-false` | One of the procedure's constraints is false on the current telemetry |
+| `activity-invalid` | The activity's procedure is unknown or its arguments don't validate |
+| `held` / `not-held` | Hold of a held contact, or resume of one that isn't |
+| `not-active` | The contact isn't active (not started yet, or complete) |
+| `paused` | An operator start while the spacecraft's passplan is paused |
+| `task-running` | Another task of the contact is open |
+| `cancel-pending` | A task of the contact waits for its cancel confirmation (start, or a second cancel) |
+| `not-running` | Cancel of an activity with nothing to cancel |
+| `not-startable` | Start of an activity that is complete or already started |
+| `prompt-closed` | Response to a prompt that is no longer open |
+| `approval-closed` | Grant or deny of an approval that isn't pending: already decided, missed, lapsed, or after its deadline (a template activity's earliest start, a dynamic activity's contact.start) |
+
+Other answers: 403 `forbidden` (no allowed `X-Demo-Role`, no `X-Demo-User`, or not the Ops
+Lead for pause, resume, grant and deny), 404 `<kind>-not-found`, 422 for a bad body.
+
+### 3.4 Actions of passplan-ui (increment 5)
+
+| `event.action` | Level | When |
+|---|---|---|
+| `state-loaded` | info | The UI's Redis cache was filled from passplan-executive's API at start-up |
+| `view-not-loaded` | warn | A screen couldn't be rendered (passplan-executive or Redis unreachable; the page says so), the start-up load failed (retried every 1 to 2 s), or an event couldn't be applied because passplan-executive didn't answer or Redis failed (two messages: `Event not applied: passplan-executive didn't answer`, `Event not applied: Redis error`) |
+
+`event.reason` codes of passplan-ui (on `view-not-loaded` and `request-failed`), with the
+error's own text in `details.reason`: `redis-error` (Redis failed, or no pool connection
+came free within 5 s), `executive-unavailable` (passplan-executive didn't answer or answered
+with an error), `not-found`, `upstream-unavailable` (an application answered 5xx or didn't
+answer), `upstream-refused` (4xx), `connection-failed` and `answer-invalid` (an answer that
+couldn't be applied).
+
+Requests are logged as `request-handled` by the shared middleware; `/events` streams are
+logged once, when they end. Events the UI can't read are logged by the shared consumer as
+`event-ignored` (`invalid-envelope` or `handler-failed`).
 
 **Never logged:** passwords, tokens, connection strings, request or event bodies, and the
 values of procedure arguments (their names are fine). The shared logger accepts only the

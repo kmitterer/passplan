@@ -6,7 +6,18 @@ Payload models are added with the increment that first needs them (:data:`PAYLOA
 
 from __future__ import annotations
 
-from contracts import catalog, contacts, lists, rf, schedule, status, tasks, topics
+from contracts import (
+    catalog,
+    contacts,
+    forecast,
+    lists,
+    operations,
+    rf,
+    schedule,
+    status,
+    tasks,
+    topics,
+)
 from contracts.clock import ClockSet
 from contracts.payload import Payload
 
@@ -14,7 +25,7 @@ from contracts.payload import Payload
 CONTACT_SCHEDULE_UPDATE = "mission-planning.contact-schedule.update.v1"
 ACTIVITY_ADD = "mission-planning.activity.add.v1"
 ACTIVITY_COMPLETE = "passplan.activity.complete.v1"
-ACTIVITY_REMOVE = "passplan.activity.remove.v1"
+ACTIVITY_REMOVE = "passplan-administrator.activity.remove.v1"
 DYNAMIC_LIST_UPDATE = "passplan.dynamic-list.update.v1"
 PROCEDURE_UPDATE = "passplan.procedure.update.v1"
 PROCEDURE_RETIRE = "passplan.procedure.retire.v1"
@@ -60,7 +71,7 @@ EVENT_TOPICS: dict[str, str] = {
     CONTACT_SCHEDULE_UPDATE: topics.CONTACT_SCHEDULE.name,
     ACTIVITY_ADD: topics.MISSION_PLANNING_ACTIVITY.name,
     ACTIVITY_COMPLETE: topics.PASSPLAN_ACTIVITY.name,
-    ACTIVITY_REMOVE: topics.PASSPLAN_ACTIVITY.name,
+    ACTIVITY_REMOVE: topics.ADMINISTRATOR_ACTIVITY.name,
     DYNAMIC_LIST_UPDATE: topics.DYNAMIC_LIST.name,
     PROCEDURE_UPDATE: topics.PROCEDURE.name,
     PROCEDURE_RETIRE: topics.PROCEDURE.name,
@@ -128,7 +139,16 @@ PAYLOAD_MODELS: dict[str, type[Payload]] = {
     CONTACT_STOP: contacts.ContactStop,
     CONTACT_COMPLETE: contacts.ContactComplete,
     TASK_COMPLETE: contacts.TaskComplete,
+    TASK_PROMPT: contacts.TaskPromptNotice,
+    TASK_STALL: contacts.TaskStall,
+    TASK_RECOVER: contacts.TaskRecover,
     ALERT_RAISE: contacts.AlertRaise,
+    CONTACT_HOLD: operations.ContactHoldNotice,
+    CONTACT_RESUME: operations.ContactResumeNotice,
+    APPROVAL_REQUEST: operations.ApprovalRequest,
+    CONTACT_REQUEST: operations.ContactRequest,
+    OPERATOR_ACTION_RECORD: operations.OperatorActionRecord,
+    FORECAST_UPDATE: forecast.ForecastUpdate,
     TELECOMMAND_SEND: rf.Telecommand,
     TELECOMMAND_FORWARD: rf.Telecommand,
     TELEMETRY_SEND: rf.TelemetryFrame,

@@ -1,6 +1,6 @@
 # passplan sequence diagrams
 
-Drawn from the fifteen sequences (`occurrence def`) in `model/behavior.sysml`. The
+Drawn from the sixteen sequences (`occurrence def`) in `model/behavior.sysml`. The
 model is the source of truth: change it first, then update the diagram here.
 NominalContact is one sequence drawn in three views, so a change to it updates all three.
 
@@ -18,8 +18,8 @@ NominalContact is one sequence drawn in three views, so a change to it updates a
   or the other.
 - **The same event on two arrows in a row:** one event with two consumers. Neither
   waits for the other.
-- **passplan-executive to itself:** `contact.start` and `contact.stop`, because where the
-  contact executor runs is still open (O-3).
+- **passplan-executive to itself:** `contact.start` and `contact.stop`, because the
+  contact executor that consumes them runs inside passplan-executive (BD-98).
 - **Record of operator actions:** `passplan-executive` also publishes a
   `passplan.operator-action.record.v1` for every operator action it accepts (REQ-063).
   It is drawn only where no other event reports the change.
@@ -39,10 +39,14 @@ NominalContact is one sequence drawn in three views, so a change to it updates a
 | 9 | [ManualDynamicList](#9-manualdynamiclist) | Mission Planning adds an activity; the operator reorders the list and starts an activity from it |
 | 10 | [PauseAndResume](#10-pauseandresume) | The Ops Lead pauses a spacecraft, then resumes it |
 | 11 | [RemoveActivity](#11-removeactivity) | The operator removes an activity Mission Planning added |
+
+The numbers follow this document's reading order. In `behavior.sysml`, RemoveActivity is
+defined before PauseAndResume; the order there has no meaning.
 | 12 | [UpdateSchedule](#12-updateschedule) | Mission Planning publishes a new schedule, which can add, change or cancel contacts |
 | 13 | [UpdateTemplate](#13-updatetemplate) | A contact template changes |
 | 14 | [AddActivity](#14-addactivity) | Mission Planning or the operator adds an activity to a dynamic list |
 | 15 | [StalledTask](#15-stalledtask) | A task goes quiet, the operator is warned, and the task recovers |
+| 16 | [ApproveHazardousActivity](#16-approvehazardousactivity) | The Ops Lead approves a hazardous activity for one contact; a missed deadline keeps another from starting |
 
 ## 1. NominalContact
 
@@ -137,10 +141,10 @@ sequenceDiagram
     participant PE as passplan-executive
     participant CC as command-control
     Note over OP,UI: Upcoming contact
-    opt Operator opens the contact
+    PE->>UI: passplan.forecast.update.v1 (in the background, whenever it changes)
+    opt Operator opens the contact (before or during it)
         OP-->>UI: open contact
-        PE->>UI: passplan.forecast.update.v1
-        UI-->>OP: shows forecast activities, marked as predicted
+        UI-->>OP: shows the latest forecast activities, marked as predicted
     end
     Note over OP,UI: Contact in progress
     PE->>UI: passplan.contact.start.v1
@@ -182,10 +186,10 @@ sequenceDiagram
     participant UI as passplan-ui
     participant PE as passplan-executive
     participant CC as command-control
-    opt Operator opens the contact
+    PE->>UI: passplan.forecast.update.v1 (in the background, whenever it changes)
+    opt Operator opens the contact (before or during it, drawn here before it)
         OP-->>UI: open contact
-        PE->>UI: passplan.forecast.update.v1
-        UI-->>OP: shows forecast activities, marked as predicted
+        UI-->>OP: shows the latest forecast activities, marked as predicted
     end
     PE->>PE: passplan.contact.start.v1
     PE->>UI: passplan.contact.start.v1
@@ -310,11 +314,13 @@ BD-80).
 ## 4. OperatorHold
 
 OS-16, BD-21, BD-57. The operator's next activity can start only after the
-cancelled task's execution has finished. If the started activity is a dynamic one
-and passes, `activity.complete` follows as in [ManualDynamicList](#9-manualdynamiclist).
+cancelled task's execution has finished. The operator starts a dynamic activity; if its
+task passes, `activity.complete` follows (REQ-037).
 
 ```mermaid
 sequenceDiagram
+    participant MP as mission-planning
+    participant PA as passplan-administrator
     actor OP as Operator
     participant UI as passplan-ui
     participant PE as passplan-executive
@@ -338,6 +344,12 @@ sequenceDiagram
     CC->>UI: command-control.task.begin.v1
     CC->>PE: command-control.task.finish.v1
     PE->>UI: passplan.task.complete.v1
+    opt The dynamic activity's task passed
+        PE->>PA: passplan.activity.complete.v1
+        PE->>MP: passplan.activity.complete.v1
+        PA->>PE: passplan.dynamic-list.update.v1 (activity dropped)
+        PA->>UI: passplan.dynamic-list.update.v1 (activity dropped)
+    end
     OP-->>UI: contact.resume
     UI-->>PE: HTTP: contact.resume
     PE->>UI: passplan.contact.resume.v1
@@ -408,6 +420,7 @@ sequenceDiagram
     MP->>UI: mission-planning.contact-schedule.update.v1
     PE->>MP: passplan.contact.reject.v1 (second contact)
     PE->>UI: passplan.contact.reject.v1 (second contact)
+    PE->>UI: passplan.alert.raise.v1 (contact-rejected)
     UI-->>OP: shows contact rejected
 ```
 
@@ -452,9 +465,9 @@ sequenceDiagram
 
 OS-02, OS-05, BD-51 to BD-53. The list is managed in passplan-administrator and its
 activities are started in passplan-executive. Mission Planning's activity goes at the end
-of the list, and the operator then orders it. The edit comes before manual mode
-here to show that it doesn't depend on the mode; the model sets no order between
-them. A mode change has no event of its own, so the UI learns of it from the
+of the list, and the operator then orders it. The model sets no order between the
+list changes and the mode change, so they are drawn in parallel: an edit doesn't depend
+on the mode. A mode change has no event of its own, so the UI learns of it from the
 operator action's record, which also shows it to other operators.
 
 ```mermaid
@@ -465,16 +478,19 @@ sequenceDiagram
     participant PA as passplan-administrator
     participant PE as passplan-executive
     participant CC as command-control
-    MP->>PA: mission-planning.activity.add.v1
-    PA->>PE: passplan.dynamic-list.update.v1 (added at the end)
-    PA->>UI: passplan.dynamic-list.update.v1 (added at the end)
-    OP-->>UI: dynamic-list.edit (reorder)
-    UI-->>PA: HTTP: dynamic-list.edit (reorder)
-    PA->>PE: passplan.dynamic-list.update.v1 (reordered)
-    PA->>UI: passplan.dynamic-list.update.v1 (reordered)
-    OP-->>UI: dynamic-list-mode.set (manual)
-    UI-->>PE: HTTP: dynamic-list-mode.set (manual)
-    PE->>UI: passplan.operator-action.record.v1 (manual)
+    par List changes
+        MP->>PA: mission-planning.activity.add.v1
+        PA->>PE: passplan.dynamic-list.update.v1 (added at the end)
+        PA->>UI: passplan.dynamic-list.update.v1 (added at the end)
+        OP-->>UI: dynamic-list.edit (reorder)
+        UI-->>PA: HTTP: dynamic-list.edit (reorder)
+        PA->>PE: passplan.dynamic-list.update.v1 (reordered)
+        PA->>UI: passplan.dynamic-list.update.v1 (reordered)
+    and Mode change
+        OP-->>UI: dynamic-list-mode.set (manual)
+        UI-->>PE: HTTP: dynamic-list-mode.set (manual)
+        PE->>UI: passplan.operator-action.record.v1 (manual)
+    end
     OP-->>UI: activity.start
     UI-->>PE: HTTP: activity.start
     PE->>CC: passplan.task.execute.v1
@@ -520,7 +536,8 @@ sequenceDiagram
 ## 11. RemoveActivity
 
 OS-02, BD-73. The operator removes an activity before it runs.
-passplan-administrator, which owns the list, tells Mission Planning, and Mission
+passplan-administrator, which owns the list, tells Mission Planning on its own topic,
+`passplan-administrator.activity.v1` (BD-103), and Mission
 Planning logs it. If the activity's task is already running, it carries on, and a
 pass is still reported with `activity.complete`.
 
@@ -537,7 +554,7 @@ sequenceDiagram
     OP-->>UI: dynamic-list.edit (remove)
     UI-->>PA: HTTP: dynamic-list.edit (remove)
     par
-        PA->>MP: passplan.activity.remove.v1
+        PA->>MP: passplan-administrator.activity.remove.v1
     and
         PA->>PE: passplan.dynamic-list.update.v1 (activity removed)
         PA->>UI: passplan.dynamic-list.update.v1 (activity removed)
@@ -649,4 +666,44 @@ sequenceDiagram
     PE->>UI: passplan.task.recover.v1
     CC->>PE: command-control.task.finish.v1 (pass)
     PE->>UI: passplan.task.complete.v1 (pass)
+```
+
+## 16. ApproveHazardousActivity
+
+OS-07, UC-07, REQ-023, BD-101. Approvals are per contact. Contact 1 has a hazardous
+template activity; contact 2, the spacecraft's next contact, has a hazardous dynamic
+activity on the list.
+
+| | Request goes at | Deadline | No grant by then, or a deny |
+|---|---|---|---|
+| Template activity | its contact's `contact.start` − 15 min | its earliest start | the activity completes cancelled (`approval-missing` or `approval-denied`), even while held or paused (D-27) |
+| Dynamic activity | each contact's `contact.start` − 15 min | that contact's `contact.start` | it stays on the list and doesn't start in that contact; the next contact gets a new request |
+
+A grant covers its contact only and lapses at that contact's `contact.stop`; a retry of the
+same task needs no new approval (BD-85). A decision after the deadline, or a second one, is
+refused (409 `approval-closed`). An operator start without a valid grant is refused (409
+`approval-missing`).
+
+```mermaid
+sequenceDiagram
+    actor OL as Ops Lead
+    participant UI as passplan-ui
+    participant PE as passplan-executive
+    participant CC as command-control
+    Note over PE: contact 1's contact.start − 15 min
+    PE->>UI: passplan.approval.request.v1 (contact 1, template activity)
+    UI-->>OL: shows approval to give
+    OL-->>UI: approval.grant
+    UI-->>PE: HTTP: approval.grant
+    PE->>UI: passplan.operator-action.record.v1 (granted)
+    PE->>PE: passplan.contact.start.v1 (contact 1)
+    Note over PE: activity due (its earliest start)
+    PE->>CC: passplan.task.execute.v1 (contact 1)
+    PE->>UI: passplan.task.execute.v1 (contact 1)
+    Note over PE: contact 2's contact.start − 15 min
+    PE->>UI: passplan.approval.request.v1 (contact 2, dynamic activity)
+    Note over PE: no decision by contact 2's contact.start
+    PE->>UI: passplan.alert.raise.v1 (approval-missing)
+    UI-->>OL: shows alert
+    Note over PE: the activity stays listed, and contact 3 gets a new request
 ```

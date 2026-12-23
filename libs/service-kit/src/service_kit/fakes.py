@@ -15,12 +15,15 @@ from contracts import CloudEvent
 
 
 class FakeRedis:
-    """Strings, hashes and sets with decoded responses; TTLs are only recorded."""
+    """Strings, hashes, sets, sorted sets and lists with decoded responses; TTLs are only
+    recorded."""
 
     def __init__(self) -> None:
         self.strings: dict[str, str] = {}
         self.hashes: dict[str, dict[str, str]] = {}
         self.sets: dict[str, builtins.set[str]] = {}
+        self.zsets: dict[str, dict[str, float]] = {}
+        self.lists: dict[str, list[str]] = {}
         self.ttls: dict[str, int] = {}
         self.pipelines = 0
         """How many pipelines were executed."""
@@ -40,10 +43,23 @@ class FakeRedis:
         self._check()
         return [self.strings.get(name) for name in names]
 
-    async def set(self, name: str, value: str) -> bool:
+    async def set(self, name: str, value: str, ex: int | None = None) -> bool:
         self._check()
         self.strings[name] = value
+        if ex is not None:
+            self.ttls[name] = ex
         return True
+
+    async def exists(self, *names: str) -> int:
+        self._check()
+        stores: tuple[Mapping[str, object], ...] = (
+            self.strings,
+            self.hashes,
+            self.sets,
+            self.zsets,
+            self.lists,
+        )
+        return sum(any(name in store for store in stores) for name in names)
 
     # hashes
     async def hgetall(self, name: str) -> dict[str, str]:
@@ -94,6 +110,70 @@ class FakeRedis:
         self.sets.setdefault(name, set()).difference_update(values)
         return len(values)
 
+    async def scard(self, name: str) -> int:
+        self._check()
+        return len(self.sets.get(name, set()))
+
+    # sorted sets
+    async def zadd(self, name: str, mapping: Mapping[str, float]) -> int:
+        self._check()
+        self._zadd(name, mapping)
+        return len(mapping)
+
+    def _zadd(self, name: str, mapping: Mapping[str, float]) -> None:
+        self.zsets.setdefault(name, {}).update({k: float(v) for k, v in mapping.items()})
+
+    async def zrem(self, name: str, *values: str) -> int:
+        self._check()
+        target = self.zsets.get(name, {})
+        return sum(target.pop(value, None) is not None for value in values)
+
+    async def zrange(self, name: str, start: int, end: int) -> list[str]:
+        self._check()
+        ordered = sorted(self.zsets.get(name, {}).items(), key=lambda item: (item[1], item[0]))
+        members = [member for member, _ in ordered]
+        return members[start:] if end == -1 else members[start : end + 1]
+
+    async def zrangebyscore(self, name: str, low: float | str, high: float | str) -> list[str]:
+        """Members with low <= score <= high; ``(x`` excludes x, ``-inf``/``+inf`` work."""
+        self._check()
+
+        def bound(value: float | str) -> tuple[float, bool]:
+            text = str(value)
+            return (float(text[1:]), True) if text.startswith("(") else (float(text), False)
+
+        (lo, lo_open), (hi, hi_open) = bound(low), bound(high)
+        ordered = sorted(self.zsets.get(name, {}).items(), key=lambda item: (item[1], item[0]))
+        return [
+            member
+            for member, score in ordered
+            if (score > lo if lo_open else score >= lo) and (score < hi if hi_open else score <= hi)
+        ]
+
+    # lists
+    async def lpush(self, name: str, *values: str) -> int:
+        self._check()
+        self._lpush(name, values)
+        return len(self.lists[name])
+
+    def _lpush(self, name: str, values: Sequence[str]) -> None:
+        target = self.lists.setdefault(name, [])
+        for value in values:
+            target.insert(0, value)
+
+    async def llen(self, name: str) -> int:
+        self._check()
+        return len(self.lists.get(name, []))
+
+    async def lrange(self, name: str, start: int, end: int) -> list[str]:
+        self._check()
+        items = self.lists.get(name, [])
+        return items[start:] if end == -1 else items[start : end + 1]
+
+    def _ltrim(self, name: str, start: int, end: int) -> None:
+        items = self.lists.get(name, [])
+        self.lists[name] = items[start:] if end == -1 else items[start : end + 1]
+
     # keys
     async def expire(self, name: str, seconds: int) -> bool:
         self._check()
@@ -106,6 +186,9 @@ class FakeRedis:
             self.strings.pop(name, None)
             self.hashes.pop(name, None)
             self.sets.pop(name, None)
+            self.zsets.pop(name, None)
+            self.lists.pop(name, None)
+            self.ttls.pop(name, None)
         return len(names)
 
     def pipeline(self, transaction: bool = True) -> FakePipeline:
@@ -125,8 +208,46 @@ class FakePipeline:
     async def __aexit__(self, *_: object) -> None:
         return None
 
-    def set(self, name: str, value: str) -> FakePipeline:
+    def set(self, name: str, value: str, ex: int | None = None) -> FakePipeline:
         self._ops.append(lambda: self._redis.strings.__setitem__(name, value))
+        if ex is not None:
+            self.expire(name, ex)
+        return self
+
+    def delete(self, *names: str) -> FakePipeline:
+        def run() -> None:
+            for name in names:
+                for store in (
+                    self._redis.strings,
+                    self._redis.hashes,
+                    self._redis.sets,
+                    self._redis.zsets,
+                    self._redis.lists,
+                    self._redis.ttls,
+                ):
+                    store.pop(name, None)
+
+        self._ops.append(run)
+        return self
+
+    def zadd(self, name: str, mapping: Mapping[str, float]) -> FakePipeline:
+        self._ops.append(lambda: self._redis._zadd(name, mapping))
+        return self
+
+    def zrem(self, name: str, *values: str) -> FakePipeline:
+        def run() -> None:
+            for value in values:
+                self._redis.zsets.get(name, {}).pop(value, None)
+
+        self._ops.append(run)
+        return self
+
+    def lpush(self, name: str, *values: str) -> FakePipeline:
+        self._ops.append(lambda: self._redis._lpush(name, values))
+        return self
+
+    def ltrim(self, name: str, start: int, end: int) -> FakePipeline:
+        self._ops.append(lambda: self._redis._ltrim(name, start, end))
         return self
 
     def hset(
@@ -158,9 +279,12 @@ class FakePipeline:
     async def execute(self) -> list[Any]:
         self._redis._check()
         self._redis.pipelines += 1
-        for op in self._ops:
-            op()
-        return [True] * len(self._ops)
+        results = [op() for op in self._ops]
+        return [True if r is None else r for r in results]
+
+    def hgetall(self, name: str) -> FakePipeline:
+        self._ops.append(lambda: dict(self._redis.hashes.get(name, {})))
+        return self
 
 
 class Recorder:

@@ -1,5 +1,5 @@
 package PassPlanUseCases {
-    doc /* Use cases for passplan. UC-nn traces to CONOPS scenario OS-nn (rev. 7).
+    doc /* Use cases for passplan. UC-nn traces to CONOPS scenario OS-nn (rev. 8).
          * Retired IDs (not to be reused): UC-08 (spacecraft mode changes; spacecraft
          * modes are out of scope for v1, BD-45). */
 

@@ -39,7 +39,7 @@ from service_kit.postgres import Database
 from simclock import SimClock
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from passplan_executive import cache, engine, reconcile, store
+from passplan_executive import cache, engine, operator_requests, reconcile, store
 from passplan_executive.domain import Catalog, Procedure, Spacecraft, Telemetry, Template
 from passplan_executive.engine import Ctx, Effects
 
@@ -89,6 +89,8 @@ class Executive:
         self._wakes: dict[str, asyncio.Event] = {}
         self._runners: dict[str, asyncio.Task[None]] = {}
         self._task: asyncio.Task[None] | None = None
+        self.forecast_hook: Callable[[str], None] | None = None
+        """Called with the SCID after a committed change that affects its forecast."""
 
     # ------------------------------------------------------------ lifecycle
 
@@ -169,6 +171,8 @@ class Executive:
                 try:
                     applied, fx = await self._apply(sc, fn, inbound)
                     break
+                except (operator_requests.Refused, operator_requests.NotFound):
+                    raise  # checked before anything changed
                 except IntegrityError:
                     await self._reload(scid)
                     raise
@@ -191,10 +195,20 @@ class Executive:
             self._relay.wake()
             if self._redis is not None:
                 await cache.write(self._redis, self.fleet[scid], fx)
+        if fx is not None and fx.forecast and self.forecast_hook is not None:
+            self.forecast_hook(scid)
         if not from_runner and self.ready.is_set():
             self._ensure_runner(scid)
             self.wake(scid)
         return applied
+
+    async def operate[T](self, scid: str, fn: Callable[[Ctx], T]) -> T:
+        """Apply an operator request to one spacecraft (design.md §4.9) and return what
+        ``fn`` returned. :class:`~passplan_executive.operator_requests.Refused` and
+        ``NotFound`` come through unchanged: nothing was changed."""
+        results: list[T] = []
+        await self.change(scid, lambda ctx: results.append(fn(ctx)))
+        return results[0]
 
     async def _apply(
         self,
@@ -294,7 +308,11 @@ class Executive:
             )
 
     def _catalog_change(self, event: CloudEvent) -> tuple[str | None, str | None]:
-        """Apply one catalog event; the procedure or contact type that changed."""
+        """Apply one catalog event; the procedure or contact type that changed.
+
+        The latest event of a key wins, whatever its version: passplan-administrator is the
+        only producer and a key's events stay in order, so a file put back to an older
+        version (a revert) is followed too (D-31)."""
         if event.type in (events.PROCEDURE_UPDATE, events.PROCEDURE_RETIRE):
             return self._procedure_change(event), None
         if event.type in (events.TEMPLATE_UPDATE, events.TEMPLATE_RETIRE):
@@ -305,14 +323,11 @@ class Executive:
         catalog = self.catalog
         if event.type == events.PROCEDURE_UPDATE:
             update = event.data_as(ProcedureUpdate)
-            known = catalog.procedures.get(update.procedure_id)
-            if known is not None and known.version > update.version:
-                return None
             catalog.procedures[update.procedure_id] = Procedure.from_update(update)
             return update.procedure_id
         retire = event.data_as(ProcedureRetire)
         known = catalog.procedures.get(retire.procedure_id)
-        if known is None or known.version > retire.version:
+        if known is None:
             return None
         known.retired = True
         return retire.procedure_id
@@ -321,16 +336,13 @@ class Executive:
         catalog = self.catalog
         if event.type == events.TEMPLATE_UPDATE:
             document = event.data_as(TemplateUpdate)
-            template = catalog.templates.get(document.contact_type)
-            if template is not None and template.version > document.version:
-                return None
             catalog.templates[document.contact_type] = Template(
                 document.contact_type, document.version, document
             )
             return document.contact_type
         retire = event.data_as(TemplateRetire)
         template = catalog.templates.get(retire.contact_type)
-        if template is None or template.version > retire.version:
+        if template is None:
             return None
         template.retired = True
         return retire.contact_type
