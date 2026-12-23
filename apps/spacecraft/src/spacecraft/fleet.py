@@ -304,9 +304,10 @@ class Fleet:
             )
         # event.reason is a code (logging.md §2): the vehicle's own checks give one; a
         # reject-command fault's reason is free text from whoever posted it (#47).
-        reason, details = ack.reason, {"command": telecommand.command}
+        reason = ack.reason
+        details: dict[str, Any] = {"command": telecommand.command}
         if rejection is not None:
-            reason, details = REJECTED_BY_FAULT, {**details, "reason": ack.reason}
+            reason, details["reason"] = REJECTED_BY_FAULT, ack.reason
         log.info(
             "Telecommand received",
             extra={
