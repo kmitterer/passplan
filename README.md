@@ -87,6 +87,8 @@ listens on 8080.
 | `GET /metrics` | Prometheus metrics, including `http_requests_total` and `http_request_duration_seconds` by route template |
 | `GET /v1/clock` | The shared simulated time: `sim_time`, `speed`, `paused`, `clock_version` |
 | `PUT /v1/clock` | sim-clock only: change `speed` (0 < speed ≤ 30) and/or `paused`. Returns the new anchor, which takes effect in every application at its `wall_anchor`, 250 ms (real) later. Accepts an `Idempotency-Key` header |
+| `POST /v1/scenario/faults` | sim-clock only: add a scripted fault `{at, target, fault}` (`target` `command-control`, `ground` or `spacecraft`; `fault` a design.md §6.7 body). 201 with the entry; kept in Redis. Accepts an `Idempotency-Key` header |
+| `GET /v1/scenario/faults` | sim-clock only: `{"faults": [{index, source, at, target, fault, state, posted_at}]}`; `state` is `pending`, `posted` or `rejected` (the target answered 4xx) |
 
 Each application's full HTTP contract is in `api/<app>.openapi.json`. passplan-administrator
 adds (design.md §2.3):
@@ -139,6 +141,7 @@ the host against the Compose stack's host ports.
 | `REDIS_HOST` / `REDIS_PORT` | `127.0.0.1` / `16379` | all | Redis |
 | `REDIS_USERNAME` | the application name | all | Redis ACL user |
 | `REDIS_PASSWORD` | none | all | Redis password (secret) |
+| `REDIS_PASSWORD_INSPECTOR` | empty (user off) | Compose `redis` | Password of the read-only `inspector` user: `SCAN`, `TYPE`, `PTTL`, `TTL`, `EXISTS` and `DBSIZE` on every key, nothing else (tests: TC-59) |
 | `POSTGRES_HOST` / `POSTGRES_PORT` | `127.0.0.1` / `15432` | executive, administrator | PostgreSQL |
 | `POSTGRES_DB` / `POSTGRES_USER` | `passplan_executive` or `passplan_administrator` | executive, administrator | Own database and role |
 | `POSTGRES_PASSWORD` | none | executive, administrator | Database password (secret) |
@@ -149,7 +152,9 @@ the host against the Compose stack's host ports.
 | `SCENARIO` | `default` | sim-clock, mission-planning, spacecraft | Scenario file `content/scenarios/<name>.yaml` |
 | `LOADS_DIR` | `data/loads` | mission-planning (writes), command-control (reads) | Load files `<scid>/<date>.json`; `/data/loads` in Compose. `LOAD_SPC` only reads files inside it |
 | `ADMINISTRATOR_URL` | `http://127.0.0.1:8102` | command-control, ui | passplan-administrator: procedure scripts (command-control), dynamic-list edits (ui); `http://passplan-administrator:8080` in Compose |
-| `COMMAND_CONTROL_URL` | `http://127.0.0.1:8105` | executive | command-control, to reconcile executions at startup; `http://command-control:8080` in Compose |
+| `COMMAND_CONTROL_URL` | `http://127.0.0.1:8105` | executive, sim-clock | command-control: to reconcile executions at startup (executive), to post scripted faults (sim-clock); `http://command-control:8080` in Compose |
+| `GROUND_URL` | `http://127.0.0.1:8106` | sim-clock | ground, to post scripted faults; `http://ground:8080` in Compose |
+| `SPACECRAFT_URL` | `http://127.0.0.1:8107` | sim-clock | spacecraft, to post scripted faults; `http://spacecraft:8080` in Compose |
 | `EXECUTIVE_URL` | `http://127.0.0.1:8101` | ui | passplan-executive's API: screens at start-up, history, forecasts, spacecraft modes and operator requests; `http://passplan-executive:8080` in Compose |
 | `FAULTS_ENABLED` | unset | executive | `true` adds `POST /v1/faults` (`hold-outbox`, `release-outbox`, TC-45); Compose sets it |
 
@@ -190,6 +195,12 @@ Content files are mounted from the repository and read while the demo runs:
   antenna turnaround) and the visibilities file. mission-planning publishes every
   spacecraft's schedule at the start, and every day at `daily_at` the schedule to the end of
   the next day, that day's load file in `data/loads/` and its `spc-load` activity.
+- The scenario's `faults:` list holds scripted faults, `{at, target, fault}`: sim-clock posts
+  each `fault` to the target emulator's `POST /v1/faults` once simulated time reaches `at`,
+  once (posted entries are remembered in Redis), retrying with backoff until the target
+  answers; a 4xx answer is logged as an error (`fault-rejected`) and not retried. The default
+  scenario has none, so the demo runs clean; `POST /v1/scenario/faults` adds entries while it
+  runs (design.md §6.8).
 - `content/scenarios/default/visibilities.csv` is generated:
   `python tools/scenario/make_visibilities.py > content/scenarios/default/visibilities.csv`
   (fixed seed, so the same file every time; a test checks it).
@@ -218,7 +229,7 @@ and `ctx.log(text)` are not (design.md §6.3). The scripts run inside command-co
 (ADR 0012).
 
 To reach the daily cycle quickly, speed the clock up:
-`curl -X PUT -H "Content-Type: application/json" -d '{"speed":60}' http://127.0.0.1:8103/v1/clock`.
+`curl -X PUT -H "Content-Type: application/json" -d '{"speed":30}' http://127.0.0.1:8103/v1/clock`.
 
 ## Layout
 

@@ -50,6 +50,7 @@ LABELS = {
     "execution_id",
     "procedure_id",
     "prompt_id",
+    "approval_id",  # logging.md §2 (b638f44)
     "cloudevent_id",
     "cloudevent_type",
     "topic",

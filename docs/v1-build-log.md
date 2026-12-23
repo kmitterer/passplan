@@ -60,6 +60,9 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | D-41 | 8 | #37 (BD-109): the event catalog lists the request/notice pairs `contact.hold`, `contact.resume` and `task.prompt` (§2.5); no rename. BD-110: a new `abstract part def Application`, specialized by all eight application part defs, is the subject of a new `PlatformRequirement`; REQ-901 to REQ-905 are re-typed to it with the same IDs and text. TC-53 to TC-56 are unchanged; they still run against passplan-executive; every application gets the endpoints and the log format from `libs/service-kit`, whose unit tests carry REQ-901 to REQ-905 (owner may widen the TCs later) | structure.sysml, requirements.sysml, event-catalog.md §2.5 |
 | D-42 | 8 | #31: three sequences added to behavior.sysml and sequences.md (17 to 19). SpcLoadAtRisk shows the REQ-012 path (failed in the last contact, alert and contact request, uploaded in the new contact) with the BD-107 "not active" alert as an option; MissedOrShortContact uses `drop-early` and names `no-link` in the text; RestartReconciliation traces to REQ-062 and CAP-11, not to an OS (no CONOPS scenario covers a restart), so use-cases.md doesn't list it. No new TCs: TC-18 to TC-20, TC-66, TC-31, TC-32 and TC-44 cover them | behavior.sysml, sequences.md |
 | D-43 | 8 | #28 (BD-106), points settled the simple way. (1) Subject: REQ-065 `contactIdentity` is an interface requirement on Mission Planning (new `MissionPlanningRequirement`, numbered with passplan-executive's like REQ-064); passplan-executive adds no check of its own: a `contact-schedule.update` whose `contact_id` doesn't match fails contract validation and is skipped with `event-rejected`, as any invalid event (§2.4), so no new alert. (2) Determinism: the emulator derives the ID as `c-` + the first 16 hex characters of SHA-256 over `<scenario>\|<scid>\|<site>\|<visibility AOS, RFC 3339 with Z and milliseconds>`; a collision within a scenario stops mission-planning at start-up with a scenario error. (3) Moved vs new: the ID belongs to the pass and is assigned once; a later schedule that changes AOS, LOS, antenna or type keeps it (updated in place, REQ-003); passplan-executive never infers identity from times. The emulator plans once, so it never needs to re-derive. (4) Activity IDs `act-<scid>-<nnnn>` stay: they number the scenario file's extra activities, which no replan changes, and `spc-load-<scid>-<date>` is already an identity. (5) Case: lowercase `c-`. No data migration: deploying needs `make clean`, since old `C-` IDs in PostgreSQL, Redis and the compacted and retained topics would fail validation | requirements.sysml REQ-003, REQ-065; structure.sysml `ContactSchedule`; design.md §2.4, §6.1, §6.9 |
+| D-44 | 7 | `set-telemetry` keeps its increment 3 answer, 200 with `{scid, values{}}`; every other fault kind answers 202 `{fault_id, kind}`. sim-clock's scenario runner counts any 2xx as posted | design.md §6.7, §6.8 |
+| D-45 | 7 | command-control's frame grace (#52): none when no frame for the SCID has arrived in the last 1 s real; otherwise at most min(0.3 s real, 1.5 s simulated). A timeout with no link then ends on time, and one with frames flowing ends at most 1.5 s simulated late at any speed | apps/command-control runner.py |
+| D-46 | 7 | #44 (0.3 to 0.4 s event-loop stalls in passplan-executive) stays open in v1.5: no stall occurred in about 6 h of increment 7 testing. `event-loop-lag` now logs `gc_ms`, `gc_generation` and `throttled_ms`, so the next one shows whether garbage collection or CPU throttling causes it | #44 |
 
 ## Test case corrections
 
@@ -85,6 +88,14 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | TC-03 | Adds a step: the first contact leaves the schedule and the rejected second one is accepted again | REQ-009's re-check (BD-105, D-39) |
 | TC-67 | Added: contact IDs `c-<16 hex>`, unique, stable across schedule versions and runs; a schedule with an old-form ID is skipped | REQ-065 (BD-106, D-43) |
 | TC-08, spacecraft spec (test) | Use the tests' own `zz-test-` SCIDs, or a date not on board | From increment 6, scenario spacecraft run real contacts and daily SPC loads, so tests collided with them |
+| TC-11, TC-50 and the clock, command-control, ground and UI specs (tests) | Speeds capped at 10x (D-34): TC-11's 30x case dropped and its cycle is 10/4/6/8; TC-50 runs at 1x and 10x and PUTs 30 while paused; budgets scaled to the cap | The owner's demo runs at 1x |
+| TC-49 (test) | Checks total CPU use against 4 cores, not the sum of the limits | design.md §10.1, D-25: limits are caps |
+| TC-44 (test) | A contact time that passed while passplan-executive was down is checked against the restart time, not the first ready `/readyz` | The executive applies passed times during start-up, up to 2 s before its first ready check |
+| TC-47, TC-59 (tests) | The inspector's password and the keys to delete are sent to redis-cli as bytes | On Windows, text mode added a CR: Redis answered WRONGPASS and the deletes did nothing |
+| TC-52 (test) | The injector accepts set-telemetry's 200 `{scid, values{}}` | D-44 |
+| TC-56 (test) | `approval_id` added to the allowed labels | logging.md §2 lists it since increment 6 |
+| TC-59 (test) | Keys that expired between SCAN and TYPE are left out | Listing about 5,700 keys takes minutes on an aged stack |
+| TC-47 (test) | The keys to delete are listed with one SCAN, without asking each key's type | Asking each one took minutes at 10x, so the contacts ended while the executive was stopped |
 
 ## Increment 6 results and open points (2026-12-22)
 
@@ -92,3 +103,16 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 - #40 (Redis connections) fixed: passplan-ui held 2 to 8 connections over about 2.5 h, where it used to reach 100.
 - **Open, sev-2:** on a stack about 2.5 h old, passplan-ui fell behind: new contacts showed about 9 s late and `/upcoming` stayed empty (5 of 10 UI tests failed). passplan-ui was at about 98 % of its 1-CPU cap. Each spacecraft event re-reads all of `/v1/spacecraft` and writes 2 Redis calls per spacecraft; the tests had grown the fleet to 142 (130 `zz-test-`). The demo's fleet is the scenario's only, so it is less exposed, but this is first in the UI work.
 - Not run after the fixes: reruns of TC-33, TC-41 and the watchdog test, and a full second run on an aged stack.
+
+## Increment 7 results (2026-12-23)
+
+- Built: #46 (scripted scenario faults, hardening), #45 (passplan-ui writes only changed statuses, in one pipeline, paced at 0.5 s; `apply-lagging` warning), #47 (`command-rejected`), #48 (`event-rejected`, `invalid-payload`), #44 diagnostics, #49 (slow tests marked), #52 (D-45).
+- Verified on a clean default stack at 10x or below (D-34):
+  - not destructive, slow tests included: 258 passed, 8 failed (3 h 09 min);
+  - destructive: 32 passed, 2 failed (57 min);
+  - the quick run again on the same stack: 241 passed, 6 failed (59 min).
+  - Every failure was #52 (7 tests) or a test bug (TC-47, TC-56, TC-59, fixed above). After the #52 fix the 7 tests, TC-51 and TC-62 all passed on a clean stack.
+- Increment 6's open reruns pass: TC-33, TC-41 and the watchdog test.
+- #45: on a stack about 1 h old after a full quick run, passplan-ui's pages answered in 13 to 73 ms, it used 11.5 % CPU and 7 Redis connections, and logged no lag after start-up. Total use about 96 % of 400 %.
+- Measured times: full verification about 4 h 06 min; the quick run 59 min (about 75 min with the quick destructive tests).
+- Open: #44 (D-46).

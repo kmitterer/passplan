@@ -490,13 +490,30 @@ class RedisKey:
 
 
 def redis_keys() -> list[RedisKey]:
-    """Every key in Redis now, with its type and PTTL, listed by `inspector`."""
+    """Every key in Redis now, with its type and PTTL, listed by `inspector`. A key that SCAN
+    listed but that was gone by the time TYPE and PTTL were asked (type `none`, PTTL -2:
+    deleted or expired meanwhile; listing thousands of keys takes minutes) is left out: it no
+    longer exists, so there is nothing to check."""
     out = []
     for line in as_inspector().splitlines():
         parts = line.split("\t")
         if len(parts) == 3 and parts[2].lstrip("-").isdigit():
+            if parts[1] == "none" and parts[2] == "-2":
+                continue
             out.append(RedisKey(parts[0], parts[1], int(parts[2])))
     return out
+
+
+def key_names(prefix: str) -> list[str]:
+    """The names of the keys that start with `prefix`, listed by `inspector` with one SCAN
+    (seconds, where `redis_keys`, which asks each key's type and PTTL, takes minutes on a
+    stack with thousands of keys)."""
+    lines = [
+        line for line in as_inspector("--scan", "--pattern", f"{prefix}*").splitlines() if line
+    ]
+    other = [line for line in lines if not line.startswith(prefix)]
+    assert not other, f"listing keys as {INSPECTOR}: {other[0][:200]!r}"
+    return sorted(set(lines))
 
 
 def as_app(app: str, *args: str, keys: list[str] | None = None) -> str:

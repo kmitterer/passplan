@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import logging
 import random
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +18,7 @@ from redis.asyncio import BlockingConnectionPool
 from service_kit import actions, kafka, redis_keys
 from service_kit.backoff import backoff_delays, retry_with_backoff
 from service_kit.clock import clock_follower
-from service_kit.loop_lag import watch_loop_lag
+from service_kit.loop_lag import throttled_s, watch_loop_lag
 from service_kit.redis_store import MAX_CONNECTIONS, POOL_TIMEOUT_S, RedisStore
 from service_kit.settings import RedisSettings, Settings
 from simclock import ManualWallClock, SimClock
@@ -276,6 +278,43 @@ async def test_loop_lag_is_logged_when_the_loop_was_blocked(
     assert len(lags) == 1
     assert lags[0].levelno == logging.WARNING
     assert getattr(lags[0], "event.duration") > 0.09e9
+    assert lags[0].details["gc_ms"] >= 0  # type: ignore[attr-defined]
+
+
+async def test_loop_lag_says_how_much_of_it_was_garbage_collection(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#44: a full collection during the late wake shows in details.gc_ms."""
+    caplog.set_level(logging.WARNING, logger="service_kit.loop_lag")
+    task = asyncio.create_task(watch_loop_lag(interval_s=0.01, threshold_s=0.1))
+    await asyncio.sleep(0.05)
+    garbage = [[n] for n in range(300_000)]
+    collect_s = 0.0
+    while collect_s < 0.15:  # hold the loop in the collector for at least 0.15 s
+        began = time.perf_counter()
+        gc.collect()
+        collect_s += time.perf_counter() - began
+    del garbage
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    lags = [r for r in caplog.records if getattr(r, "event.action", None) == actions.EVENT_LOOP_LAG]
+    assert len(lags) == 1
+    assert lags[0].details["gc_ms"] >= 140  # type: ignore[attr-defined]
+    assert lags[0].details["gc_generation"] == 2  # type: ignore[attr-defined]
+    assert gc.callbacks == [] or all(  # the monitor removed its callback
+        type(c).__name__ != "GcMeter" for c in gc.callbacks
+    )
+
+
+def test_throttling_is_read_from_cgroup_v2_or_v1(tmp_path: Path) -> None:
+    v2, v1 = tmp_path / "v2.stat", tmp_path / "v1.stat"
+    v2.write_text("usage_usec 10\nnr_throttled 3\nthrottled_usec 250000\n")
+    v1.write_text("nr_periods 9\nnr_throttled 3\nthrottled_time 500000000\n")
+    assert throttled_s((tmp_path / "none", v2)) == 0.25
+    assert throttled_s((v1,)) == 0.5
+    assert throttled_s((tmp_path / "none",)) is None
 
 
 async def test_redis_connections_come_from_a_bounded_blocking_pool() -> None:

@@ -24,6 +24,11 @@ APP_RULES='-@all +@read +@write +@keyspace +@transaction +@connection +@hash +@s
              mission-planning command-control ground spacecraft; do
     echo "user $app on #$(hash "$(password_of "$app")") resetkeys ~$app:* resetchannels $APP_RULES"
   done
+  # Read-only "inspector" for tests and operators (TC-59, design.md §6.8): lists every key,
+  # its type and TTL, never a value; nothing else. Off unless REDIS_PASSWORD_INSPECTOR is set.
+  if [ -n "${REDIS_PASSWORD_INSPECTOR:-}" ]; then
+    echo "user inspector on #$(hash "$REDIS_PASSWORD_INSPECTOR") resetkeys ~* resetchannels -@all +scan +type +pttl +ttl +exists +dbsize"
+  fi
 } >"$ACL"
 
 exec redis-server \

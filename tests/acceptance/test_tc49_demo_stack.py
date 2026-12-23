@@ -77,8 +77,9 @@ def test_tc49_one_command_brings_up_a_healthy_stack(report: list[str]) -> None:
 def test_tc49_memory_cpu_and_image_sizes(stack_ready: None, report: list[str]) -> None:
     """design.md §6.8: each container's peak memory and image size are reported against
     §10.1's targets (128 MiB per emulator, 3 GiB for the demo); the test fails only above the
-    4-core and 8 GiB totals: the measured memory (peaks added up), the measured CPU, and the
-    sum of the CPU limits (§10.1: "CPU limits add up to at most 4 cores")."""
+    4-core and 8 GiB totals: the measured memory (peaks added up) and the measured CPU. The
+    limits are reported for information only (§10.1, D-25: CPU limits are caps, not a
+    budget)."""
     states = compose.ps()
     running = {s: st for s, st in states.items() if st.state == "running"}
     by_name = {st.name: s for s, st in running.items()}
@@ -132,8 +133,8 @@ def test_tc49_memory_cpu_and_image_sizes(stack_ready: None, report: list[str]) -
         problems.append(f"total memory {total_mem / MIB:.0f} MiB > {LAPTOP_MEMORY // MIB} MiB")
     if total_cpu > LAPTOP_CORES * 100:
         problems.append(f"total CPU {total_cpu:.0f}% > {LAPTOP_CORES * 100}%")
-    if limit_cpu > LAPTOP_CORES:
-        problems.append(f"CPU limits add up to {limit_cpu:.2f} cores > {LAPTOP_CORES}")
+    # design.md §10.1, D-25: CPU limits are caps against a runaway container, not a budget
+    # that adds up to 4 cores; their sum is reported above, for information only.
     assert not problems, "\n".join(problems)
 
 

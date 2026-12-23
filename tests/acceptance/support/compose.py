@@ -29,6 +29,10 @@ def _base() -> list[str]:
     return cmd
 
 
+def _text(data: bytes | None) -> str:
+    return (data or b"").decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+
 def run(
     *args: str,
     timeout: float = 120.0,
@@ -40,16 +44,18 @@ def run(
     to this process's environment for Compose's variable substitution). The command line
     is safe to show; the output may not be (for example `config`), so it is never put in an
     exception message."""
-    proc = subprocess.run(
+    # Bytes, not text mode: on Windows text mode turns every "\n" written to stdin into
+    # "\r\n", so a password or key read in the container would end in a CR.
+    raw = subprocess.run(
         [*_base(), *args],
         env=None if env is None else {**os.environ, **env},
-        input=input_text,
+        input=None if input_text is None else input_text.encode("utf-8"),
         capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
         timeout=timeout,
         check=False,
+    )
+    proc = subprocess.CompletedProcess(
+        raw.args, raw.returncode, _text(raw.stdout), _text(raw.stderr)
     )
     if check and proc.returncode != 0:
         raise ComposeError(
