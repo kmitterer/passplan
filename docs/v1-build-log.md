@@ -117,3 +117,29 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 - #45: on a stack about 1 h old after a full quick run, passplan-ui's pages answered in 13 to 73 ms, it used 11.5 % CPU and 7 Redis connections, and logged no lag after start-up. Total use about 96 % of 400 %.
 - Measured times: full verification about 4 h 06 min; the quick run 59 min (about 75 min with the quick destructive tests).
 - Open: #44 (D-46).
+
+## Increment 8 results (2026-12-23)
+
+- Built: #28 (contact IDs, D-43), #29 (D-39), #30 (D-35, D-36), #31 (D-42), #35 (D-37), #36 (D-38, migration 0007), #37 (D-40, D-41). Merged with increment 7: one `event-rejected` implementation in service-kit's consumer; the #36 status re-reads use increment 7's pacing.
+- Verified on a clean default stack at 10x or below, after increment 7's full run (so the slow suite wasn't repeated):
+  - quick not-destructive run: 257 passed, 1 failed (a test fault, fixed and rerun: passed), 1 skipped (69 min);
+  - TC-66 and TC-18: passed (20 min);
+  - quick destructive tests: 23 passed (11 min);
+  - TC-67 last, two clean starts with identical contact IDs (24 schedules, 316 contacts): passed (7 min).
+- TC-02, TC-03, TC-18, TC-65, TC-66, TC-67 and the #29, #30, #35 and #28 tests all pass. No product bugs.
+- lint, typecheck, 1155 unit tests, coverage-check and model-validate pass.
+
+## Morning report (2026-12-23)
+
+**Done overnight:** increments 7 (#53) and 8 merged into `development`; the #45 fix (passplan-ui keeps up with a large fleet) merged into `demo` as its only change (`dd3538f`, 6 of 6 UI tests on the stack). `main` untouched. The stack is down and clean.
+
+**For the owner to review:**
+- Decisions D-34 to D-46, above all D-36 (retry refused while paused: a behavior change), D-39 (a rejected contact comes back, an accepted one never flips), D-41 (should TC-53 to TC-56 cover every application?) and D-43 (contact identity; a deploy needs `make clean`).
+- Test cases: TC-65 to TC-67 added; TC-02, TC-03, TC-18 and TC-65 changed; the test-only corrections in the table above.
+
+**Open:** #44 (executive stalls, D-46) and the rest of milestone `v1.5`; #39 (v2).
+
+**Demo (the `demo` branch, at 1x):**
+- `demo` is increment 6 plus #45: no `REDIS_PASSWORD_INSPECTOR` needed and no `make clean` for contact IDs. Both are needed only once `development` is deployed.
+- The visibilities in `content/` end at 2027-01-06T23:59.
+- Faults by hand: `POST http://127.0.0.1:8105/v1/faults` on command-control with `{"kind": "fail-step", "scid", "procedure_id", "step"}` or `{"kind": "prompt", "scid", "procedure_id", "step", "text"}`; the next execution of that procedure for that spacecraft fails or prompts at that step (design.md §6.7).
