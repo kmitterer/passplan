@@ -1610,6 +1610,54 @@ def test_contact_stop_completes_a_retrying_task(
     assert len(sim.of(events.TASK_CANCEL)) == 1  # the retry's; none more at the stop
 
 
+@pytest.mark.req("REQ-040")
+@pytest.mark.req("REQ-042")
+def test_a_retry_while_paused_is_refused_and_a_cancel_answer_still_accepted(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    task = prompting(sim, "tx-on", AOS + timedelta(seconds=35))
+    sim.request(lambda ctx: operator_requests.pause(ctx, LEAD))
+    code = refused(sim, lambda ctx: operator_requests.respond(ctx, "P-1", "retry", OPERATOR))
+    assert code == "paused"  # D-36: retryChecksPass needs the spacecraft operating
+    assert (task.state, task.prompt_open) == ("running.prompting", True)
+    sim.request(lambda ctx: operator_requests.respond(ctx, "P-1", "cancel", OPERATOR))
+    assert task.state == "cancelling.waiting"
+
+
+@pytest.mark.req("REQ-040")
+@pytest.mark.req("REQ-042")
+def test_a_retry_accepted_before_a_pause_completes_cancelled_at_the_finish(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    task = prompting(sim, "tx-on", AOS + timedelta(seconds=35))
+    sim.deaf.add("tx-on")
+    sim.request(lambda ctx: operator_requests.respond(ctx, "P-1", "retry", OPERATOR))
+    assert task.state == "retrying.waiting"
+    sim.request(lambda ctx: operator_requests.pause(ctx, LEAD))
+    executes = len(sim.of(events.TASK_EXECUTE))
+    finish = TaskFinish(**_base(task), result="cancelled", step=1, message="cancelled")
+    sim._apply(lambda fx: engine.on_finish(sim.ctx(fx), finish))
+    assert task.state == "complete.cancelled"  # retryTooLate
+    assert task.reason == "retry refused: spacecraft 101 is paused"
+    assert len(task.executions) == 1
+    assert len(sim.of(events.TASK_EXECUTE)) == executes
+
+
+@pytest.mark.req("REQ-043")
+def test_a_hold_does_not_stop_a_retry(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    task = prompting(sim, "tx-on", AOS + timedelta(seconds=35))
+    sim.request(lambda ctx: operator_requests.hold(ctx, CID, OPERATOR))
+    sim.request(lambda ctx: operator_requests.respond(ctx, "P-1", "retry", OPERATOR))
+    sim.hang.discard("tx-on")
+    sim.run(AOS + timedelta(seconds=37))
+    assert len(task.executions) == 2  # retryConfirmed while held
+
+
 # ---------------------------------------------------------------- approvals (§4.5)
 
 

@@ -54,6 +54,15 @@ def all_of(*checks: Guard) -> Guard:
     return check
 
 
+def not_(inner: Guard) -> Guard:
+    """The guard ``not (...)``."""
+
+    def check(guards: Mapping[str, Any]) -> bool:
+        return not inner(guards)
+
+    return check
+
+
 @dataclass(frozen=True)
 class Transition:
     name: str
@@ -168,22 +177,38 @@ TEMPLATE_ACTIVITY = Table(
     "TemplateActivityStates",
     initial="planned",
     transitions=(
-        T("due", "planned", "ActivityDue", "executing", flag("checksPass"), "checksPass"),
+        T(
+            "due",
+            "planned",
+            "ActivityDue",
+            "executing",
+            all_of(
+                flag("spacecraftOperating"),
+                flag("contactAutomated"),
+                flag("approved"),
+                flag("checksPass"),
+            ),
+            "spacecraftOperating and contactAutomated and approved and checksPass",
+        ),
         T(
             "dueFailsChecks",
             "planned",
             "ActivityDue",
             "complete.cancelled",
-            flag("checksPass", False),
-            "not checksPass",
+            all_of(
+                flag("spacecraftOperating"),
+                flag("contactAutomated"),
+                not_(all_of(flag("approved"), flag("checksPass"))),
+            ),
+            "spacecraftOperating and contactAutomated and not (approved and checksPass)",
         ),
         T(
             "operatorStart",
             "planned",
             "ActivityStartCommand",
             "executing",
-            flag("checksPass"),
-            "checksPass",
+            all_of(flag("spacecraftOperating"), flag("approved"), flag("checksPass")),
+            "spacecraftOperating and approved and checksPass",
         ),
         T("operatorCancel", "planned", "CancelCommand", "complete.cancelled"),
         # The approval deadline is absolute: no hold or pause guard (D-27, REQ-023).
@@ -357,8 +382,27 @@ DYNAMIC_ACTIVITY = Table(
     "DynamicActivityStates",
     initial="listed",
     transitions=(
-        T("select", "listed", "ActivitySelect", "executing"),
-        T("operatorStart", "listed", "ActivityStartCommand", "executing"),
+        T(
+            "select",
+            "listed",
+            "ActivitySelect",
+            "executing",
+            all_of(
+                flag("spacecraftOperating"),
+                flag("contactAutomated"),
+                flag("listAutomated"),
+                flag("approved"),
+            ),
+            "spacecraftOperating and contactAutomated and listAutomated and approved",
+        ),
+        T(
+            "operatorStart",
+            "listed",
+            "ActivityStartCommand",
+            "executing",
+            all_of(flag("spacecraftOperating"), flag("approved")),
+            "spacecraftOperating and approved",
+        ),
         T("removeListed", "listed", "ActivityDelist", "removed"),
         T("removeWhileExecuting", "executing", "ActivityDelist", "executing"),
         T("passed", "executing", "TaskComplete", "removed", result_is("pass")),

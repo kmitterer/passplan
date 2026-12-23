@@ -912,6 +912,27 @@ def _checks(  # noqa: PLR0911 - one return per check, in order
     return None
 
 
+def approved(start: _Start) -> bool:
+    """The model's guard ``approved``: not hazardous, or granted for this contact."""
+    return not start.hazardous or start.approval == "granted"
+
+
+def activity_guards(
+    ctx: Ctx, contact: ContactExecution, is_approved: bool, checks_pass: bool
+) -> dict[str, bool]:
+    """The guards of ``TemplateActivityStates`` and ``DynamicActivityStates`` (#30):
+    ``spacecraftOperating``, ``contactAutomated``, ``listAutomated``, ``approved`` and
+    ``checksPass``. The checks test the approval first, so ``checksPass`` is false whenever
+    ``approved`` is; the guards give the same answer either way."""
+    return {
+        "spacecraftOperating": not ctx.sc.paused,
+        "contactAutomated": not contact.held,
+        "listAutomated": ctx.sc.dynamic_list_mode == "automated",
+        "approved": is_approved,
+        "checksPass": checks_pass,
+    }
+
+
 def template_start(activity: Activity) -> _Start:
     return _Start(
         activity.scope,
@@ -963,7 +984,10 @@ def checks(
 
 def retry_checks(ctx: Ctx, contact: ContactExecution, task: Task) -> Refusal | None:
     """The pre-start checks for a retry of ``task`` (BD-85): its own execution doesn't
-    count as another one commanding; a granted approval still holds."""
+    count as another one commanding; a granted approval still holds. A paused spacecraft
+    starts no new execution, a retry included (REQ-040, D-36); a hold doesn't count."""
+    if ctx.sc.paused:
+        return Refusal(codes.PAUSED, f"spacecraft {ctx.sc.scid} is paused")
     procedure = ctx.catalog.procedure(task.procedure_id)
     if procedure is None:
         return Refusal(codes.ACTIVITY_INVALID, f"procedure {task.procedure_id} doesn't exist")
@@ -1045,8 +1069,9 @@ def _try_template(ctx: Ctx, contact: ContactExecution, activity: Activity) -> bo
         _held_up(ctx, contact)
         return False
     ctx.touch(contact)
+    guards = activity_guards(ctx, contact, approved(template_start(activity)), outcome is None)
     if outcome is not None:
-        fired = m.TEMPLATE_ACTIVITY.fire(activity.state, "ActivityDue", checksPass=False)
+        fired = m.TEMPLATE_ACTIVITY.fire(activity.state, "ActivityDue", **guards)
         activity.state = fired[1]
         activity.result, activity.reason = "cancelled", outcome.text
         _info(
@@ -1056,7 +1081,7 @@ def _try_template(ctx: Ctx, contact: ContactExecution, activity: Activity) -> bo
             reason=outcome.text,
         )
         return True
-    activity.state = m.TEMPLATE_ACTIVITY.fire(activity.state, "ActivityDue", checksPass=True)[1]
+    activity.state = m.TEMPLATE_ACTIVITY.fire(activity.state, "ActivityDue", **guards)[1]
     start_template(ctx, contact, activity)
     return True
 
@@ -1104,7 +1129,8 @@ def _try_dynamic(ctx: Ctx, contact: ContactExecution) -> bool:
                     reason=outcome.text,
                 )
             continue
-        activity.state = m.DYNAMIC_ACTIVITY.fire(activity.state, "ActivitySelect")[1]
+        guards = activity_guards(ctx, contact, True, True)  # approved: the checks passed
+        activity.state = m.DYNAMIC_ACTIVITY.fire(activity.state, "ActivitySelect", **guards)[1]
         start_dynamic(ctx, contact, activity, procedure)
         return True
     return False
