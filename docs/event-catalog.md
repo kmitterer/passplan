@@ -39,7 +39,7 @@
 
 | Event | Producer | Consumers | Trigger | Payload (main fields) | Model item | Topic |
 |---|---|---|---|---|---|---|
-| `mission-planning.contact-schedule.update.v1` | mission-planning | passplan-executive, ground, passplan-ui | Daily schedule (BD-36), or a replan | scid, schedule_version, horizon, contacts[contact_id, antenna, aos, los, contact_type] | `ContactScheduleUpdate` | `mission-planning.contact-schedule.v1` |
+| `mission-planning.contact-schedule.update.v1` | mission-planning | passplan-executive, ground, passplan-ui | Daily schedule (BD-36), or a replan | scid, schedule_version, horizon, contacts[contact_id, antenna, aos, los, contact_type]; `contact_id` is `c-<16 lowercase hex>`, the same in every version (REQ-065) | `ContactScheduleUpdate` | `mission-planning.contact-schedule.v1` |
 | `mission-planning.activity.add.v1` | mission-planning | passplan-administrator | One activity to put at the end of a list, such as the daily `spc-load` (BD-36, BD-53) | scid, activity_id (idempotency key), procedure_id, arguments{}; the envelope's `time` is when it was added | `ActivityAdd` | `mission-planning.activity.v1` |
 | `passplan.activity.complete.v1` | passplan-executive | passplan-administrator, mission-planning | A dynamic activity's task passed (BD-72); sent once per activity | scid, activity_id, procedure_id, contact_id, task_id | `ActivityComplete` | `passplan.activity.v1` |
 | `passplan-administrator.activity.remove.v1` | passplan-administrator | mission-planning | An operator removed an activity from a dynamic list (BD-73) | scid, activity_id, procedure_id, actor, reason | `ActivityRemove` | `passplan-administrator.activity.v1` (BD-103) |

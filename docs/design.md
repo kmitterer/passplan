@@ -120,8 +120,10 @@ private; production would use OIDC at the edge and check token claims.
 ### 2.4 Field conventions
 
 - **IDs are strings**, letters, digits, `-`, `_` and `.`, at most 64 characters, everywhere,
-  SCIDs included (`"101"`). IDs a person reads come from the scenario or Mission Planning
-  (`C-101-0003` for a contact). IDs passplan generates (task, execution, prompt, approval,
+  SCIDs included (`"101"`). IDs a person reads come from the scenario or Mission Planning.
+  A **contact ID** is `c-<16 lowercase hex>` (`^c-[0-9a-f]{16}$`, e.g. `c-3f9a0c71d24be856`):
+  an identity assigned once by Mission Planning, not a position (REQ-065, BD-106, §6.9).
+  A `contact_id` of another form fails validation like any other bad field. IDs passplan generates (task, execution, prompt, approval,
   activities an operator adds) are UUIDs.
 - **Times** are RFC 3339 UTC with `Z` and milliseconds. They are **simulated** unless the
   field name starts with `wall_`.
@@ -651,8 +653,13 @@ faults: []                     # increment 7
 - **Scheduling** is deterministic. Visibilities are taken in order of AOS (then SCID). Each
   gets the first antenna at its site that is free with the turnaround time; a visibility
   that would overlap the same spacecraft's previous contact (LOS₁ > AOS₂) or finds no antenna
-  is left out. Contact IDs are `C-<scid>-<nnnn>`, numbered per spacecraft by AOS, and stay
-  the same in every later version. Numbers count scheduled contacts only, so they have no gaps.
+  is left out. **Contact IDs** (REQ-065, BD-106, increment 8) are `c-` and the first 16
+  hexadecimal characters of SHA-256 over `<scenario>|<scid>|<site>|<visibility AOS>` (UTF-8,
+  AOS in the §2.4 time format), worked out once when the scenario is planned and the same in
+  every later version. They don't depend on any other contact, so leaving one out or adding
+  one changes no other ID. Two visibilities giving the same ID in one scenario stop
+  mission-planning at start-up with a scenario error. (Up to increment 7 they were
+  `C-<scid>-<nnnn>`, numbered per spacecraft by AOS.)
 - **Daily cycle (BD-36):** at the scenario start, Mission Planning publishes for each
   spacecraft a schedule from the start to the end of that day. Every day at `daily_at` it
   publishes a schedule from then to the end of the next day, writes the next day's load file
@@ -1003,6 +1010,57 @@ bodies with an `at` time and the emulator's name; sim-clock's scenario runner po
   against §10.1's targets; it fails only above the 4-core and 8 GB totals.
 
 ---
+
+### 6.9 Contact identity: what changes (increment 8, REQ-065, BD-106)
+
+The rule is in REQ-065 and §2.4: a contact ID is `c-<16 lowercase hex>`, assigned once by
+Mission Planning, kept in every schedule version even when the contact's times, antenna or
+type change, never reused, and independent of any other contact. passplan-executive
+identifies a contact by its ID only (REQ-003): the same ID with new times is the same
+contact, updated in place; a new ID is a new contact. Activity IDs don't change:
+`act-<scid>-<nnnn>` numbers the scenario file's extra activities, which no replan changes,
+and `spc-load-<scid>-<yyyy-mm-dd>` names its load. Every place that changes:
+
+- **Contracts** (`libs/contracts`): add `ContactId = Annotated[str,
+  StringConstraints(pattern=r"^c-[0-9a-f]{16}$")]` in `fields.py` and use it for every
+  contact ID field: `schedule.py` (scheduled contact; load-file contact), `contacts.py`
+  (`contact_id` of the contact events, `overlapped_contact_id`, the contact-complete
+  payload), `forecast.py`, `lists.py`, `operations.py` (operator-action record, optional),
+  `rf.py` and `status.py`. Regenerate `api/*.openapi.json` (the `contact_id` fields and
+  path parameters of passplan-executive, ground and passplan-ui).
+- **mission-planning:** `planning.py` (module doc and `schedule()`): the derived ID
+  instead of the per-spacecraft counter, and the collision check. Load files carry the new
+  IDs (they copy the schedule's).
+- **passplan-executive:** no format dependency. `apply_schedule` and `_changed` already
+  match by `contact_id` only, which is the rule. Path parameter `{contact_id}` of the
+  operator API takes the new form.
+- **PostgreSQL:** no schema change (`contact_execution.contact_id` is text, unique with
+  `scid`). No data migration: old `C-` rows aren't converted.
+- **Redis:** key patterns are unchanged (`passplan-executive:contact:{contact_id}`,
+  `passplan-ui:contact:{contact_id}`, `ground:contact:{contact_id}`, …); only the values
+  of `{contact_id}` change.
+- **Topics:** no new topic or type; `contact_id` in `contact-schedule.update`,
+  `contact.*`, `task.execute`, `activity.complete`, `forecast.update`, the RF and ground
+  signal events and `operator-action.record` takes the new form. Old events on the
+  retained topics would fail validation.
+- **UI:** URLs `/upcoming/{contact_id}`, `/contacts/{contact_id}/hold`, `…/resume`,
+  `…/activities/{activity_id}/start` and `…/cancel`, element ids and SSE event names
+  `contact-{contact_id}` take the new form; nothing parses the ID.
+- **Docs:** this section, §2.4, §6.1, the event catalog's `contact-schedule.update` row,
+  and the label example in `logging.md`.
+- **Unit tests** with `C-…` fixtures: mission-planning `test_planning.py`,
+  `test_planner.py` (assert the numbering; rewrite for the derivation) and `test_faults.py`;
+  passplan-executive `test_engine.py`, `test_api_and_reconcile.py`,
+  `test_operator_api.py`; ground `test_ground.py`; contracts `test_contact_payloads.py`,
+  `test_contracts.py`, `test_payloads.py`, `test_task_payloads.py`,
+  `test_operator_payloads.py`, `test_forecast_and_watchdog_payloads.py`; service-kit
+  `test_logs.py` and `test_plumbing.py` (examples only; change them for consistency).
+- **Acceptance tests (the verifier's):** `support/planning.py` (`CONTACT_ID` regex),
+  `test_spec_mission_planning.py` (format check; the "consecutive, no gaps" check goes),
+  `support/rf.py` and `support/standins.py` (stand-in IDs) and
+  `test_spec_command_control_ctx.py` (a fixture); TC-67 is new.
+- **Deploying:** `make clean` before the first start of this version, because PostgreSQL,
+  Redis and the topics hold `C-` IDs.
 
 ## 7. passplan-ui (ADR 0011)
 

@@ -26,7 +26,7 @@ application → stdout (ECS JSON) → Filebeat → Elasticsearch → Kibana
   "event.outcome": "failure",
   "event.reason": "time-fit",
   "sim.time": "2026-12-22T03:14:10.000Z",
-  "labels": { "contact_id": "C-1042", "scid": "42", "activity_id": "A-7" }
+  "labels": { "contact_id": "c-3f9a0c71d24be856", "scid": "42", "activity_id": "A-7" }
 }
 ```
 
