@@ -24,7 +24,7 @@ from datetime import timedelta
 import pytest
 
 from support import executive as ex
-from support import kafka, names, rf, simtime
+from support import kafka, names, prompting, rf, simtime
 from support import operator as op
 
 pytestmark = [pytest.mark.spec("design §4.3")]
@@ -52,7 +52,8 @@ def test_spec_operator_start_while_paused_is_409_paused(
 ) -> None:
     """A paused spacecraft starts nothing new, an operator start included: 409 `paused` for
     a template activity and for a dynamic one inside its window; no `task.execute`; after the
-    resume the same template activity starts on request (the refusal changed nothing)."""
+    resume the dynamic one is selected and passes, then the template activity starts on
+    request (the refusals changed nothing)."""
     t = ex.add_template(
         ex_templates,
         "guardp",
@@ -85,6 +86,17 @@ def test_spec_operator_start_while_paused_is_409_paused(
             problems.append("a refused start was recorded")
         problems += op.ok_problems(op.unpause([s.scid]), "resume")
         selections.paused.discard(s.scid)
+        # Resumed inside the window, d1 is selected at once (one task at a time, REQ-032):
+        # wait until it completes before the operator starts tmpl.
+        d1_runs = seen.wait(
+            names.TASK_EXECUTE, EXECUTE_WITHIN_REAL_S, contact_execution_id=ce_id, activity_id=d1
+        )
+        if len(d1_runs) != 1:
+            problems.append(f"d1 after resume: {len(d1_runs)} task.execute, expected one")
+        else:
+            done = prompting.wait_complete(seen, str(d1_runs[0].data.get("task_id")))
+            if done is None or done.data.get("result") != "pass":
+                problems.append(f"d1 after resume: {None if done is None else done.data}")
         problems += op.ok_problems(op.start(c.contact_id, "tmpl"), "start tmpl after resume")
         seen.wait(
             names.TASK_EXECUTE,
