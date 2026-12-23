@@ -124,6 +124,8 @@ class SimClock:
             changed = self._changed
             anchor = self._in_effect()
             switch = self._until_switch()
+            if anchor is not None and anchor.paused and anchor.sim_at(self._wall.now()) >= target:
+                return  # paused at or after the target: it has come (a paused scenario start)
             if anchor is None or anchor.paused:
                 if switch is None:
                     await changed.wait()
