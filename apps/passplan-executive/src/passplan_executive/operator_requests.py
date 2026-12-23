@@ -293,13 +293,16 @@ def start_activity(ctx: Ctx, contact_id: str, activity_id: str, actor: Actor) ->
     refusal = engine.checks(ctx, contact, start)
     if refusal is not None:
         raise Refused(refusal.code, refusal.text)
+    # Every refusal is raised above, so the guards hold: operating, approved, checks pass.
+    guards = engine.activity_guards(ctx, contact, engine.approved(start), True)
     if template is not None:
-        fired = m.TEMPLATE_ACTIVITY.fire(template.state, "ActivityStartCommand", checksPass=True)
+        fired = m.TEMPLATE_ACTIVITY.fire(template.state, "ActivityStartCommand", **guards)
         template.state = fired[1]
         engine.start_template(ctx, contact, template)
     else:
         assert dynamic is not None
-        dynamic.state = m.DYNAMIC_ACTIVITY.fire(dynamic.state, "ActivityStartCommand")[1]
+        fired = m.DYNAMIC_ACTIVITY.fire(dynamic.state, "ActivityStartCommand", **guards)
+        dynamic.state = fired[1]
         engine.start_dynamic(ctx, contact, dynamic, procedure)
     ctx.touch(contact)
     started = contact.task_of_activity(activity_id)

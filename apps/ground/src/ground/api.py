@@ -6,7 +6,7 @@ import logging
 import uuid
 from typing import Annotated, Any, Literal, Self
 
-from contracts.fields import Id, Timestamp
+from contracts.fields import ContactId, Id, Timestamp
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field, model_validator
 from service_kit import actions
@@ -60,7 +60,7 @@ class Fault(RequestBody):
 
     kind: Literal["no-link", "drop-early", "late-aos", "clear"]
     scid: Id | None = None
-    contact_id: Id | None = None
+    contact_id: ContactId | None = None
     seconds_before_los: Seconds | None = None
     seconds: Seconds | None = None
 

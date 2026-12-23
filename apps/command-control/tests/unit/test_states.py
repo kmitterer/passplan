@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 from command_control.states import (
     TRANSITIONS,
@@ -21,18 +24,35 @@ def machine(status: Status) -> Machine:
     return Machine(status=status)
 
 
+MODEL = Path(__file__).resolve().parents[4] / "model" / "behavior.sysml"
+
+
 def test_table_has_the_models_transitions() -> None:
     assert [t.name for t in TRANSITIONS] == [
         "loaded",
         "unavailable",
         "cancelledEarly",
+        "interruptedRequested",
         "nextStep",
         "recover",
         "prompt",
+        "promptWithoutFailure",
         "lastStepVerified",
         "failed",
+        "endedEarly",
+        "tooManySteps",
+        "scriptError",
         "cancelledRunning",
+        "interruptedRunning",
     ]
+
+
+def test_table_matches_the_model() -> None:
+    text = MODEL.read_text(encoding="utf-8")
+    start = text.index("state def TaskExecutionStates {")
+    body = re.sub(r"/\*.*?\*/", "", text[start : text.index("state def ", start + 1)], flags=re.S)
+    found = re.findall(r"\btransition (\w+) first [\w.]+ accept (\w+)", body)
+    assert found == [(t.name, t.trigger.value) for t in TRANSITIONS]
 
 
 def test_loaded() -> None:
@@ -85,6 +105,39 @@ def test_failed(source: Status) -> None:
     assert m.status is Status.FAIL
 
 
+def test_interrupted_requested() -> None:
+    m = machine(Status.REQUESTED)
+    assert m.fire(Trigger.EXECUTOR_RESTART) == "interruptedRequested"
+    assert m.status is Status.FAIL
+
+
+def test_prompt_without_failure() -> None:
+    m = machine(Status.EXECUTING)
+    assert m.fire(Trigger.SCRIPT_PROMPT) == "promptWithoutFailure"
+    assert m.status is Status.PROMPTING
+
+
+@pytest.mark.parametrize(
+    ("trigger", "name"),
+    [
+        (Trigger.RUN_END, "endedEarly"),
+        (Trigger.STEP_OVERRUN, "tooManySteps"),
+        (Trigger.SCRIPT_ERROR, "scriptError"),
+    ],
+)
+def test_ends_of_a_run_that_fail(trigger: Trigger, name: str) -> None:
+    m = machine(Status.EXECUTING)
+    assert m.fire(trigger) == name
+    assert m.status is Status.FAIL
+
+
+@pytest.mark.parametrize("source", [Status.EXECUTING, Status.PROMPTING])
+def test_interrupted_running(source: Status) -> None:
+    m = machine(source)
+    assert m.fire(Trigger.EXECUTOR_RESTART) == "interruptedRunning"
+    assert m.status is Status.FAIL
+
+
 @pytest.mark.parametrize("source", [Status.EXECUTING, Status.PROMPTING])
 def test_cancelled_running(source: Status) -> None:
     m = machine(source)
@@ -102,6 +155,13 @@ def test_cancelled_running(source: Status) -> None:
         (Status.PROMPTING, Trigger.STEP_VERIFY, Guards()),  # nextStep is from executing only
         (Status.PROMPTING, Trigger.STEP_FAIL, RECOVERABLE),  # recover likewise
         (Status.PROMPTING, Trigger.STEP_FAIL, PROMPT),  # and prompt
+        # BD-104: these come from executing only
+        (Status.REQUESTED, Trigger.SCRIPT_PROMPT, Guards()),
+        (Status.PROMPTING, Trigger.SCRIPT_PROMPT, Guards()),
+        (Status.REQUESTED, Trigger.RUN_END, Guards()),
+        (Status.PROMPTING, Trigger.RUN_END, Guards()),
+        (Status.PROMPTING, Trigger.STEP_OVERRUN, Guards()),
+        (Status.PROMPTING, Trigger.SCRIPT_ERROR, Guards()),
         *[(final, t, Guards()) for final in (Status.PASS, Status.FAIL) for t in Trigger],
         *[(Status.CANCELLED, t, LAST) for t in Trigger],
     ],

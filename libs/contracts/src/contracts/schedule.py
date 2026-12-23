@@ -13,7 +13,7 @@ from datetime import date
 from pydantic import Field, model_validator
 
 from contracts.catalog import ContactType
-from contracts.fields import Id, Timestamp
+from contracts.fields import ContactId, Id, Timestamp
 from contracts.payload import Payload
 
 
@@ -33,7 +33,7 @@ class Horizon(Payload):
 class ScheduledContact(Payload):
     """One contact: Mission Planning's booking of an antenna over a visibility."""
 
-    contact_id: Id
+    contact_id: ContactId
     antenna: Id
     aos: Timestamp
     los: Timestamp
@@ -58,7 +58,7 @@ class ContactScheduleUpdate(Payload):
 class LoadContact(Payload):
     """A contact in a load file: the spacecraft turns its transmitter on at AOS, off at LOS."""
 
-    contact_id: Id
+    contact_id: ContactId
     antenna: Id
     aos: Timestamp
     los: Timestamp

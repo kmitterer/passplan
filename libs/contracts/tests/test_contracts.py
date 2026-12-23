@@ -40,7 +40,7 @@ class TestFields:
         with pytest.raises(ValueError, match="aware"):
             format_time(datetime(2027, 1, 4))
 
-    @pytest.mark.parametrize("value", ["101", "C-101-0003", "a_b.c", "x" * 64])
+    @pytest.mark.parametrize("value", ["101", "c-0000010100000003", "a_b.c", "x" * 64])
     def test_valid_ids(self, value: str) -> None:
         assert is_valid_id(value)
 

@@ -1,10 +1,20 @@
+{% set uploaded = status.uploaded_load %}
+{% if not uploaded %}{% set load_state = "none" %}
+{% elif status.schedule_version is not none and status.schedule_version >= uploaded.schedule_version %}{% set load_state = "active" %}
+{% else %}{% set load_state = "not-active" %}{% endif %}
 <section id="spacecraft-{{ scid }}" class="spacecraft" data-scid="{{ scid }}"
   data-passplan-mode="{{ status.passplan_mode or '' }}" data-dynamic-list-mode="{{ status.dynamic_list_mode or '' }}"
-  data-paused="{{ status.paused|b }}" data-schedule-version="{{ status.schedule_version|n }}" data-list-version="{{ dynamic_list.list_version|n }}">
+  data-paused="{{ status.paused|b }}" data-schedule-version="{{ status.schedule_version|n }}" data-list-version="{{ dynamic_list.list_version|n }}"
+  data-uploaded-schedule-version="{{ (uploaded.schedule_version if uploaded else none)|n }}" data-load-state="{{ load_state }}">
   <dl class="times">
     <dt>PassplanMode</dt><dd>{{ status.passplan_mode or "unknown" }}</dd>
     <dt>DynamicListMode</dt><dd>{{ status.dynamic_list_mode or "unknown" }}</dd>
-    <dt>Active schedule version</dt><dd>{{ status.schedule_version|n }}</dd>
+    <dt>Uploaded load</dt>
+    <dd id="uploaded-load-{{ scid }}" class="load {{ load_state }}" data-load-state="{{ load_state }}" data-schedule-version="{{ (uploaded.schedule_version if uploaded else none)|n }}">
+      {% if uploaded %}schedule version {{ uploaded.schedule_version }}{% if uploaded.load_date %} for {{ uploaded.load_date }}{% endif %}, uploaded <time datetime="{{ uploaded.uploaded_at|t }}">{{ uploaded.uploaded_at|hm }}</time>
+      {% if load_state == "not-active" %}<span class="badge not-active">not active</span>{% endif %}{% else %}none{% endif %}
+    </dd>
+    <dt>Active schedule version</dt><dd id="active-load-{{ scid }}" data-schedule-version="{{ status.schedule_version|n }}">{{ status.schedule_version|n }}</dd>
     <dt>List version</dt><dd>{{ dynamic_list.list_version|n }}</dd>
   </dl>
   <h2>Dynamic list</h2>

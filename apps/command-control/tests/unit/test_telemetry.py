@@ -61,7 +61,7 @@ def downlink(values: dict[str, Any], acks: list[CommandAck] | None = None) -> Cl
         frame_seq=7,
         values=values,
         acks=acks or [],
-        contact_id="c-1",
+        contact_id="c-0000000000000001",
         antenna="SVB-1",
     )
     return CloudEvent.build(

@@ -27,7 +27,7 @@ from simclock import Anchor, ManualWallClock, SimClock
 
 T0 = datetime(2030, 1, 1, tzinfo=UTC)
 AOS = T0 + timedelta(hours=1)
-CID = "C-101-0001"
+CID = "c-0000010100000001"
 OPERATOR = {"X-Demo-User": "op-1", "X-Demo-Role": "operator"}
 LEAD = {"X-Demo-User": "lead-1", "X-Demo-Role": "ops-lead"}
 
@@ -184,7 +184,7 @@ def test_only_the_ops_lead_pauses_resumes_grants_and_denies(
 def test_an_unknown_id_is_404(setup: tuple[TestClient, FakeExecutive]) -> None:
     client, _ = setup
     for path, body in (
-        ("/v1/contacts/C-404/hold", {}),
+        ("/v1/contacts/c-0000000000000404/hold", {}),
         (f"/v1/contacts/{CID}/activities/nope/start", {}),
         ("/v1/prompts/P-404/respond", {"response": "retry"}),
         ("/v1/approvals/A-404/grant", {}),

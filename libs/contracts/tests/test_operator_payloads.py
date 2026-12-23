@@ -18,7 +18,7 @@ from contracts import (
 )
 from pydantic import ValidationError
 
-REF = {"scid": "101", "contact_execution_id": "ce-1", "contact_id": "C-101-0001"}
+REF = {"scid": "101", "contact_execution_id": "ce-1", "contact_id": "c-0000010100000001"}
 T = datetime(2027, 1, 4, tzinfo=UTC)
 
 

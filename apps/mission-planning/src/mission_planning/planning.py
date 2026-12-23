@@ -3,8 +3,10 @@
 - :func:`schedule` turns visibilities into contacts, deterministically: in order of AOS (then
   SCID, site, LOS), each gets the first antenna at its site that is free with the turnaround
   time; one that would overlap the same spacecraft's previous contact, or finds no antenna,
-  is left out. Contact IDs ``C-<scid>-<nnnn>`` number each spacecraft's scheduled contacts by
-  AOS, over the whole scenario, so they never change between schedule versions.
+  is left out. A contact ID is ``c-`` and the first 16 hex digits of SHA-256 over
+  ``<scenario>|<scid>|<site>|<visibility AOS>`` (REQ-065, BD-106): worked out once, the same
+  in every schedule version, and independent of every other contact. Two visibilities
+  with the same ID are a scenario error.
 - :func:`cycle` lists what to do and when: the schedule at the scenario start, then every day
   at ``daily_at`` a schedule to the end of the next day, its load file and its ``spc-load``,
   plus the scenario's extra activities. Every step knows the ``schedule_version`` it
@@ -13,6 +15,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -26,9 +29,10 @@ from contracts import (
     LoadContact,
     LoadFile,
     ScheduledContact,
+    format_time,
 )
 
-from mission_planning.scenario import Scenario, ScenarioActivity, Visibility
+from mission_planning.scenario import Scenario, ScenarioActivity, ScenarioError, Visibility
 
 SPC_LOAD = "spc-load"
 
@@ -55,16 +59,38 @@ class Contact:
         )
 
 
+def contact_id(scenario: str, scid: str, site: str, aos: datetime) -> str:
+    """A contact's ID (REQ-065, BD-106, design.md §6.1): ``c-`` and the first 16 lowercase
+    hex digits of SHA-256 over ``<scenario>|<scid>|<site>|<AOS>`` (UTF-8, AOS in the §2.4
+    time format)."""
+    key = f"{scenario}|{scid}|{site}|{format_time(aos)}"
+    return "c-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+
+
 def schedule(
     visibilities: Iterable[Visibility],
     antennas: dict[str, Sequence[str]],
     *,
+    scenario: str,
     scids: Iterable[str],
     turnaround_s: float,
     default_contact_type: str,
 ) -> list[Contact]:
-    """Every contact of the scenario, in order of AOS (then SCID)."""
+    """Every contact of the scenario, in order of AOS (then SCID). ``ScenarioError`` if two
+    visibilities would get the same contact ID."""
     known = set(scids)
+    visibilities = list(visibilities)
+    ids: dict[str, Visibility] = {}
+    for visibility in visibilities:
+        if visibility.scid not in known or visibility.site not in antennas:
+            continue
+        derived = contact_id(scenario, visibility.scid, visibility.site, visibility.aos)
+        if derived in ids:
+            raise ScenarioError(
+                f"two visibilities give contact ID {derived} (scid {visibility.scid}, "
+                f"site {visibility.site}, AOS {format_time(visibility.aos)})"
+            )
+        ids[derived] = visibility
     turnaround = timedelta(seconds=turnaround_s)
     antenna_free_at: dict[str, datetime] = {}
     last_los: dict[str, datetime] = {}
@@ -82,13 +108,11 @@ def schedule(
                 last_los[visibility.scid] = visibility.los
                 chosen.append((visibility, antenna))
                 break
-    numbers: dict[str, int] = defaultdict(int)
     contacts: list[Contact] = []
     for visibility, antenna in chosen:
-        numbers[visibility.scid] += 1
         contacts.append(
             Contact(
-                contact_id=f"C-{visibility.scid}-{numbers[visibility.scid]:04d}",
+                contact_id=contact_id(scenario, visibility.scid, visibility.site, visibility.aos),
                 scid=visibility.scid,
                 site=visibility.site,
                 antenna=antenna,
@@ -241,6 +265,7 @@ def plan(scenario: Scenario, visibilities: Iterable[Visibility]) -> Plan:
     contacts = schedule(
         visibilities,
         {site.site: site.antennas for site in scenario.sites},
+        scenario=scenario.scenario,
         scids=scenario.scids,
         turnaround_s=scenario.planning.turnaround_s,
         default_contact_type=scenario.planning.contact_type,

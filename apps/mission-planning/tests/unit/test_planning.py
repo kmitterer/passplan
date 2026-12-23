@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import pairwise
 from pathlib import Path
@@ -42,6 +44,7 @@ def run(visibilities: list[Visibility], turnaround_s: float = 240) -> list[plann
     return planning.schedule(
         visibilities,
         ANTENNAS,
+        scenario="unit",
         scids=["101", "102", "103", "104"],
         turnaround_s=turnaround_s,
         default_contact_type="nominal",
@@ -84,16 +87,45 @@ def test_unknown_spacecraft_and_sites_are_skipped() -> None:
     assert run([vis("999", "svalbard", 0, 10), vis("101", "moon", 0, 10)]) == []
 
 
-def test_ids_number_scheduled_contacts_per_spacecraft_without_gaps() -> None:
+def cid(scid: str, site: str, aos: float, scenario: str = "unit") -> str:
+    return planning.contact_id(scenario, scid, site, at(aos))
+
+
+@pytest.mark.req("REQ-065")
+def test_contact_ids_are_derived_from_scenario_scid_site_and_aos() -> None:
     contacts = run(
         [
             vis("101", "svalbard", 0, 10),
             vis("102", "svalbard", 1, 9),
-            vis("101", "fairbanks", 5, 12),  # overlaps: left out, takes no number
+            vis("101", "fairbanks", 5, 12),  # overlaps: left out
             vis("101", "svalbard", 100, 110),
         ]
     )
-    assert [c.contact_id for c in contacts] == ["C-101-0001", "C-102-0001", "C-101-0002"]
+    assert [c.contact_id for c in contacts] == [
+        cid("101", "svalbard", 0),
+        cid("102", "svalbard", 1),
+        cid("101", "svalbard", 100),
+    ]
+    # the documented derivation (design.md §6.1)
+    assert (
+        cid("101", "svalbard", 0)
+        == "c-" + hashlib.sha256(b"unit|101|svalbard|2027-01-04T00:00:00.000Z").hexdigest()[:16]
+    )
+    assert all(re.fullmatch(r"c-[0-9a-f]{16}", c.contact_id) for c in contacts)
+    assert len({cid("101", "svalbard", 0, s) for s in ("unit", "other")}) == 2
+
+
+@pytest.mark.req("REQ-065")
+def test_leaving_one_contact_out_changes_no_other_id() -> None:
+    every = run([vis("101", "svalbard", 0, 10), vis("101", "svalbard", 100, 110)])
+    fewer = run([vis("101", "svalbard", 100, 110)])
+    assert fewer[0].contact_id == every[1].contact_id
+
+
+@pytest.mark.req("REQ-065")
+def test_two_visibilities_with_the_same_id_are_a_scenario_error() -> None:
+    with pytest.raises(ScenarioError, match="contact ID c-"):
+        run([vis("101", "svalbard", 0, 10), vis("101", "svalbard", 0, 12)])
 
 
 def test_contact_type_from_the_row_or_the_default() -> None:
@@ -132,8 +164,9 @@ def test_default_scenario_contacts() -> None:
         for first, second in pairwise(own):
             assert second.aos >= first.los
         assert [c.contact_id for c in own] == [
-            f"C-{own[0].scid}-{n:04d}" for n in range(1, len(own) + 1)
+            planning.contact_id("default", c.scid, c.site, c.aos) for c in own
         ]
+    assert len({c.contact_id for c in contacts}) == len(contacts)
 
 
 def test_ids_are_stable_across_schedule_versions() -> None:
@@ -161,7 +194,10 @@ def test_snapshot_includes_a_contact_in_progress() -> None:
     )
     horizon = Horizon(start=at(720), end=at(2160))
     update = planning.snapshot(contacts, "101", horizon, 2)
-    assert [c.contact_id for c in update.contacts] == ["C-101-0002", "C-101-0003"]
+    assert [c.contact_id for c in update.contacts] == [
+        cid("101", "svalbard", 715),
+        cid("101", "svalbard", 800),
+    ]
     assert update.schedule_version == 2
 
 
@@ -179,7 +215,7 @@ def test_load_file_holds_the_days_contacts() -> None:
         "schedule_version": 2,
         "contacts": [
             {
-                "contact_id": "C-101-0002",
+                "contact_id": cid("101", "svalbard", 1500),
                 "antenna": "SVB-1",
                 "aos": "2027-01-05T01:00:00.000Z",
                 "los": "2027-01-05T01:10:00.000Z",

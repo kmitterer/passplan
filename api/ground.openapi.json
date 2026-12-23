@@ -238,7 +238,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9._-]{1,64}$"
+                "pattern": "^c-[0-9a-f]{16}$"
               },
               {
                 "type": "null"

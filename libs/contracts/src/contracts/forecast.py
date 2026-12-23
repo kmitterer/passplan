@@ -14,7 +14,7 @@ from typing import Literal
 from pydantic import Field
 
 from contracts.catalog import Scope
-from contracts.fields import Id, Timestamp
+from contracts.fields import ContactId, Id, Timestamp
 from contracts.payload import Payload
 from contracts.tasks import REASON_MAX_LENGTH, TaskKind
 
@@ -44,7 +44,7 @@ class ForecastActivity(Payload):
 class ForecastContact(Payload):
     """One upcoming or active contact of the forecast."""
 
-    contact_id: Id
+    contact_id: ContactId
     contact_execution_id: Id
     state: Literal["scheduled", "active"]
     aos: Timestamp

@@ -78,7 +78,7 @@ SCHEDULE: dict[str, Any] = {
     "horizon": {"start": "2027-01-04T00:00:00.000Z", "end": "2027-01-05T00:00:00.000Z"},
     "contacts": [
         {
-            "contact_id": "C-101-0001",
+            "contact_id": "c-0000010100000001",
             "antenna": "SVB-1",
             "aos": "2027-01-04T00:10:00.000Z",
             "los": "2027-01-04T00:18:00.000Z",
@@ -103,7 +103,7 @@ CASES: list[tuple[type[Payload], dict[str, Any]]] = [
             "scid": "101",
             "activity_id": "a-1",
             "procedure_id": "p",
-            "contact_id": "C-101-0001",
+            "contact_id": "c-0000010100000001",
             "task_id": "t-1",
         },
     ),
@@ -228,7 +228,7 @@ def test_load_file() -> None:
         schedule_version=2,
         contacts=[
             LoadContact(
-                contact_id="C-101-0003",
+                contact_id="c-0000010100000003",
                 antenna="SVB-1",
                 aos=T0,
                 los=T0.replace(minute=8),

@@ -542,6 +542,53 @@ def load_day_start(added_at: datetime) -> datetime:
     return midnight + timedelta(days=1)
 
 
+LOAD_ACTIVE_TOLERANCE = timedelta(seconds=2)
+"""One telemetry frame: a state report sampled later than this after an upload passed must
+show its ``schedule_version`` (REQ-011, BD-107)."""
+
+
+@dataclass
+class UploadedLoad:
+    """The latest ``spc-load`` whose task passed (REQ-011, BD-107): uploaded, which is not
+    the same as active (the ``schedule_version`` the spacecraft reports)."""
+
+    schedule_version: int
+    load_date: str | None
+    activity_id: str
+    uploaded_at: datetime
+    not_active_alerted: bool = False
+    """``load-at-risk`` was raised for this load: once per load."""
+
+    def not_active(self, telemetry: Telemetry | None) -> int | None:
+        """The older ``schedule_version`` a report sampled more than the tolerance after the
+        upload shows, or ``None`` (no such report, or it shows this version or a later)."""
+        if telemetry is None or telemetry.sampled_at <= self.uploaded_at + LOAD_ACTIVE_TOLERANCE:
+            return None
+        reported = telemetry.values.get("schedule_version")
+        if not isinstance(reported, int) or isinstance(reported, bool):
+            return None
+        return reported if reported < self.schedule_version else None
+
+    def to_doc(self) -> dict[str, Any]:
+        return {
+            "schedule_version": self.schedule_version,
+            "load_date": self.load_date,
+            "activity_id": self.activity_id,
+            "uploaded_at": format_time(self.uploaded_at),
+            "not_active_alerted": self.not_active_alerted,
+        }
+
+    @classmethod
+    def from_doc(cls, doc: dict[str, Any]) -> UploadedLoad:
+        return cls(
+            schedule_version=int(doc["schedule_version"]),
+            load_date=doc.get("load_date"),
+            activity_id=str(doc["activity_id"]),
+            uploaded_at=parse_time(doc["uploaded_at"]),
+            not_active_alerted=bool(doc.get("not_active_alerted", False)),
+        )
+
+
 @dataclass
 class Spacecraft:
     """Everything passplan-executive keeps for one spacecraft."""
@@ -559,6 +606,7 @@ class Spacecraft:
     no longer has them: an older list must not bring them back."""
     contacts: dict[str, ContactExecution] = field(default_factory=dict)
     telemetry: Telemetry | None = None
+    uploaded_load: UploadedLoad | None = None
 
     @property
     def paused(self) -> bool:

@@ -15,7 +15,7 @@ from typing import Literal
 from pydantic import Field
 
 from contracts.catalog import Arguments
-from contracts.fields import Id, Timestamp
+from contracts.fields import ContactId, Id, Timestamp
 from contracts.payload import Payload
 
 Source = Literal["mission-planning", "operator"]
@@ -39,7 +39,7 @@ class ActivityComplete(Payload):
     scid: Id
     activity_id: Id
     procedure_id: Id
-    contact_id: Id
+    contact_id: ContactId
     task_id: Id
 
 

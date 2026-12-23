@@ -24,7 +24,7 @@ def test_clear_is_accepted() -> None:
     "body",
     [
         {},
-        {"kind": "no-link", "scid": "101", "contact_id": "C-1"},
+        {"kind": "no-link", "scid": "101", "contact_id": "c-0123456789abcdef"},
         {"kind": "set-telemetry", "scid": "101", "values": {"battery_soc": 5}},
         {"kind": "clear", "scid": "101"},
     ],

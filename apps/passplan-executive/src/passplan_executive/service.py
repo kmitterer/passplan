@@ -286,7 +286,7 @@ class Executive:
         if handler is None:
             return
         model, apply = handler
-        payload = event.data_as(model)
+        payload = event.data_as(model)  # invalid: the shared consumer logs event-rejected
         scid: str = payload.scid  # type: ignore[attr-defined]
         await self.change(
             scid, partial(_apply_then_evaluate, apply, payload), inbound=(event, record.topic)
@@ -348,7 +348,9 @@ class Executive:
         return retire.contact_type
 
     async def on_state(self, event: CloudEvent, record: Any) -> None:
-        """``spacecraft-state.report``: the latest telemetry, for constraints (REQ-021)."""
+        """``spacecraft-state.report``: the latest telemetry, for constraints (REQ-021), and
+        for the uploaded load's check (REQ-011, BD-107): a report that shows it isn't active
+        raises ``load-at-risk`` at once."""
         if event.type != events.SPACECRAFT_STATE_REPORT:
             return
         report = event.data_as(SpacecraftStateReport)
@@ -367,7 +369,15 @@ class Executive:
             await cache.write_state(
                 self._redis, report.scid, telemetry, (record.topic, record.partition, record.offset)
             )
-        if self.ready.is_set() and any(c.phase == "active" for c in sc.contacts.values()):
+        load = sc.uploaded_load
+        if (
+            self.ready.is_set()
+            and load is not None
+            and not load.not_active_alerted
+            and load.not_active(telemetry) is not None
+        ):
+            await self.change(report.scid, engine.load_not_active)
+        elif self.ready.is_set() and any(c.phase == "active" for c in sc.contacts.values()):
             self.wake(report.scid)
 
 
