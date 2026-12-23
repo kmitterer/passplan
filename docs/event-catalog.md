@@ -115,6 +115,18 @@ never shares a type with the state change it causes (`contact.hold` on
 A request for several spacecraft is **fanned out**: one record per SCID, keyed
 by SCID, all sharing a `selection_id`. The `global` key goes away (BD-44).
 
+**Request/notice pairs (BD-109).** A request and the notice that it was applied may share
+an event name; the producer and the topic tell them apart, and nothing is renamed:
+
+| Name | Request (asks for it) | Notice (it happened) | Model items |
+|---|---|---|---|
+| `contact.hold` | Operator action `contact.hold` (HTTP, recorded on `passplan.operator-action.v1`) | `passplan.contact.hold.v1` on `passplan.contact.v1` | `ContactHold` / `ContactHoldNotice` |
+| `contact.resume` | Operator action `contact.resume` (HTTP, recorded on `passplan.operator-action.v1`) | `passplan.contact.resume.v1` on `passplan.contact.v1` | `ContactResume` / `ContactResumeNotice` |
+| `task.prompt` | `command-control.task.prompt.v1` on `command-control.task.v1`: the procedure asks for direction | `passplan.task.prompt.v1` on `passplan.task.v1`: passplan-executive accepted it for the current execution and operators may answer | `TaskPrompt` / `TaskPromptNotice` |
+
+A consumer subscribes by topic, so it never mistakes one for the other. Only the notice is
+for passplan-ui and other observers; only the request is acted on.
+
 **Dynamic list edits** go to passplan-administrator over HTTP, not to passplan-executive
 (BD-51). Each edit is recorded in the `dynamic-list.update` it causes, with
 `changed_by` and `reason`.

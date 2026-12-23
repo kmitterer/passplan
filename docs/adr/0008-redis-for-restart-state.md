@@ -1,6 +1,6 @@
 # ADR 0008: Redis holds the state an application reads back after a restart
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-22 (BD-108)
 - Date: 2026-12-21
 
 ## Context
@@ -16,7 +16,8 @@ PostgreSQL (ADR 0006), but passplan-ui and the emulators have no store of their 
   second), so it also survives its own restart.
 - **PostgreSQL stays the source of truth** for anything that must not be lost: contact
   executions, tasks, approvals, modes, holds and dynamic lists. For passplan-executive,
-  Redis is only a cache in front of it. No start, cancel or grading decision reads Redis.
+  Redis is only a cache in front of it. No start, cancel or grading decision reads Redis,
+  except telemetry (below).
 - **Applications without a database** (passplan-ui and the emulators) keep their working
   state in Redis.
 - **State and position are saved together.** An application that builds state in Redis from
@@ -31,6 +32,19 @@ PostgreSQL (ADR 0006), but passplan-ui and the emulators have no store of their 
 - **One application owns each key.** Its Redis user can reach only its own prefix. Redis is
   never a way to share data between applications.
 - Key names, types and expiry are in [redis-keys.md](../redis-keys.md).
+
+### Two exceptions (amendment, 2026-12-22, BD-108)
+
+- **Compacted reference topics are read from the start on every start-up.** Procedures,
+  templates and the clock anchor are small, keyed, compacted topics whose latest value per
+  key is the state. A consumer of one reads it from the start, is ready once it has caught
+  up, and logs `consumer-replayed` instead of `consumer-resumed` (TC-46 exempts it). Nothing
+  is stored for them, so there is no copy to keep in step (design.md §4.6, §4.8).
+- **Telemetry kept in Redis may feed start decisions.** passplan-executive's latest
+  telemetry per spacecraft is in Redis and memory, not PostgreSQL, and the constraint check
+  (REQ-021) reads it. A value is valid for only 10 s (simulated) and a missing or stale one
+  counts as false, so losing it can only refuse a start, never allow a wrong one.
+- REQ-705 states both exceptions.
 
 ## Alternatives considered
 

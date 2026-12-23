@@ -366,8 +366,11 @@ PostgreSQL database `passplan_executive`, migrations with Alembic. Each state ch
 events are written in **one transaction** with `outbox` rows; a relay publishes them and
 marks them sent (REQ-061). Handled event IDs go in `inbox`, so a repeated event changes
 nothing (TC-48). Main tables: contact execution, activity, task, task execution, prompt,
-approval, spacecraft (modes, pause, latest state used by constraints), catalog copies,
-dynamic list copies, outbox, inbox.
+approval, spacecraft (modes, pause, commanding, uploaded load), dynamic list copies, outbox,
+inbox. Procedures and templates are not stored: passplan-executive reads their compacted
+topics from the start on every start-up. Telemetry is kept in Redis and memory, not here,
+and may feed start decisions (constraints). These are REQ-705's two exceptions (BD-108,
+ADR 0008).
 
 On startup passplan-executive loads its state from PostgreSQL and Redis, continues each
 topic from its saved position (REQ-705), applies contact times that passed while it was down,
@@ -383,8 +386,7 @@ get their tables in increment 6). Times are `timestamptz` in simulated time; doc
 | `activity` | `activity_id` | contact_execution_id, kind (`template`/`dynamic`), procedure_id, arguments, position, earliest_start, expected_duration_s, bound, constraints, hazardous, state, result, reason |
 | `task` | `task_id` | activity_id, scid, state, current_execution_id, result, failed_step, reason |
 | `task_execution` | `execution_id` | task_id, state, step, step_count, result, message, last_progress_at (real and simulated), started_at, finished_at |
-| `spacecraft` | `scid` | passplan_mode, dynamic_list_mode, paused, schedule_version, telemetry (name → value and `sampled_at`), uploaded_load (`jsonb`: schedule_version, load_date, activity_id, uploaded_at, not_active_alerted; increment 8, BD-107) |
-| `procedure`, `template` | ID / contact type | document, retired |
+| `spacecraft` | `scid` | passplan_mode, dynamic_list_mode, paused, commanding, commanding_execution_id, schedule_version (Mission Planning's), uploaded_load (`jsonb`: schedule_version, load_date, activity_id, uploaded_at, not_active_alerted; increment 8, BD-107) |
 | `dynamic_list` | `scid` | version, activities (ordered) |
 | `outbox` | `id` (bigserial) | event_id, topic, key, type, data, created_at, sent_at |
 | `inbox` | `event_id` | topic, handled_at |
@@ -430,10 +432,12 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
     `health-check` carries `battery_soc >= 20` instead.
 - **Settled with the builder:** procedures and templates are not stored in PostgreSQL;
   passplan-executive reads their compacted topics from the start on every start-up and is
-  ready once it has caught up (the `procedure` and `template` tables above are dropped).
+  ready once it has caught up (no `procedure` or `template` table; REQ-705's first
+  exception, BD-108).
   The latest event for a procedure or template wins, even with a lower `version`, so that
   reverting a content file takes effect (BD-111, D-31).
   Telemetry is kept in Redis and memory, not PostgreSQL. A missing value counts as false.
+  It feeds the constraint check: REQ-705's second exception (BD-108).
   Until increment 6 a hazardous activity is refused with `approval-missing`. A rejected or
   cancelled contact that comes back in a later schedule gets a new contact execution. A
   contact passes when every template activity and every task passed and at least one task

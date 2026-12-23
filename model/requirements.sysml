@@ -6,7 +6,8 @@ package PassPlanRequirements {
          *            (CommandControlRequirement, BD-102)
          *   REQ-1xx  passplan-administrator functional requirements
          *   REQ-7xx  demo environment requirements
-         *   REQ-9xx  platform (Kubernetes readiness) requirements
+         *   REQ-9xx  platform (Kubernetes readiness) requirements, for every
+         *            application (PlatformRequirement, BD-110)
          * Default values quoted here are configurable unless stated otherwise.
          * Times are simulated time unless marked wall clock: processing-latency
          * limits (REQ-007, REQ-008, REQ-053, REQ-055, REQ-064) are wall clock, so that they
@@ -44,6 +45,13 @@ package PassPlanRequirements {
              * numbered with passplan-executive's requirements, whose behavior they
              * support. */
         subject commandControl : CommandControlEmulator;
+    }
+
+    requirement def PlatformRequirement {
+        doc /* Base for the platform requirements REQ-901 to REQ-905, whose subject is
+             * every application, not only passplan-executive (BD-110): each of the eight
+             * applications shall meet each of them. Their IDs are unchanged. */
+        subject application : Application;
     }
 
     // ---------------- Ingest and contact execution building (CAP-01, CAP-02, CAP-12) ----------------
@@ -590,7 +598,12 @@ package PassPlanRequirements {
              * store (a database or Redis) and continue each topic after the last event it
              * applied, without reading earlier events again. If its Redis data is lost,
              * it shall rebuild it from the source named in docs/redis-keys.md. No
-             * application shall read or write another's Redis keys (ADR 0008). */
+             * application shall read or write another's Redis keys (ADR 0008). Two
+             * exceptions (BD-108): a compacted reference topic (procedures, templates,
+             * the clock anchor) may be read from the start on every start-up, logged
+             * as consumer-replayed; and telemetry an application keeps in Redis may
+             * feed its start decisions (constraints, REQ-021), since a value is valid
+             * for only 10 s and a lost one counts as false. */
         @ConopsTrace { refs = ("CAP-11", "CAP-13"); }
     }
 
@@ -603,30 +616,30 @@ package PassPlanRequirements {
         @ConopsTrace { refs = "CAP-13"; }
     }
 
-    // ---------------- Platform (Kubernetes readiness) ----------------
+    // ---------------- Platform (Kubernetes readiness), every application (BD-110) ----------------
 
-    requirement <'REQ-901'> liveness : ServiceRequirement {
+    requirement <'REQ-901'> liveness : PlatformRequirement {
         doc /* The service shall expose GET /healthz that returns 200 while the
              * process is running, without checking dependencies. */
     }
 
-    requirement <'REQ-902'> readiness : ServiceRequirement {
+    requirement <'REQ-902'> readiness : PlatformRequirement {
         doc /* The service shall expose GET /readyz that returns 200 only when it
              * can serve traffic, and 503 otherwise. */
     }
 
-    requirement <'REQ-903'> gracefulShutdown : ServiceRequirement {
+    requirement <'REQ-903'> gracefulShutdown : PlatformRequirement {
         doc /* On SIGTERM the service shall stop accepting new requests, report
              * not-ready, and finish in-flight requests within the configured
              * shutdown timeout. */
     }
 
-    requirement <'REQ-904'> metrics : ServiceRequirement {
+    requirement <'REQ-904'> metrics : PlatformRequirement {
         doc /* The service shall expose Prometheus metrics at GET /metrics with
              * request rate, error count and duration per route. */
     }
 
-    requirement <'REQ-905'> structuredLogs : ServiceRequirement {
+    requirement <'REQ-905'> structuredLogs : PlatformRequirement {
         doc /* The service shall write structured JSON logs to stdout, each line
              * in the format of docs/logging.md (Elastic Common Schema field names),
              * carrying the trace ID when one exists, and never a secret, a

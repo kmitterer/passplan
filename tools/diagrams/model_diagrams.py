@@ -75,7 +75,7 @@ def own_doc(body: str) -> str:
 def named_blocks(text: str, keyword: str) -> list[tuple[str, str]]:
     """``(name, body)`` for every ``<keyword> Name {...}`` in ``text``, in order."""
     found = []
-    for match in re.finditer(rf"\b{keyword}\s+(\w+)\s*(?::\s*\w+\s*)?\{{", text):
+    for match in re.finditer(rf"\b{keyword}\s+(\w+)\s*(?::>?\s*\w+\s*)?\{{", text):
         end = block_end(text, match.end() - 1)
         found.append((match.group(1), text[match.end() : end - 1]))
     return found
