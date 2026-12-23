@@ -250,6 +250,46 @@ class UiStore:
         fields = await self.redis.hgetall(Keys.spacecraft_status(scid))
         return _decode(fields) if fields else None
 
+    async def put_statuses(self, views: list[dict[str, Any]]) -> list[str]:
+        """Store spacecraft statuses as ``GET /v1/spacecraft`` lists them and return the
+        SCIDs whose status changed. Only those are written: one pipeline reads the stored
+        ones and one writes the changes, whatever the size of the fleet (#45)."""
+        if not views:
+            return []
+        encoded = [(view["scid"], _encode(view)) for view in views]
+        async with self.redis.pipeline(transaction=False) as pipe:
+            for scid, _ in encoded:
+                pipe.hgetall(Keys.spacecraft_status(scid))
+            stored = await pipe.execute()
+        changed = [
+            (scid, fields)
+            for (scid, fields), before in zip(encoded, stored, strict=True)
+            if before != fields
+        ]
+        if changed:
+            async with self.redis.pipeline(transaction=True) as pipe:
+                for scid, fields in changed:
+                    pipe.delete(Keys.spacecraft_status(scid))
+                    pipe.hset(Keys.spacecraft_status(scid), mapping=fields)
+                pipe.sadd(Keys.SCIDS, *(scid for scid, _ in changed))
+                await pipe.execute()
+        return [scid for scid, _ in changed]
+
+    async def statuses(self) -> list[dict[str, Any]]:
+        """Every known spacecraft's status in SCID order, ``{"scid": ...}`` where none is
+        stored, in two round trips (#45)."""
+        scids = sorted(await self.scids())
+        if not scids:
+            return []
+        async with self.redis.pipeline(transaction=False) as pipe:
+            for scid in scids:
+                pipe.hgetall(Keys.spacecraft_status(scid))
+            stored = await pipe.execute()
+        return [
+            _decode(fields) if fields else {"scid": scid}
+            for scid, fields in zip(scids, stored, strict=True)
+        ]
+
     async def put_list(self, scid: str, update: dict[str, Any]) -> bool:
         """Store a dynamic list unless an older version than the one stored: an edit's
         answer may reach the UI before the topic's update. Returns whether it was written."""

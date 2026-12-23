@@ -79,6 +79,7 @@ FORECAST_PUBLISHED = "forecast-published"
 FORECAST_NOT_PUBLISHED = "forecast-not-published"
 # passplan-ui (design.md §7)
 VIEW_NOT_LOADED = "view-not-loaded"
+APPLY_LAGGING = "apply-lagging"
 TRANSITION_REFUSED = "transition-refused"
 STATE_LOADED = "state-loaded"
 STATE_NOT_SAVED = "state-not-saved"
