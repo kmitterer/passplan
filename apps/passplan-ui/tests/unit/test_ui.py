@@ -161,6 +161,7 @@ class Rig:
         self.hub = Hub()
         self.clock = clock()
         self.updater = Updater(self.store, self.executive, self.hub, self.clock)
+        self.updater.statuses_every_s = 0.0
         self.sent: list[str] = []
         self.hub.send = self._send  # type: ignore[method-assign]
 
@@ -1428,21 +1429,27 @@ async def test_a_status_refresh_of_a_big_fleet_takes_two_round_trips_and_writes_
     assert statuses[7]["passplan_mode"] == "paused"
 
 
-async def test_schedule_events_of_a_big_fleet_share_one_fleet_read(
+async def test_schedule_events_of_a_big_fleet_share_paced_fleet_reads(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The work per event doesn't grow with the fleet: a burst of forecasts for every
-    spacecraft reads /v1/spacecraft once or twice, not once per event."""
+    """The work per event doesn't grow with the fleet: forecasts for every spacecraft,
+    arriving over about 0.5 s, read /v1/spacecraft at most once per pacing interval."""
     rig.executive.fleet = [status(f"zz-test-{n:03}") for n in range(FLEET)]
+    rig.updater.statuses_every_s = 0.2
     await rig.updater.load()
     rig.executive.calls.clear()
     counted = Counted(rig, monkeypatch)
+    loop = asyncio.get_running_loop()
+    began = loop.time()
     for n in range(FLEET):
         body = {"scid": f"zz-test-{n:03}", "computed_at": at(n), "contacts": []}
         await rig.updater.handle(event(events.FORECAST_UPDATE, body), None)
+        if n % 20 == 19:
+            await asyncio.sleep(0.05)
     await rig.updater.settle()
+    took = loop.time() - began
     fleet_reads = [c for c in rig.executive.calls if c[0] == "spacecraft"]
-    assert 1 <= len(fleet_reads) <= 2
+    assert 1 <= len(fleet_reads) <= took / 0.2 + 2
     assert counted.hsets == 0  # no status changed
     # per event: the upcoming list's read and write and the forecast's check, a few trips
     assert counted.trips(rig) / FLEET < 8
