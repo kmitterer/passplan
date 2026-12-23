@@ -54,8 +54,33 @@ CLOCK_EVENT_TYPE = "sim-clock.clock.set.v1"  # event-catalog.md §2.1
 KAFKA_DEPENDENTS: list[str] = APPS
 POSTGRES_DEPENDENTS: list[str] = ["passplan-executive", "passplan-administrator"]
 
-# design.md §3 / §2.3 / BD-99: PUT /v1/clock accepts 0 < speed <= 30, the most tests use.
+# design.md §3 / §2.3 / BD-99: PUT /v1/clock accepts 0 < speed <= 30. Tests check that limit
+# (a PUT of 30 is accepted, above it refused) but never run the clock that fast.
 MAX_SPEED = 30
+
+# D-34 (owner): tests run the clock at 1x to 10x only; the demo runs at 1x. Every speed a test
+# runs the clock at is at most this (env ACC_MAX_SPEED, default 10, never above MAX_SPEED).
+MAX_TEST_SPEED = min(max(float(os.environ.get("ACC_MAX_SPEED", "10")), 1.0), float(MAX_SPEED))
+# test-cases.md §1's speed: the speed tests run at, unless the cap is lower.
+TEST_SPEED = min(10.0, MAX_TEST_SPEED)
+
+
+def capped(speed: float) -> float:
+    """`speed`, or MAX_TEST_SPEED if it is higher."""
+    return min(float(speed), MAX_TEST_SPEED)
+
+
+def speeds_within(speeds: list[float]) -> list[float]:
+    """The speeds a test is parametrized with, each capped at MAX_TEST_SPEED, without
+    repeats (so 30 is dropped where 10 is in the list)."""
+    out: list[float] = []
+    for s in speeds:
+        c = capped(s)
+        value = int(c) if c.is_integer() else c
+        if value not in out:
+            out.append(value)
+    return out
+
 
 # Bounds on real-time waits, so that a failure is a failure and not a hang.
 HTTP_TIMEOUT_S = 2.0

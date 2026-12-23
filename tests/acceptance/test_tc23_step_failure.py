@@ -26,7 +26,11 @@ import pytest
 from support import executive as ex
 from support import faults, kafka, passes, simtime, ui
 
-pytestmark = [pytest.mark.tc("TC-23"), pytest.mark.req("REQ-031", "REQ-033", "REQ-047")]
+pytestmark = [
+    pytest.mark.tc("TC-23"),
+    pytest.mark.req("REQ-031", "REQ-033", "REQ-047"),
+    pytest.mark.slow,
+]  # slow (#49): runs to a real contact at 10x, about 3 to 5 min real
 
 FAILED_STEP = 3
 

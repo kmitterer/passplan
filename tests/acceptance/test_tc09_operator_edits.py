@@ -243,14 +243,15 @@ def test_tc09_operator_edits_publish_the_whole_list_and_activity_remove(
 # passplan-executive selects the dynamic activity in the next contact's dynamic window
 # (automated mode) and sends `passplan.task.execute.v1` (event-catalog.md §2.2), which
 # command-control consumes, with `arguments{}` and `activity_id`. The test runs the clock at
-# 30x, up to 5 min real, to the next contact of the spacecraft (passplan-executive's
+# 10x (D-34), up to 2 h simulated, to the next contact of the spacecraft (passplan-executive's
 # upcoming view, design.md §2.3), and reads the arguments both in the `task.execute` and in
 # command-control's record of the execution (`GET /v1/executions/{id}`, design.md §6.3).
 
-MAX_REAL_WAIT_S = 300.0
+MAX_REAL_WAIT_S = 2 * 3600 / config.MAX_TEST_SPEED + 60  # 2 h simulated, as at 30x before
 HEATER_OFF = {"state": "off"}
 
 
+@pytest.mark.slow  # #49: up to 2 h simulated to a real contact, 3 to 12 min real at 10x
 def test_tc09_arguments_reach_command_control_unchanged(
     stack_ready: None, list_cleanup: list[tuple[str, str]], restore_clock
 ) -> None:
@@ -258,7 +259,7 @@ def test_tc09_arguments_reach_command_control_unchanged(
     assert upcoming, f"passplan-executive has no upcoming contact for {SCID}"
     first_aos = min(simtime.parse(str(c["aos"])) for c in upcoming)
     window_opens = first_aos + timedelta(seconds=60)  # the demo templates' window start
-    real_wait = (window_opens - simtime.now()).total_seconds() / config.MAX_SPEED + 60
+    real_wait = (window_opens - simtime.now()).total_seconds() / config.MAX_TEST_SPEED + 60
     assert real_wait <= MAX_REAL_WAIT_S, f"next contact of {SCID} is {real_wait:.0f} s real away"
 
     with kafka.Tap(names.TASK_TOPIC) as tap:
@@ -266,7 +267,7 @@ def test_tc09_arguments_reach_command_control_unchanged(
         assert resp.status_code == 201, f"add: HTTP {resp.status_code}"
         added = resp.json()["activity_id"]
         list_cleanup.append((SCID, added))
-        simtime.set_speed(config.MAX_SPEED)
+        simtime.set_speed(config.MAX_TEST_SPEED)
         rec = tap.first(
             lambda r: r.type == names.TASK_EXECUTE and r.data.get("activity_id") == added,
             real_wait,

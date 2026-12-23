@@ -26,8 +26,8 @@ own schedule's publication, then `template.update`, `dynamic-list.update`,
    there.
 3. **list**: one dynamic activity added; the forecast carries the new `list_version` and
    projects the activity, as `dynamic`, into a contact's dynamic window.
-4. **task result**: `c1` runs (the clock goes at 30x until 2 min before `contact.start`, then
-   10x); `gnd`'s `task.complete` is followed by a forecast whose `computed_at` is not before
+4. **task result**: `c1` runs (the clock goes at 10x, D-34, until `contact.start`);
+   `gnd`'s `task.complete` is followed by a forecast whose `computed_at` is not before
    it.
 
 All the while the test watches every topic passplan-executive publishes on: the forecast

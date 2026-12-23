@@ -12,9 +12,10 @@ Planning's own activities would run too, and must then pass as well). It puts tw
 activities at the top of that spacecraft's list through passplan-administrator's API, as an
 operator: `set-heater` with `{"state": "on"}`, then with `{"state": "off"}`.
 
-At 10x, 30x and while the speed changes (never above 30x, BD-99): in a fixed cycle, and in
-three more drawn from seeds 1 to 3 (speeds between 1x and 30x, a change every 0.7 to 1.9 s
-real; the same seed gives the same cycle, so a failure can be repeated). It checks:
+At 10x and while the speed changes (never above config.MAX_TEST_SPEED, 10x: D-34): in a
+fixed cycle, and in three more drawn from seeds 1 to 3 (speeds between 1x and 10x, a change
+every 0.7 to 1.9 s real; the same seed gives the same cycle, so a failure can be repeated).
+The changing-speed runs are `slow` (3 to 6 min real each). It checks:
 
 - `contact.start` at AOS - 2 min and `contact.stop` at LOS + 2 min, once each, then one
   `contact.complete` (REQ-036);
@@ -68,7 +69,7 @@ pytestmark = [
 ]
 
 TOL = ex.TOL_S
-CHANGING = [10, 30, 4, 20]
+CHANGING = [10, 4, 6, 8]  # D-34: within 1x to 10x (was 10, 30, 4, 20)
 CHANGING_PERIOD_REAL_S = 1.3
 SEEDS = [1, 2, 3]
 LEAD_S = 200.0  # the contact's AOS at least this far ahead when the test picks it
@@ -79,9 +80,10 @@ def _cycle(speed: str) -> tuple[list[float], float]:
     """The speeds and period (real) of a changing-speed run: the fixed cycle, or one drawn
     from the seed in `changing-seedN`."""
     if speed == "changing":
-        return [float(s) for s in CHANGING], CHANGING_PERIOD_REAL_S
+        return [config.capped(s) for s in CHANGING], CHANGING_PERIOD_REAL_S
     rng = random.Random(int(speed.removeprefix("changing-seed")))
-    return [round(rng.uniform(1, 30), 1) for _ in range(6)], round(rng.uniform(0.7, 1.9), 2)
+    top = config.MAX_TEST_SPEED
+    return [round(rng.uniform(1, top), 1) for _ in range(6)], round(rng.uniform(0.7, 1.9), 2)
 
 
 STORAGE_LIMIT = 95  # §6.2: health-check's `storage_used_pct < 95`
@@ -147,7 +149,7 @@ def _eligible(now: datetime, daily: timedelta) -> list[rf.Contact]:
 def _pick() -> rf.Contact:
     """A contact `_eligible` accepts: one whose list is empty if there is one among them,
     else the first. If none is left (every contact in Mission Planning's latest schedules spans the
-    daily cycle), runs the clock at 30x past the next daily cycle, when Mission Planning
+    daily cycle), runs the clock at 10x (D-34) past the next daily cycle, when Mission Planning
     publishes new schedules, and tries again, for at most PICK_RETRY (simulated)."""
     daily = planning.daily_time(content.scenario())
     give_up = simtime.now() + PICK_RETRY
@@ -168,7 +170,7 @@ def _pick() -> rf.Contact:
             f"also after running the clock to {simtime.fmt(now)}"
         )
         simtime.advance_to(
-            after, then_speed=10, max_real_s=PICK_RETRY.total_seconds() / config.MAX_SPEED
+            after, then_speed=10, max_real_s=PICK_RETRY.total_seconds() / config.MAX_TEST_SPEED
         )
 
 
@@ -189,7 +191,14 @@ def _exe(rec: kafka.Record) -> cc.Execution:
     )
 
 
-@pytest.mark.parametrize("speed", ["10", "30", "changing", *(f"changing-seed{n}" for n in SEEDS)])
+SPEEDS = [
+    "10",  # D-34: "30" dropped
+    pytest.param("changing", marks=pytest.mark.slow),
+    *(pytest.param(f"changing-seed{n}", marks=pytest.mark.slow) for n in SEEDS),
+]
+
+
+@pytest.mark.parametrize("speed", SPEEDS)
 def test_tc11_nominal_contact_with_two_dynamic_activities(
     speed: str,
     cc_procs: procs.Procedures,
