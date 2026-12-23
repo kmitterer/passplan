@@ -116,6 +116,13 @@ new procedures `early`, `over`, `boom`). Settled names in their `ASSUMED`: 409 `
 `data-uploaded-schedule-version` on the spacecraft's element (support/ui.py), and
 `set-telemetry` of `schedule_version` (support/rf.py).
 
+TC-68 (`test_tc68_contact_timeline.py`, REQ-066) reads the contact timeline `/active-beta`
+(design.md §7.1; its names are in `support/ui.py`) over the running default scenario, which
+must already run at 10x (the test doesn't change the clock): a real `nominal` contact with
+`health-check` failed at step 3 (`fail-step`) and another held for 90 s and resumed, compared
+about once a second with passplan-executive's contacts and forecasts; then the window of 2
+contacts before and 3 after. The cross and the box are found in the CSS by a heuristic.
+
 Contact IDs (#28, BD-106): Mission Planning's IDs are checked in the form
 `support/planning.py` selects, `PASSPLAN_CONTACT_IDS=identity` (`c-<16 hex>`, the default)
 or `numbered` (the old `C-<scid>-<nnnn>`, if #28 is cut); stand-ins always use a random

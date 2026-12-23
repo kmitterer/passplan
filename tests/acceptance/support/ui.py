@@ -205,6 +205,31 @@ A_LOAD_STATE = "data-load-state"
 A_UPLOADED_VERSION = "data-uploaded-schedule-version"
 LOAD_NONE, LOAD_ACTIVE, LOAD_NOT_ACTIVE = "none", "active", "not-active"
 
+# ---- Active (beta), the contact timeline (design.md §7.1, REQ-066, BD-112) ----
+# Fixed by design.md §7.1: the route and its query, the fragment, the SSE event, the table and
+# now line ids, the row id and its data- attributes, the marks and their states.
+ACTIVE_BETA = "/active-beta"
+FRAGMENT_TIMELINE = "/fragments/timeline"
+SSE_TIMELINE = "timeline"
+Q_BEFORE, Q_BEFORE_UNIT, Q_AFTER, Q_AFTER_UNIT = "before", "before_unit", "after", "after_unit"
+UNIT_HOURS, UNIT_CONTACTS = "h", "n"
+ID_TIMELINE_TABLE = "timeline-table"
+ID_TIMELINE_NOW = "timeline-now"
+TIMELINE_ROW_PREFIX = "tl-"
+
+
+def id_timeline_row(contact_id: str) -> str:
+    return f"{TIMELINE_ROW_PREFIX}{contact_id}"
+
+
+A_GROUP = "data-group"  # a row's group; §7.1 names it but not its values
+A_RAN = "data-ran"  # k of k/N: procedures run or running
+A_TOTAL = "data-total"  # N: planned
+A_PROCEDURE = "data-procedure"  # on a mark
+MARK_TAG, MARK_CLASS = "i", "mark"  # `i.mark`
+MARK_STATES = {"forecast", "running", "pass", "fail", "notrun"}
+TIMELINE_STATES = {"scheduled", "active", "paused", "complete", "rejected"}
+
 TRUE, FALSE = "true", "false"
 KINDS = {"template", "dynamic"}
 TASK_STATES = {

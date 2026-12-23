@@ -1114,8 +1114,9 @@ by version with their SHA-256 in a comment, from the projects' official releases
   table `#timeline-table` in AOS order: completed contacts, then the active ones (all of
   them, whatever the window), then a now line (`#timeline-now`), then the upcoming ones;
   a contact keeps its row
-  (`#tl-{contact_id}`, with `data-group`, `data-state`, `data-result`, `data-ran`,
-  `data-total`) from scheduled to complete. Columns: SCID, contact, antenna, AOS, LOS,
+  (`#tl-{contact_id}`, with `data-group` `past|active|upcoming`, `data-state`,
+  `data-result`, `data-ran`, `data-total`) from scheduled to complete; its last cell,
+  `td.status`, holds the contact status, and a step reads `step k/N`. Columns: SCID, contact, antenna, AOS, LOS,
   state (`scheduled`, `active`, `paused`, `complete`, `rejected`), procedures run or
   running / planned (k/N), a track of the contact window with one mark per activity
   (`i.mark` with `data-state` `forecast|running|pass|fail|notrun` and `data-procedure`;
