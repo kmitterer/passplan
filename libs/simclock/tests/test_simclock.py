@@ -443,3 +443,56 @@ class TestCancellingAWaiter:
         event.set()
         await settle()
         assert waiter.result() is True
+
+
+def others() -> set[asyncio.Task[Any]]:
+    """The tasks still pending besides the test's own."""
+    return {task for task in asyncio.all_tasks() if task is not asyncio.current_task()}
+
+
+class TestNoHelperLeftPending:
+    """Issue #43: a waiter cancelled while it waits cancels and awaits every helper task, so
+    none is left pending to be destroyed later ("Task was destroyed but it is pending!")."""
+
+    async def _cancelled_while_waiting(
+        self, start: Callable[[SimClock, asyncio.Event], Any]
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        loop.set_debug(True)
+        clock = SimClock(ManualWallClock(WALL0))
+        clock.set_anchor(anchor(10))
+        event = asyncio.Event()
+        before = others()
+        waiter = asyncio.ensure_future(start(clock, event))
+        await settle()
+        assert len(others() - before) > 1  # the waiter and its helpers
+        waiter.cancel()
+        await settle()
+        assert waiter.cancelled()
+        assert others() - before == set()
+
+    async def test_wait_event_with_a_deadline(self) -> None:
+        await self._cancelled_while_waiting(
+            lambda clock, event: clock.wait_event(event, SIM0 + timedelta(seconds=100))
+        )
+
+    async def test_wait_event_without_a_deadline(self) -> None:
+        await self._cancelled_while_waiting(lambda clock, event: clock.wait_event(event))
+
+    async def test_sleep_until(self) -> None:
+        async def sleeper(clock: SimClock, event: asyncio.Event) -> None:
+            await clock.sleep_until(SIM0 + timedelta(seconds=100))
+
+        await self._cancelled_while_waiting(sleeper)
+
+    async def test_wait_event_that_ends(self) -> None:
+        clock = SimClock(ManualWallClock(WALL0))
+        clock.set_anchor(anchor(10))
+        event = asyncio.Event()
+        before = others()
+        waiter = asyncio.ensure_future(clock.wait_event(event, SIM0 + timedelta(seconds=100)))
+        await settle()
+        event.set()
+        await settle()
+        assert waiter.result() is True
+        assert others() - before == set()
