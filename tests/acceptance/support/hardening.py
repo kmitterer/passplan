@@ -504,6 +504,18 @@ def redis_keys() -> list[RedisKey]:
     return out
 
 
+def key_names(prefix: str) -> list[str]:
+    """The names of the keys that start with `prefix`, listed by `inspector` with one SCAN
+    (seconds, where `redis_keys`, which asks each key's type and PTTL, takes minutes on a
+    stack with thousands of keys)."""
+    lines = [
+        line for line in as_inspector("--scan", "--pattern", f"{prefix}*").splitlines() if line
+    ]
+    other = [line for line in lines if not line.startswith(prefix)]
+    assert not other, f"listing keys as {INSPECTOR}: {other[0][:200]!r}"
+    return sorted(set(lines))
+
+
 def as_app(app: str, *args: str, keys: list[str] | None = None) -> str:
     """Run redis-cli in the redis container as `app`'s ACL user: with `args`, one command;
     with `keys` (and no args), DEL them in batches. Returns the output."""
