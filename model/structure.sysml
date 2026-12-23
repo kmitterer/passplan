@@ -15,7 +15,9 @@ package PassPlanStructure {
     item def ContactSchedule {
         doc /* The complete, versioned contact schedule for ONE spacecraft over the
              * horizon; each contact has contact ID, antenna, AOS, LOS and contact type.
-             * A newer one replaces the previous one for that SCID. */
+             * A newer one replaces the previous one for that SCID. A contact ID is an
+             * identity, not a position: c-<16 lowercase hex>, assigned once by Mission
+             * Planning and the same in every schedule version (REQ-065, BD-106). */
     }
     item def SpcLoad {
         doc /* Stored program command load for one spacecraft: the mechanism that loads

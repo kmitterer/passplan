@@ -2,8 +2,9 @@ package PassPlanRequirements {
     doc /* Requirements for passplan and the demo. Every requirement has a stable
          * short name REQ-nnn, never reused; tests that verify it carry the same ID.
          *   REQ-0xx  passplan-executive functional requirements, traced to CONOPS CAP-nn,
-         *            and the interface requirements on command-control they rely on
-         *            (CommandControlRequirement, BD-102)
+         *            and the interface requirements on command-control and
+         *            Mission Planning they rely on (CommandControlRequirement, BD-102;
+         *            MissionPlanningRequirement, BD-106)
          *   REQ-1xx  passplan-administrator functional requirements
          *   REQ-7xx  demo environment requirements
          *   REQ-9xx  platform (Kubernetes readiness) requirements, for every
@@ -47,6 +48,14 @@ package PassPlanRequirements {
         subject commandControl : CommandControlEmulator;
     }
 
+    requirement def MissionPlanningRequirement {
+        doc /* Base for interface requirements whose subject is Mission Planning (the
+             * mission-planning emulator in the demo): what passplan-executive relies on
+             * Mission Planning to do (BD-106). Numbered with passplan-executive's
+             * requirements, like CommandControlRequirement. */
+        subject missionPlanning : MissionPlanningEmulator;
+    }
+
     requirement def PlatformRequirement {
         doc /* Base for the platform requirements REQ-901 to REQ-905, whose subject is
              * every application, not only passplan-executive (BD-110): each of the eight
@@ -77,10 +86,28 @@ package PassPlanRequirements {
              * update its contact execution in place; when it no longer contains a
              * contact, passplan-executive shall cancel the contact execution. A contact execution
              * that is already active shall finish under the schedule it started with.
+             * A contact is the same contact when it has the same contact ID (REQ-065);
+             * passplan-executive never infers identity from times or antenna.
              * When a newer schedule has again a contact whose execution was cancelled,
              * or changes a contact whose execution was rejected, passplan-executive
              * shall replace that execution with a new scheduled one; the events already
              * published are the record of the old one (BD-105). */
+        @ConopsTrace { refs = ("CAP-01", "CAP-02"); }
+    }
+
+    requirement <'REQ-065'> contactIdentity : MissionPlanningRequirement {
+        doc /* Mission Planning shall give each contact an ID of the form c-<uid>, where
+             * <uid> is 16 lowercase hexadecimal characters (^c-[0-9a-f]{16}$), assigned
+             * once. The ID shall stay the same in every later schedule version, also
+             * when the contact's AOS, LOS, antenna or contact type change, shall not
+             * depend on any other contact, and shall never be used for a different
+             * contact; a different pass is a new contact with a new ID (BD-106). The
+             * demo's mission-planning derives it deterministically, so that two runs of
+             * a scenario give the same IDs (REQ-703): the first 16 hexadecimal
+             * characters of SHA-256 over scenario, SCID, site and the visibility's AOS
+             * (docs/design.md section 6.1). A contact-schedule.update with an ID of
+             * another form fails contract validation and is skipped (design.md section
+             * 2.4). */
         @ConopsTrace { refs = ("CAP-01", "CAP-02"); }
     }
 

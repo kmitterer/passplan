@@ -591,4 +591,16 @@ package PassPlanVerification {
             verify confirmSpcLoad;
         }
     }
+
+    verification def <'TC-67'> TC67 {
+        doc /* Contact IDs are c-<16 hex>, unique, stable across schedule versions and
+             * the same in two runs; a schedule with another form is skipped (added
+             * 2026-12-22)
+             * Test: @pytest.mark.tc("TC-67") in tests/acceptance. */
+        subject missionPlanning : MissionPlanningEmulator;
+        objective {
+            verify contactIdentity;
+            verify applyScheduleChange;
+        }
+    }
 }
