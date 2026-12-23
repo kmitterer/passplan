@@ -565,4 +565,16 @@ package PassPlanVerification {
             verify runDynamicList;
         }
     }
+
+    verification def <'TC-65'> TC65 {
+        doc /* A prompt answered with retry while the spacecraft is paused is refused
+             * and the prompt stays open; a retry accepted before a pause completes as
+             * cancelled when the old execution finishes during the pause (added
+             * 2026-12-22)
+             * Test: @pytest.mark.tc("TC-65") in tests/acceptance. */
+        objective {
+            verify pause;
+            verify prompt;
+        }
+    }
 }

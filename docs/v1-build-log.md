@@ -50,6 +50,8 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | D-31 | 6 | (BD-111) The latest event for a compacted key wins: passplan-executive applies a template or procedure update even when its `version` is lower than the one it holds, so reverting a content file (e.g. a `git revert`) takes effect. Before, it kept the higher version, and a test that restored `nominal.yaml` left tx-off 10 s early for the rest of the session | apps (passplan-executive); BD-111, design §4.8 |
 | D-32 | 6 | (Owner, 2026-12-22) The increment 6 retest was shortened and then stopped: after one full run, the destructive suite and TC-11 at 30x ×3 on the fixed build, the second full run on the same stack was cut, and increment 6 merged. Increment 7 is not merged for the Wednesday demo; it and the open issues move to v1.5 | this log, milestone `v1.5` |
 | D-33 | 6 | Misses only by timing under load are test-case concerns, not product bugs, unless they recur; the measured numbers are recorded below | test-case corrections |
+| D-35 | 8 | #30: the model's pause, hold and manual-mode guards are complete. REQ-044 ("in a held contact execution") states where an operator start must be allowed, not where it is refused: an operator may start an activity in an active contact whether held or not, in either DynamicListMode, but not while paused, as `operatorStart` says and increment 6 settled with the verifier. The `ActivityStartCommand` doc says so; no guard changes | behavior.sysml, design.md §4.9 |
+| D-36 | 8 | #30: a retry is refused while the spacecraft is paused (409 `paused`), and a retry accepted before a pause completes the task as cancelled when the old execution finishes. REQ-040 says a paused spacecraft starts no task, and a retry runs the whole procedure again; the code allowed it. `retryChecksPass` now includes "spacecraft operating"; REQ-040 names the retry; TC-65 added | behavior.sysml, requirements.sysml, design.md §4.3 |
 
 ## Test case corrections
 
@@ -68,6 +70,7 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | TC-64 | Added: approvals per contact, a grant that lapses and a deny | BD-101; TC-38 is unchanged, as it doesn't contradict the per-contact rule |
 | TC-41 (test) | The poller's longest gap is held to 1 s, TC-41's own limit, not 0.5 s | A 0.52 s gap came from the test host; passplan-ui answered under 0.3 s |
 | Watchdog spec (test) | `task.recover` after a command-control restart may come up to 5 s simulated after `task.begin`, not 2 s | Missed by 2.3 s and 2.4 s: command-control works off its backlog after the restart |
+| TC-65 | Added: a retry while paused is refused; a retry accepted before a pause ends as cancelled | D-36 (REQ-040) |
 | TC-08, spacecraft spec (test) | Use the tests' own `zz-test-` SCIDs, or a date not on board | From increment 6, scenario spacecraft run real contacts and daily SPC loads, so tests collided with them |
 
 ## Increment 6 results and open points (2026-12-22)

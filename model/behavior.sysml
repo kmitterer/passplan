@@ -160,7 +160,12 @@ package PassPlanBehavior {
              * activity in a held contact execution, or a dynamic activity in manual
              * mode (BD-21, REQ-038, REQ-044). Pre-start checks still apply (BA-06),
              * so an expired spc-load is refused (BD-54), and so is an activity of scope
-             * spacecraft while the spacecraft is commanded by an earlier task (BD-90). */
+             * spacecraft while the spacecraft is commanded by an earlier task (BD-90).
+             * The command is accepted in an active contact execution whether it is held
+             * or not, and in either DynamicListMode: a hold and manual mode stop
+             * automation only. A paused spacecraft refuses it (REQ-040), as the
+             * operatorStart guards of TemplateActivityStates and DynamicActivityStates
+             * say (design.md section 4.9, build log D-35). */
     }
     item def CancelCommand :> OperatorAction {
         doc /* Operator command cancel: cancel the running task, or a planned template
@@ -522,7 +527,10 @@ package PassPlanBehavior {
             doc /* The pre-start checks pass for a new execution of this task now,
                  * including that it can finish before its bound. An approval already
                  * granted for the task still holds (BD-85). The task's own execution
-                 * doesn't count as an earlier one commanding the spacecraft (BD-90). */
+                 * doesn't count as an earlier one commanding the spacecraft (BD-90).
+                 * The spacecraft must be operating: a paused spacecraft starts no new
+                 * execution, a retry included (REQ-040, build log D-36). A hold doesn't
+                 * count, since a retry is an Operator's request. */
         }
 
         entry; then starting;

@@ -256,7 +256,9 @@ executions that use it within 5 s (real, REQ-007). 1,000 contacts must build wit
   activity, or leaves a dynamic one on the list, with the reason (REQ-024).
 - A start publishes `passplan.task.execute` with a new `execution_id`, which command-control
   uses as its idempotency key (REQ-030). A retry is a new execution of the same task
-  (BD-56).
+  (BD-56). A paused spacecraft starts no new execution, a retry included: a retry answer is
+  refused with 409 `paused`, and a retry accepted before the pause completes the task as
+  cancelled when the old execution finishes (REQ-040, D-36). A hold doesn't stop a retry.
 - **Bounds:** a running task is sent `task.cancel` at its bound (LOS for spacecraft tasks,
   the end of the dynamic window for dynamic ones, `contact.stop` for ground tasks, BD-18),
   and completes as cancelled once command-control confirms (REQ-039).
@@ -422,7 +424,8 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
   `{"scids", "mode": "manual"|"automated", "reason"?}`; pause and resume `{"scids",
   "reason"?}`; others `{"reason"?}`. A 409's `detail` starts with its code. Records carry
   `scid`, `action`, `actor` (`X-Demo-User`), `reason`, and `selection_id` for a selection.
-  An operator start is evaluated by the pre-start checks in any mode; `expired-load` wins
+  An operator start is evaluated by the pre-start checks in any mode (held or not, manual
+  or automated; the model's `operatorStart` guards, D-35); `expired-load` wins
   over `held`, and `another-contact-commanding` over the rest. A dynamic activity started by
   an operator must still be inside the dynamic window. `contact-held-up` may come at once.
   `contact.request` is sent once per at-risk load, `window_start` about the request time and

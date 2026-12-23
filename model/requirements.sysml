@@ -341,7 +341,8 @@ package PassPlanRequirements {
     requirement <'REQ-040'> pause : ServiceRequirement {
         doc /* passplan-executive shall keep a PassplanMode (operating or paused) per spacecraft,
              * which the Ops Lead may set for a selection of spacecraft (one, several or
-             * all) (BD-44). For a paused spacecraft passplan-executive shall start no task, shall keep tracking
+             * all) (BD-44). For a paused spacecraft passplan-executive shall start no task,
+             * nor a new execution of a task for a retry, shall keep tracking
              * task executions already in progress, and shall still apply REQ-039 and
              * issue contact.start and contact.stop (BD-42). */
         @ConopsTrace { refs = "CAP-08"; }
