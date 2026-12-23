@@ -36,6 +36,8 @@ from spacecraft.scenario import load_scids
 from spacecraft.vehicle import Frame, Vehicle
 
 log = logging.getLogger(__name__)
+REJECTED_BY_FAULT = "command-rejected"
+"""``event.reason`` of a telecommand a ``reject-command`` fault rejected (#47)."""
 
 SERVICE = "spacecraft"
 STOP_FLUSH_S = 2.0
@@ -300,6 +302,11 @@ class Fleet:
                     },
                 },
             )
+        # event.reason is a code (logging.md §2): the vehicle's own checks give one; a
+        # reject-command fault's reason is free text from whoever posted it (#47).
+        reason, details = ack.reason, {"command": telecommand.command}
+        if rejection is not None:
+            reason, details = REJECTED_BY_FAULT, {**details, "reason": ack.reason}
         log.info(
             "Telecommand received",
             extra={
@@ -307,13 +314,13 @@ class Fleet:
                 if ack.result == "accepted"
                 else actions.COMMAND_REJECTED,
                 "event.outcome": "success" if ack.result == "accepted" else "failure",
-                "event.reason": ack.reason,
+                "event.reason": reason,
                 "labels": {
                     "scid": telecommand.scid,
                     "execution_id": telecommand.execution_id,
                     "cloudevent_id": event.id,
                 },
-                "details": {"command": telecommand.command},
+                "details": details,
             },
         )
         return vehicle, frames

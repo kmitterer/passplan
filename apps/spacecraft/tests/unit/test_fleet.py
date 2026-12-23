@@ -318,6 +318,10 @@ async def test_reject_command_fault_rejects_the_next_commands_of_that_name(
     assert fleet.rejections == []
     applied = [r for r in caplog.records if getattr(r, "event.action", "") == "fault-applied"]
     assert [r.details["fault_id"] for r in applied] == [fault_id, fault_id]
+    rejected = [r for r in caplog.records if getattr(r, "event.action", "") == "command-rejected"]
+    # #47: a code in event.reason, the fault's free text in details
+    assert [getattr(r, "event.reason") for r in rejected] == ["command-rejected"] * 2
+    assert [r.details["reason"] for r in rejected] == ["heater busy"] * 2  # type: ignore[attr-defined]
 
 
 async def test_clear_drops_the_pending_rejections() -> None:

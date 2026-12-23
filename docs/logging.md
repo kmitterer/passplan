@@ -115,7 +115,7 @@ A new field is added here first. IDs are strings in every application, including
 | `execution-interrupted` | warn | command-control restarted while the execution ran |
 | `cancel-after-finish` | info | A `task.cancel` for an execution that already finished is ignored |
 | `step-verified`, `step-failed` | debug | A step's result |
-| `command-accepted`, `command-rejected` | info | The spacecraft received a telecommand |
+| `command-accepted`, `command-rejected` | info | The spacecraft received a telecommand. A rejection's `event.reason` is `unknown-command` or `bad-params`, or `command-rejected` for a `reject-command` fault, whose own text is in `details.reason` (#47) |
 | `fault-injected` | info | `POST /v1/faults` changed an emulator |
 | `fault-applied` | info | A fault on demand took effect (design.md §6.7): bound to an execution (command-control; `details.kind`, `details.fault_id`) or rejected a command (spacecraft) |
 | `faults-cleared` | info | `POST /v1/faults` `{"kind": "clear"}` removed an emulator's pending faults (`details.dropped`); faults already bound to an execution still apply |
