@@ -1,6 +1,6 @@
 # passplan sequence diagrams
 
-Drawn from the sixteen sequences (`occurrence def`) in `model/behavior.sysml`. The
+Drawn from the nineteen sequences (`occurrence def`) in `model/behavior.sysml`. The
 model is the source of truth: change it first, then update the diagram here.
 NominalContact is one sequence drawn in three views, so a change to it updates all three.
 
@@ -47,6 +47,9 @@ defined before PauseAndResume; the order there has no meaning.
 | 14 | [AddActivity](#14-addactivity) | Mission Planning or the operator adds an activity to a dynamic list |
 | 15 | [StalledTask](#15-stalledtask) | A task goes quiet, the operator is warned, and the task recovers |
 | 16 | [ApproveHazardousActivity](#16-approvehazardousactivity) | The Ops Lead approves a hazardous activity for one contact; a missed deadline keeps another from starting |
+| 17 | [SpcLoadAtRisk](#17-spcloadatrisk) | The daily load fails in the last contact before its day; an alert and a contact request follow, and the load is uploaded in the new contact |
+| 18 | [MissedOrShortContact](#18-missedorshortcontact) | The link drops before LOS; passplan keeps to the schedule and grades the contact fail |
+| 19 | [RestartReconciliation](#19-restartreconciliation) | passplan-executive restarts and asks command-control what became of an open execution |
 
 ## 1. NominalContact
 
@@ -706,4 +709,114 @@ sequenceDiagram
     PE->>UI: passplan.alert.raise.v1 (approval-missing)
     UI-->>OL: shows alert
     Note over PE: the activity stays listed, and contact 3 gets a new request
+```
+
+## 17. SpcLoadAtRisk
+
+OS-03, UC-03, REQ-011, REQ-012, REQ-045, BD-36, BD-38, BD-107. The daily `spc-load` fails
+in the spacecraft's last contact before the day the load covers. Once that contact has
+stopped with the load still listed, passplan-executive raises `load-at-risk` and asks
+Mission Planning for a contact, with the load's day start as the end of the window. In
+the new contact the load passes: it is **uploaded** and leaves the list. It is **active**
+once the spacecraft reports its `schedule_version`; if a report sampled more than 2 s after
+the pass shows an older one, a second `load-at-risk` follows (design §4.5). Once the
+load's day has ended it is expired and never starts (BD-54).
+
+```mermaid
+sequenceDiagram
+    actor OP as Operator
+    participant UI as passplan-ui
+    participant MP as mission-planning
+    participant PA as passplan-administrator
+    participant PE as passplan-executive
+    participant CC as command-control
+    MP->>PA: mission-planning.activity.add.v1 (spc-load)
+    PA->>PE: passplan.dynamic-list.update.v1
+    PA->>UI: passplan.dynamic-list.update.v1
+    Note over PE: last contact before the load's day
+    PE->>CC: passplan.task.execute.v1 (spc-load)
+    CC->>PE: command-control.task.finish.v1 (fail)
+    PE->>UI: passplan.task.complete.v1 (fail; the load stays listed)
+    PE->>PE: passplan.contact.stop.v1
+    par
+        PE->>UI: passplan.alert.raise.v1 (load-at-risk)
+        UI-->>OP: shows alert
+    and
+        PE->>MP: passplan.contact.request.v1
+        MP->>PE: mission-planning.contact-schedule.update.v1 (a new contact)
+    end
+    PE->>PE: passplan.contact.start.v1 (new contact)
+    PE->>CC: passplan.task.execute.v1 (spc-load)
+    CC->>PE: command-control.task.finish.v1 (pass)
+    PE->>UI: passplan.task.complete.v1 (pass; uploaded)
+    PE->>MP: passplan.activity.complete.v1
+    PE->>PA: passplan.activity.complete.v1
+    opt the spacecraft reports the older schedule_version after the pass
+        CC->>PE: command-control.spacecraft-state.report.v1
+        PE->>UI: passplan.alert.raise.v1 (load-at-risk: uploaded, not active)
+    end
+```
+
+## 18. MissedOrShortContact
+
+OS-11, UC-11, REQ-039, REQ-047, BD-30. The link drops before LOS (ground fault
+`drop-early`). passplan-executive keeps to the scheduled times; the ground's AOS and LOS
+are recorded and shown, never acted on. The spacecraft task running when the link drops
+fails when its command isn't verified within 30 s; later spacecraft tasks fail the same
+way or are cancelled at LOS, and ground tasks still run. The contact is graded fail. With
+no link at all (`no-link`), there is no `signal.acquire` or `signal.lose`, and every
+spacecraft task fails. A dynamic activity that didn't pass stays listed; an `spc-load` that
+wasn't uploaded falls under SpcLoadAtRisk.
+
+```mermaid
+sequenceDiagram
+    actor OP as Operator
+    participant UI as passplan-ui
+    participant MP as mission-planning
+    participant GR as ground
+    participant PE as passplan-executive
+    participant CC as command-control
+    PE->>PE: passplan.contact.start.v1
+    GR->>PE: ground.signal.acquire.v1
+    GR->>UI: ground.signal.acquire.v1
+    PE->>CC: passplan.task.execute.v1 (spacecraft task)
+    PE->>UI: passplan.task.execute.v1 (spacecraft task)
+    GR->>PE: ground.signal.lose.v1 (before LOS)
+    GR->>UI: ground.signal.lose.v1 (before LOS)
+    Note over CC: command not verified within 30 s
+    CC->>PE: command-control.task.finish.v1 (fail)
+    PE->>UI: passplan.task.complete.v1 (fail)
+    UI-->>OP: shows task failed
+    Note over PE: later spacecraft tasks fail or are cancelled at LOS; ground tasks run
+    PE->>PE: passplan.contact.stop.v1
+    PE->>MP: passplan.contact.complete.v1 (fail)
+    PE->>UI: passplan.contact.complete.v1 (fail)
+```
+
+## 19. RestartReconciliation
+
+REQ-062, REQ-705, CAP-11. passplan-executive restarts while a task execution is open. It
+reloads its state from PostgreSQL, continues each topic from its saved position (the
+catalog topics from the start, BD-108), applies contact times that passed while it was
+down, and asks command-control about every execution it still thinks open, over
+`ExecutionQueryApi`. If command-control doesn't answer, the execution stays open and the
+watchdog covers it (REQ-031).
+
+```mermaid
+sequenceDiagram
+    participant UI as passplan-ui
+    participant PE as passplan-executive
+    participant CC as command-control
+    Note over PE: restarted; state reloaded from PostgreSQL
+    PE-->>CC: HTTP: GET /v1/executions/{execution_id}
+    CC-->>PE: the execution (state, step, result)
+    alt it finished while passplan-executive was down
+        PE->>UI: passplan.task.complete.v1 (as its task.finish)
+        PE->>CC: passplan.task.execute.v1 (the spacecraft's next task)
+        PE->>UI: passplan.task.execute.v1 (the spacecraft's next task)
+    else it is still running
+        Note over PE: stays open; events from Kafka move it on, a repeated one changes nothing
+        CC->>PE: command-control.task.finish.v1
+        PE->>UI: passplan.task.complete.v1
+    end
 ```

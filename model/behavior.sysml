@@ -1558,4 +1558,133 @@ package PassPlanBehavior {
         first deadline2 then alert2ForUi;
         first alert2ForUi then showAlert2;
     }
+
+    occurrence def SpcLoadAtRisk {
+        doc /* OS-03, UC-03, BD-36, BD-38, BD-107: Mission Planning adds the daily spc-load
+             * to the list. Its task fails in the spacecraft's last contact before the day
+             * the load covers, so once that contact has stopped, passplan-executive raises
+             * load-at-risk and asks Mission Planning for a contact (REQ-012, REQ-045). A
+             * new schedule adds one; the load runs there and passes, so it is uploaded and
+             * leaves the list, and Mission Planning learns of it from activity.complete.
+             * Optionally, the spacecraft then reports the older schedule_version, so the
+             * uploaded load isn't active: a second load-at-risk (REQ-011). */
+        part operator : SpacecraftOperator;
+        part ui : PassPlanUi;
+        part missionPlanning : MissionPlanningEmulator;
+        part passplanAdministrator : PassPlanAdministrator;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
+
+        message addLoad of ActivityAdd from missionPlanning to passplanAdministrator;
+        message loadListed of DynamicListUpdate from passplanAdministrator to passplanExecutive;
+        message listForUi of DynamicListUpdate from passplanAdministrator to ui;
+        message execute1 of TaskExecute from passplanExecutive to commandControl;
+        message finish1 of TaskFinish from commandControl to passplanExecutive;
+        message failed1ForUi of TaskComplete from passplanExecutive to ui;
+        message close1 of ContactStop from passplanExecutive to passplanExecutive;
+        message atRiskForUi of AlertRaise from passplanExecutive to ui;
+        message showAtRisk of PassplanView from ui to operator;
+        message contactRequest of ContactRequest from passplanExecutive to missionPlanning;
+        message schedule of ContactScheduleUpdate from missionPlanning to passplanExecutive;
+        message open2 of ContactStart from passplanExecutive to passplanExecutive;
+        message execute2 of TaskExecute from passplanExecutive to commandControl;
+        message finish2 of TaskFinish from commandControl to passplanExecutive;
+        message passed2ForUi of TaskComplete from passplanExecutive to ui;
+        message uploaded of ActivityComplete from passplanExecutive to missionPlanning;
+        message uploadedForAdministrator of ActivityComplete from passplanExecutive to passplanAdministrator;
+        message olderVersion[0..1] of SpacecraftState from commandControl to passplanExecutive;
+        message notActiveForUi[0..1] of AlertRaise from passplanExecutive to ui;
+
+        first addLoad then loadListed;
+        first addLoad then listForUi;
+        first loadListed then execute1;
+        first execute1 then finish1;
+        first finish1 then failed1ForUi;
+        first finish1 then close1;
+        first close1 then atRiskForUi;
+        first atRiskForUi then showAtRisk;
+        first close1 then contactRequest;
+        first contactRequest then schedule;
+        first schedule then open2;
+        first open2 then execute2;
+        first execute2 then finish2;
+        first finish2 then passed2ForUi;
+        first finish2 then uploaded;
+        first finish2 then uploadedForAdministrator;
+        first finish2 then olderVersion;
+        first olderVersion then notActiveForUi;
+    }
+
+    occurrence def MissedOrShortContact {
+        doc /* OS-11, UC-11, BD-30: the link drops before LOS (the ground fault
+             * drop-early). passplan-executive keeps to the scheduled times: the ground's
+             * AOS and LOS are recorded and shown, not acted on. The spacecraft task
+             * running when the link drops fails when its command isn't verified within
+             * 30 s; later spacecraft tasks fail the same way or are cancelled at LOS
+             * (REQ-039); ground tasks still run. At contact.stop the contact is graded
+             * fail (REQ-047). With no link at all (no-link) there is no
+             * signal.acquire or signal.lose and every spacecraft task fails. */
+        part operator : SpacecraftOperator;
+        part ui : PassPlanUi;
+        part missionPlanning : MissionPlanningEmulator;
+        part ground : GroundEmulator;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
+
+        message open of ContactStart from passplanExecutive to passplanExecutive;
+        message acquire of ContactStatus from ground to passplanExecutive;
+        message acquireForUi of ContactStatus from ground to ui;
+        message execute of TaskExecute from passplanExecutive to commandControl;
+        message executeForUi of TaskExecute from passplanExecutive to ui;
+        message lose of ContactStatus from ground to passplanExecutive;
+        message loseForUi of ContactStatus from ground to ui;
+        message finishFail of TaskFinish from commandControl to passplanExecutive;
+        message failedForUi of TaskComplete from passplanExecutive to ui;
+        message showFailed of PassplanView from ui to operator;
+        message close of ContactStop from passplanExecutive to passplanExecutive;
+        message graded of ContactComplete from passplanExecutive to missionPlanning;
+        message gradedForUi of ContactComplete from passplanExecutive to ui;
+
+        first open then acquire;
+        first open then acquireForUi;
+        first acquire then execute;
+        first acquire then executeForUi;
+        first execute then lose;
+        first execute then loseForUi;
+        first lose then finishFail;
+        first finishFail then failedForUi;
+        first failedForUi then showFailed;
+        first finishFail then close;
+        first close then graded;
+        first close then gradedForUi;
+    }
+
+    occurrence def RestartReconciliation {
+        doc /* REQ-062, REQ-705, CAP-11: passplan-executive restarts while a task
+             * execution is open. It reloads its state from PostgreSQL, continues each
+             * topic from its saved position, applies contact times that passed while it
+             * was down, and asks command-control for each execution it still thinks open
+             * (GET /v1/executions/{id} over ExecutionQueryApi). One that finished while it
+             * was down is applied as its task.finish: the task completes, and the
+             * spacecraft's next task can start. One still running stays open; its events
+             * arrive from Kafka as usual, and applying one again changes nothing. If
+             * command-control doesn't answer, the execution stays open and the watchdog
+             * covers it (REQ-031). */
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
+
+        message executionRecord of TaskExecutionRecord from commandControl to passplanExecutive;
+        message completeForUi[0..1] of TaskComplete from passplanExecutive to ui;
+        message executeNext[0..1] of TaskExecute from passplanExecutive to commandControl;
+        message executeNextForUi[0..1] of TaskExecute from passplanExecutive to ui;
+        message finish[0..1] of TaskFinish from commandControl to passplanExecutive;
+        message finishedForUi[0..1] of TaskComplete from passplanExecutive to ui;
+
+        first executionRecord then completeForUi;
+        first completeForUi then executeNext;
+        first completeForUi then executeNextForUi;
+        first executionRecord then finish;
+        first finish then finishedForUi;
+    }
 }
