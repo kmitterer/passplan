@@ -948,7 +948,7 @@ from the offsets saved in Redis (ADR 0008).
 ### 6.7 Faults (increment 6 on demand, increment 7 from the scenario)
 
 Every emulator's `POST /v1/faults` takes `{"kind": ..., ...}` and answers 202 with
-`{fault_id, kind}`; an unknown kind or a missing or bad field is 422; `{"kind": "clear"}`
+`{fault_id, kind}` (except `set-telemetry`, which takes effect at once and answers 200 with `{scid, values{}}`, §6.4); an unknown kind or a missing or bad field is 422; `{"kind": "clear"}`
 removes the pending faults of that emulator. Faults are kept in memory only (a restart
 clears them) and each applies once unless it has `count`.
 
@@ -976,7 +976,7 @@ bodies with an `at` time and the emulator's name; sim-clock's scenario runner po
   sim-clock's scenario runner posts `fault` to the target's `POST /v1/faults` once simulated
   time reaches `at` (checked on every clock tick and anchor change, so it follows the speed).
   Each entry is posted once: its index is added to the Redis set `sim-clock:faults:posted`
-  after a 202, so a restart doesn't post it again. A failed post is retried with backoff
+  after a 2xx answer, so a restart doesn't post it again. A failed post is retried with backoff
   until it succeeds; a 422 is logged as an `error` and not retried. The runner logs
   `fault-posted` with the target and kind.
 - **Adding scripted faults at run time.** `POST /v1/scenario/faults` on sim-clock takes one
