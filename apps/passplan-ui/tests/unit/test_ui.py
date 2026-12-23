@@ -18,6 +18,7 @@ from passplan_ui.executive import ExecutiveError, NotFoundError
 from passplan_ui.hub import Hub
 from passplan_ui.main import SERVICE, create_app
 from passplan_ui.store import UiStore
+from passplan_ui.timeline import Reads, Window, build_rows, select
 from passplan_ui.updater import CLOCK_SETTLE_S, READS_AT_ONCE, Updater
 from passplan_ui.upstream import UpstreamError, problem_error
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -1680,3 +1681,292 @@ async def test_an_event_applied_late_is_logged_once_per_interval(
     rig.updater._loaded_at = wall.now().timestamp()
     await rig.updater.handle(event("unknown.v1", {}), Record(600))
     assert len(lagging()) == 2
+
+
+# ---------------------------------------------------------------------------- the contact timeline
+
+
+def finished(contact_id: str, scid: str = "SC-1", **extra: Any) -> dict[str, Any]:
+    """A contact that ended half an hour before T0."""
+    values = {
+        "state": "complete",
+        "aos": at(-1800),
+        "los": at(-1200),
+        "start_at": at(-1920),
+        "stop_at": at(-1080),
+        "result": "pass",
+    }
+    values.update(extra)
+    return contact(contact_id, scid, **values)
+
+
+def activity(activity_id: str, procedure: str, **extra: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "activity_id": activity_id,
+        "kind": "template",
+        "procedure_id": procedure,
+        "earliest_start": at(0),
+        "expected_duration_s": 60,
+        "state": "planned",
+    }
+    values.update(extra)
+    return values
+
+
+def plan(contact_id: str, *names: str, start: float = 1200) -> dict[str, Any]:
+    """A forecast contact whose activities ``a1``, ``a2``, ... start a minute apart."""
+    return {
+        "contact_id": contact_id,
+        "activities": [
+            {
+                "activity_id": f"a{n + 1}",
+                "kind": "template",
+                "procedure_id": name,
+                "projected_start": at(start + 60 * n),
+                "projected_end": at(start + 60 * n + 50),
+            }
+            for n, name in enumerate(names)
+        ],
+    }
+
+
+def reads(*items: dict[str, Any], **kwargs: Any) -> Reads:
+    return Reads(
+        items=[{k: v for k, v in i.items() if k not in ("tasks", "activities")} for i in items],
+        details=kwargs.get(
+            "details", {i["contact_id"]: i for i in items if i["state"] != "scheduled"}
+        ),
+        forecasts=kwargs.get("forecasts", {}),
+        paused=kwargs.get("paused", set()),
+    )
+
+
+@pytest.mark.req("REQ-066")
+def test_the_timeline_window_comes_from_the_query() -> None:
+    assert Window.of({}) == Window(1, "h", 1, "h")
+    assert Window.of({"before": "3", "before_unit": "n", "after": "2"}) == Window(3, "n", 2, "h")
+    assert Window.of({"before": "x", "after": "-1", "after_unit": "bad"}) == Window()
+    assert Window.of({"before": "25"}).before == 1
+    assert Window.of({"before": "25", "before_unit": "n"}).before == 25
+
+
+@pytest.mark.req("REQ-066")
+def test_the_timeline_selects_by_hours_or_by_contacts() -> None:
+    now = T0
+    past = [finished(f"c-p{n}", stop_at=at(-600 * n), aos=at(-600 * n - 700)) for n in (1, 2, 7)]
+    active = contact("c-a1", aos=at(-60), los=at(500), start_at=at(-180), stop_at=at(620))
+    later = [
+        contact(f"c-u{n}", state="scheduled", aos=at(1000 * n), los=at(1000 * n + 400))
+        for n in (1, 2, 4)
+    ]
+    items = [*past, active, *later]
+    by_hours = [c["contact_id"] for c in select(items, Window(), now)]
+    assert by_hours == ["c-p2", "c-p1", "c-a1", "c-u1", "c-u2"]
+    by_count = [c["contact_id"] for c in select(items, Window(1, "n", 1, "n"), now)]
+    assert by_count == ["c-p1", "c-a1", "c-u1"]
+    assert [c["contact_id"] for c in select(items, Window(0, "n", 0, "n"), now)] == ["c-a1"]
+
+
+@pytest.mark.req("REQ-066")
+def test_timeline_rows_show_results_with_their_reason() -> None:
+    passed = finished(
+        "c-pass",
+        activities=[activity("a1", "gep-check", state="complete", result="pass")],
+        tasks=[
+            task(
+                "T1",
+                "a1",
+                state="complete",
+                result="pass",
+                step=2,
+                step_count=2,
+                started_at=at(-1700),
+            )
+        ],
+    )
+    failed = finished(
+        "c-fail",
+        result="fail",
+        reason="template activity failed",
+        activities=[
+            activity("a1", "health-check", state="complete", result="fail"),
+            activity("a2", "tx-off", state="complete", result="cancelled"),
+        ],
+        tasks=[
+            task(
+                "T1",
+                "a1",
+                state="complete",
+                result="fail",
+                failed_step=3,
+                step=3,
+                step_count=4,
+                started_at=at(-1700),
+            )
+        ],
+    )
+    cancelled = finished("c-cancel", state="cancelled", result=None, reason="cancelled by ops")
+    skipped = finished("c-skip", result="skipped", reason="paused")
+    built = build_rows(reads(passed, failed, cancelled, skipped), T0)
+    rows = {r["contact_id"]: r for r in built["rows"]}
+    assert rows["c-pass"]["label"] == "complete"
+    assert rows["c-pass"]["result"] == "pass"
+    assert rows["c-pass"]["reason"] == ""
+    assert [(m["procedure"], m["state"]) for m in rows["c-pass"]["marks"]] == [
+        ("gep-check", "pass")
+    ]
+    assert (rows["c-pass"]["ran"], rows["c-pass"]["total"]) == (1, 1)
+    assert rows["c-fail"]["result"] == "fail"
+    assert rows["c-fail"]["reason"] == "health-check failed at step 3/4"
+    assert [m["state"] for m in rows["c-fail"]["marks"]] == ["fail", "notrun"]
+    assert (rows["c-fail"]["ran"], rows["c-fail"]["total"]) == (1, 2)
+    assert rows["c-cancel"]["label"] == "complete"
+    assert (rows["c-cancel"]["result"], rows["c-cancel"]["reason"]) == (
+        "cancelled",
+        "cancelled by ops",
+    )
+    assert (rows["c-skip"]["result"], rows["c-skip"]["reason"]) == ("skipped", "paused")
+    assert built["failed"] == 1
+    assert built["now_index"] == 4
+
+
+@pytest.mark.req("REQ-066")
+def test_timeline_rows_show_the_running_step_and_paused() -> None:
+    running = contact(
+        "c-run",
+        aos=at(-60),
+        los=at(500),
+        start_at=at(-180),
+        stop_at=at(620),
+        activities=[
+            activity("a1", "gep-check", state="complete", result="pass"),
+            activity("a2", "health-check", state="executing"),
+            activity("a3", "tx-off"),
+        ],
+        tasks=[
+            task(
+                "T1",
+                "a1",
+                state="complete",
+                result="pass",
+                step=2,
+                step_count=2,
+                started_at=at(-150),
+            ),
+            task("T2", "a2", state="running", step=2, step_count=4, started_at=at(-30)),
+        ],
+    )
+    held = {**running, "contact_id": "c-held", "scid": "SC-2", "held": True}
+    other = {**running, "contact_id": "c-other", "scid": "SC-3"}
+    forecast = {"contacts": [plan("c-run", "gep-check", "health-check", "tx-off", start=-100)]}
+    built = build_rows(
+        reads(running, held, other, forecasts={"SC-1": forecast}, paused={"SC-3"}), T0
+    )
+    rows = {r["contact_id"]: r for r in built["rows"]}
+    row = rows["c-run"]
+    assert row["label"] == "active"
+    assert row["group"] == "active"
+    assert [m["state"] for m in row["marks"]] == ["pass", "running", "forecast"]
+    assert row["running"]["procedure"] == "health-check"
+    assert (row["running"]["step"], row["running"]["steps"]) == (2, 4)
+    assert (row["ran"], row["total"]) == (2, 3)
+    assert row["track"]["now"] is not None
+    assert 0 < row["track"]["now"] < 100
+    assert rows["c-held"]["label"] == "paused"
+    assert rows["c-other"]["label"] == "paused"
+
+
+@pytest.mark.req("REQ-066")
+@pytest.mark.req("REQ-056")
+def test_upcoming_timeline_rows_show_their_forecast() -> None:
+    soon = contact(
+        "c-soon", state="scheduled", aos=at(1200), los=at(1800), start_at=at(1080), stop_at=at(1920)
+    )
+    unknown = contact(
+        "c-unk",
+        "SC-2",
+        "scheduled",
+        aos=at(1300),
+        los=at(1900),
+        start_at=at(1180),
+        stop_at=at(2020),
+    )
+    forecast = {"contacts": [plan("c-soon", "gep-check", "tx-on")]}
+    rows = build_rows(reads(soon, unknown, forecasts={"SC-1": forecast}), T0)["rows"]
+    assert [m["state"] for m in rows[0]["marks"]] == ["forecast", "forecast"]
+    assert (rows[0]["ran"], rows[0]["total"], rows[0]["known"]) == (0, 2, True)
+    assert rows[0]["marks"][0]["pos"] == pytest.approx(120 / 840 * 100, abs=0.01)
+    assert (rows[1]["marks"], rows[1]["known"]) == ([], False)
+
+
+@pytest.mark.req("REQ-066")
+def test_the_timeline_page_lists_contacts_around_now(ui: Ui) -> None:
+    past = finished("c-00000000000000a1", activities=[], tasks=[])
+    active = contact(
+        "c-00000000000000a2", aos=at(-60), los=at(500), start_at=at(-180), stop_at=at(620)
+    )
+    soon = contact(
+        "c-00000000000000a3",
+        state="scheduled",
+        aos=at(1200),
+        los=at(1800),
+        start_at=at(1080),
+        stop_at=at(1920),
+    )
+    far = contact("c-00000000000000a4", state="scheduled", aos=at(9000), los=at(9600))
+    for one in (past, active, soon, far):
+        ui.executive.add(one)
+    ui.executive.forecasts["SC-1"] = {
+        "scid": "SC-1",
+        "contacts": [plan(soon["contact_id"], "tx-on")],
+    }
+    doc = ui.page("/active-beta")
+    assert "/active-beta" in doc.links
+    assert "action-bar" not in doc.by_id
+    rows = [i for i in doc.order if i.startswith("tl-c-") or i == "timeline-now"]
+    assert rows == [
+        "tl-c-00000000000000a1",
+        "tl-c-00000000000000a2",
+        "timeline-now",
+        "tl-c-00000000000000a3",
+    ]
+    assert doc.by_id["tl-c-00000000000000a1"]["data-state"] == "complete"
+    assert doc.by_id["tl-c-00000000000000a2"]["data-state"] == "active"
+    assert doc.by_id["tl-c-00000000000000a3"]["data-total"] == "1"
+    assert "/static/timeline.js" in doc.scripts
+    assert ui.put(ui.store.forecast("SC-1")) is not None
+    fragment = parse(ui.client.get("/fragments/timeline", params={"after": "0"}).text)
+    assert "tl-c-00000000000000a3" not in fragment.by_id
+    assert "timeline-now" in fragment.by_id
+
+
+@pytest.mark.req("REQ-066")
+def test_the_timeline_shows_a_contact_without_its_detail(ui: Ui) -> None:
+    """A contact passplan-executive can't give the detail of keeps its row, without marks."""
+    past = finished("c-00000000000000b1")
+    ui.executive.add(past)
+
+    async def missing(contact_id: str, *, user: Mapping[str, str] | None = None) -> Any:
+        raise ExecutiveError("down")
+
+    ui.executive.contact = missing  # type: ignore[method-assign]
+    doc = ui.page("/active-beta")
+    assert doc.by_id["tl-c-00000000000000b1"]["data-total"] == "0"
+
+
+@pytest.mark.req("REQ-066")
+@pytest.mark.req("REQ-053")
+def test_the_hub_tells_the_timeline_what_changed() -> None:
+    async def run() -> list[str]:
+        hub = Hub()
+        stream = hub.stream(lambda: False, poll_s=0.01)
+        await stream.__anext__()
+        hub.send("contact-c-1")
+        hub.send("alerts")
+        hub.send("forecast-SC-1", "upcoming")
+        got = [await stream.__anext__() for _ in range(6)]
+        await stream.aclose()
+        return got
+
+    names = [chunk.split("\n")[0].removeprefix("event: ") for chunk in asyncio.run(run())]
+    assert names == ["contact-c-1", "timeline", "alerts", "forecast-SC-1", "upcoming", "timeline"]

@@ -1,0 +1,26 @@
+<p id="timeline-summary" class="summary">{% if now %}{{ counts.active }} active · {{ counts.past }} complete in the window · {{ counts.upcoming }} upcoming{% if failed %} · <span class="res fail">{{ failed }} failed</span>{% endif %}{% else %}Waiting for the clock.{% endif %}</p>
+<table id="timeline-table" class="timeline" data-now="{{ now | t }}">
+<thead><tr><th>SCID</th><th>Contact</th><th>Antenna</th><th>AOS</th><th>LOS</th><th>State</th><th title="activities run or running / activities planned">Procs</th><th>Timeline</th><th>Contact status</th></tr></thead>
+<tbody>
+{% for r in rows %}
+{% if loop.index0 == now_index %}{% include "_timeline_now.html" %}{% endif %}
+<tr id="tl-{{ r.contact_id }}" class="row {{ r.group }} {{ r.label }}{% if r.result %} {{ r.result }}{% endif %}" data-contact-id="{{ r.contact_id }}" data-group="{{ r.group }}" data-state="{{ r.label }}" data-result="{{ r.result or '' }}" data-ran="{{ r.ran }}" data-total="{{ r.total }}">
+  <td>{{ r.scid }}</td>
+  <td>{% if r.group == "past" %}<a class="cid" href="/history/{{ r.contact_id }}">{{ r.contact_id }}</a>{% elif r.group == "upcoming" %}<a class="cid" href="/upcoming/{{ r.contact_id }}">{{ r.contact_id }}</a>{% else %}<span class="cid">{{ r.contact_id }}</span>{% endif %}</td>
+  <td class="nw">{{ r.antenna }}</td>
+  <td class="nw" data-aos="{{ r.aos | t }}">{{ r.aos | hms }}</td>
+  <td class="nw" data-los="{{ r.los | t }}">{{ r.los | hms }}</td>
+  <td><span class="pill {{ r.label }}">{{ r.label }}</span></td>
+  <td class="count{% if r.group == 'past' and r.ran < r.total %} short{% endif %}">{% if r.known %}{{ r.ran }}/{{ r.total }}{% else %}–{% endif %}</td>
+  <td><div class="track" data-start="{{ r.track.start | t }}" data-stop="{{ r.track.stop | t }}">
+    <span class="window" style="left: {{ r.track.aos }}%; width: {{ r.track.los - r.track.aos }}%"></span>
+    {% for m in r.marks %}<i class="mark {{ m.state }}{% if m.kind == 'dynamic' %} dynamic{% endif %}" style="left: {{ m.pos }}%" data-state="{{ m.state }}" data-procedure="{{ m.procedure }}" title="{{ m.procedure }}: {{ 'not run' if m.state == 'notrun' else m.state }}{% if m.kind == 'dynamic' %} (dynamic){% endif %}"></i>{% endfor %}
+    {% if r.track.now is not none %}<span class="cursor" style="left: {{ r.track.now }}%"></span>{% endif %}
+  </div></td>
+  <td class="status">{% include "_timeline_status.html" %}</td>
+</tr>
+{% endfor %}
+{% if now and now_index == rows | length %}{% include "_timeline_now.html" %}{% endif %}
+</tbody>
+</table>
+{% if now and not rows %}<p class="empty">No contact in the window.</p>{% endif %}

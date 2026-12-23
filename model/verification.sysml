@@ -603,4 +603,15 @@ package PassPlanVerification {
             verify applyScheduleChange;
         }
     }
+
+    verification def <'TC-68'> TC68 {
+        doc /* The contact timeline over the default scenario: rows keep their place from
+             * scheduled to complete, the window follows its settings, and states,
+             * activity marks, steps and results match passplan-executive (added
+             * 2026-12-23)
+             * Test: @pytest.mark.tc("TC-68") in tests/acceptance. */
+        objective {
+            verify contactTimeline;
+        }
+    }
 }

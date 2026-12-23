@@ -67,6 +67,7 @@
     if (opened) { window.location.reload(); }
     opened = true;
   });
+  window.passplanSimNow = simNow; // for the timeline's script (timeline.js)
   setInterval(tick, 250);
   tick();
 })();

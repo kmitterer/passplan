@@ -98,7 +98,8 @@ package PassPlanUseCases {
 
     use case def <'UC-12'> ProvideSituationalAwareness {
         doc /* Serve the passplan to the operator UI: upcoming, active and as-executed
-             * contact executions. */
+             * contact executions, and the contact timeline that shows them together
+             * around now (REQ-066). */
         @ConopsTrace { refs = "OS-12"; }
         subject passplanExecutive : PassPlanExecutive;
         actor operator : SpacecraftOperator;
