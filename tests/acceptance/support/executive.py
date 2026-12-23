@@ -325,6 +325,48 @@ IGNORER = _HEADER + textwrap.dedent(
 ).lstrip("\n")
 
 
+# Increment 8 (#35, BD-104, design.md §6.3 "How an execution ends"): three ways a script
+# fails with no `failed_step`, seen from passplan-executive's side.
+# `run` returns after one of two declared steps: `ended after step 1 of 2`.
+ENDS_EARLY = _HEADER + textwrap.dedent(
+    """
+    STEPS = 2
+
+
+    async def run(ctx, args):
+        await ctx.send("GEP_CHECK")
+    """
+).lstrip("\n")
+
+# A second step though STEPS is 1: `more steps than STEPS`.
+OVERRUNS = _HEADER + textwrap.dedent(
+    """
+    STEPS = 1
+
+
+    async def run(ctx, args):
+        await ctx.send("GEP_CHECK")
+        await ctx.send("GEP_CHECK")
+    """
+).lstrip("\n")
+
+# An exception of the script's own after step 1: `script error: ZzTestExecBoom`.
+RAISES = _HEADER + textwrap.dedent(
+    """
+    STEPS = 2
+
+
+    class ZzTestExecBoom(Exception):
+        pass
+
+
+    async def run(ctx, args):
+        await ctx.send("GEP_CHECK")
+        raise ZzTestExecBoom("acceptance test")
+    """
+).lstrip("\n")
+
+
 @dataclass(frozen=True)
 class ProcSpec:
     scope: str
@@ -357,6 +399,10 @@ PROCS: dict[str, ProcSpec] = {
     "ignorer": ProcSpec("spacecraft", 20, script=IGNORER),  # TC-63
     # increment 7
     "tickc": ProcSpec("spacecraft", 20, script=TICK_SLOW_CANCEL),
+    # increment 8 (#35)
+    "early": ProcSpec("spacecraft", 10, script=ENDS_EARLY),
+    "over": ProcSpec("spacecraft", 10, script=OVERRUNS),
+    "boom": ProcSpec("spacecraft", 10, script=RAISES),
 }
 
 

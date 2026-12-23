@@ -22,7 +22,7 @@ still check that `PUT /v1/clock` accepts exactly 30 (paused) and refuses more.
 
 **`slow` (#49):** tests that take more than about 3 min real at 10x: the daily-schedule
 checks (about 72 min from a fresh scenario), TC-11's changing-speed runs, TC-09's
-arguments test, TC-18, TC-23, TC-31, TC-32, TC-38, TC-46, TC-51, TC-62, TC-64, and the
+arguments test, TC-18, TC-23, TC-31, TC-32, TC-38, TC-46, TC-51, TC-62, TC-64, TC-66, and the
 approval-while-held, spacecraft command-table and ground downlink-gating checks. The full
 verification runs everything.
 
@@ -103,6 +103,18 @@ applications and TC-51 removes the stack's volumes twice (`destructive`; TC-51 i
 a steady 10x run (14 to 17 minutes, `slow`); the TC-56 and TC-59 checks that read what TC-62 left behind are in the
 same file, after it. A new procedure steps every 10 s until cancelled and takes 5 s to
 unwind (`tickc`).
+
+Increment 8 adds TC-65 (a retry while paused: 409 `paused`, and a retry accepted before a
+pause completes cancelled; the second part uses the `stall` fault of phase `finish`, not
+`ignore-cancel`, see the file), TC-66 (an uploaded load that isn't active: one
+`load-at-risk`; `slow`), the changed TC-02 (a contact that comes back gets a new execution),
+TC-03 (a rejected contact is accepted when the overlap goes) and TC-18 (uploaded and active
+`schedule_version` shown apart), the guards of #30 (`test_spec_activity_guards.py`) and the
+failure endings of #35 seen from passplan-executive (`test_spec_execution_endings.py`; three
+new procedures `early`, `over`, `boom`). Settled names in their `ASSUMED`: 409 `paused`
+(support/operator.py), `uploaded_load` on `GET /v1/spacecraft`, `data-load-state` and
+`data-uploaded-schedule-version` on the spacecraft's element (support/ui.py), and
+`set-telemetry` of `schedule_version` (support/rf.py).
 
 Overrides: `PASSPLAN_COMPOSE_FILE`, `PASSPLAN_COMPOSE_ENV_FILE`, `PASSPLAN_COMPOSE_PROJECT`,
 `PASSPLAN_HOST`, `PASSPLAN_KAFKA_BOOTSTRAP`, `PASSPLAN_CONTENT_DIR`, `PASSPLAN_LOADS_DIR`.

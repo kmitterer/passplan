@@ -17,6 +17,18 @@ AOS + 10 s, one at LOS - 30 s, `archive-telemetry` at LOS.
 4. A runs to its end: its LOS-phase tasks at the old LOS - 30 s and LOS, `contact.stop` at
    the old LOS + 2 min, graded pass.
 5. No event of passplan-executive's ever names C (REQ-060, BD-82).
+
+Changed 2026-12-22 (BD-105, D-39): a third schedule has the left-out contact again. A new
+`scheduled` contact execution, with a new `contact_execution_id`, replaces the cancelled one,
+and it runs. Checked in a test of its own, with a stand-in spacecraft of its own, so the
+contact that comes back is soon (in the first test C comes back over D's times):
+1. version 1: Q (AOS 10 min ahead) and P (an hour later); Q is `scheduled`;
+2. version 2: P only; Q `cancelled`, `schedule-replaced`;
+3. version 3: P and Q again, Q unchanged; within 5 s (real) `GET /v1/contacts/{Q}` shows
+   `scheduled` with a `contact_execution_id` other than the cancelled one's;
+4. Q runs: `contact.start` and `contact.stop` at their times, once each, naming the new
+   `contact_execution_id`; graded pass; nothing published for the cancellation or the
+   replacement (no `contact.reject`, no alert about Q).
 """
 
 from __future__ import annotations
@@ -159,4 +171,74 @@ def test_tc02_new_schedule_moves_cancels_adds_and_spares_the_active_contact(
         )
         if about_c:
             problems.append(f"C: events published: {[r.describe() for r in about_c]}")
+    assert not problems, "\n".join(problems)
+
+
+def test_tc02_a_contact_that_comes_back_gets_a_new_execution_and_runs(
+    stack_ready: None,
+    at_10x: None,
+    ex_procs: ex.ExecProcedures,
+    ex_templates: list[str],
+    standins: list[rf.StandIn],
+) -> None:
+    t = ex.add_template(
+        ex_templates,
+        "tc02back",
+        [
+            ex.Act("gep-check", "gep-check", "aos", -30),
+            ex.Act("sc-first", ex_procs["sc"], "aos", 10),
+        ],
+    )
+    s = rf.StandIn("tc02back")
+    standins.append(s)
+    now = simtime.now()
+    q = s.contact(
+        now + timedelta(minutes=10), now + timedelta(minutes=14), contact_type=t.contact_type
+    )
+    later = q.los + timedelta(hours=1)
+    p_ = s.contact(later, later + timedelta(minutes=4), contact_type=t.contact_type)
+    problems: list[str] = []
+    with kafka.Tap(*ex.TOPICS) as tap:
+        seen = ex.Seen(tap, s.scid)
+        s.publish([q, p_])
+        ok, first = ex.wait_contact(q.contact_id, lambda x: ex.state_of(x) == "scheduled", 5)
+        assert ok and first is not None, f"{q.contact_id} not scheduled: {first!r}"
+        old_ce = first.get("contact_execution_id")
+        s.publish([p_])
+        ok, gone = ex.wait_contact(
+            q.contact_id, lambda x: ex.state_of(x) == "cancelled", APPLIED_WITHIN_REAL_S
+        )
+        assert ok, f"{q.contact_id} not cancelled by version 2: {gone!r}"
+        s.publish([q, p_])
+        ok, back = ex.wait_contact(
+            q.contact_id,
+            lambda x: (
+                ex.state_of(x) == "scheduled" and (x or {}).get("contact_execution_id") != old_ce
+            ),
+            APPLIED_WITHIN_REAL_S,
+        )
+        if not ok:
+            problems.append(
+                f"version 3: {q.contact_id} not replaced by a new scheduled execution within "
+                f"5 s: {back!r} (cancelled one {old_ce})"
+            )
+        new_ce = None if back is None else back.get("contact_execution_id")
+        ex.run_past(q)
+        ce_id, p = ex.lifecycle_problems(seen, q)
+        problems += p
+        if ce_id is not None and ce_id != new_ce:
+            problems.append(f"Q ran as {ce_id}, expected the new execution {new_ce}")
+        if ce_id == old_ce:
+            problems.append("Q ran as the cancelled contact execution")
+        problems += ex.grade_problems(
+            seen, q, "pass", {"gep-check": "pass", "sc-first": "pass"}
+        )
+        about_q = [
+            r.describe()
+            for r in seen.of(names.CONTACT_REJECT, names.ALERT_RAISE)
+            if r.data.get("contact_id") == q.contact_id
+            or (r.data.get("refs") or {}).get("contact_id") == q.contact_id
+        ]
+        if about_q:
+            problems.append(f"Q: published for the cancel or the replacement: {about_q}")
     assert not problems, "\n".join(problems)

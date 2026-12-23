@@ -50,7 +50,8 @@ TELEMETRY = (
     "command_count",
     "burn_complete",
 )
-SETTABLE = ("battery_soc", "storage_used_pct", "temperature_c", "safe_mode")
+# §6.4; `schedule_version` (an integer >= 0) from increment 8, for TC-66 (BD-107).
+SETTABLE = ("battery_soc", "storage_used_pct", "temperature_c", "safe_mode", "schedule_version")
 INITIAL: dict[str, Any] = {
     "tx_state": "off",
     "battery_soc": 80,
