@@ -47,6 +47,11 @@ class TelemetryOverrides(RequestBody):
     storage_used_pct: Annotated[float, Field(ge=0, le=100)] | None = None
     temperature_c: Annotated[float, Field(ge=-100, le=200)] | None = None
     safe_mode: bool | None = None
+    schedule_version: Annotated[int, Field(ge=0, strict=True)] | None = Field(
+        default=None,
+        description="The active schedule version the vehicle reports (an uploaded load not "
+        "taking effect, BD-107); a later LOAD_SPC sets it again",
+    )
 
 
 FIELDS: dict[str, tuple[frozenset[str], frozenset[str]]] = {

@@ -1330,6 +1330,85 @@ async def test_an_older_list_does_not_replace_a_newer_one(rig: Rig) -> None:
     assert (await rig.store.dynamic_list("SC-1") or {})["list_version"] == 3
 
 
+UPLOADED = {
+    "schedule_version": 5,
+    "load_date": "2030-01-02",
+    "activity_id": "L1",
+    "uploaded_at": "2030-01-01T00:10:00Z",
+}
+
+
+@pytest.mark.req("REQ-011")
+@pytest.mark.parametrize(
+    ("uploaded", "active", "state"),
+    [
+        (None, 3, "none"),
+        (UPLOADED, 5, "active"),
+        (UPLOADED, 6, "active"),
+        (UPLOADED, 4, "not-active"),
+        (UPLOADED, None, "not-active"),
+    ],
+)
+def test_the_spacecraft_page_shows_uploaded_and_active_loads(
+    ui: Ui, uploaded: dict[str, Any] | None, active: int | None, state: str
+) -> None:
+    view = {**status("SC-1"), "schedule_version": active}
+    if uploaded is not None:
+        view["uploaded_load"] = uploaded
+    ui.executive.fleet = [view]
+    doc = ui.page("/spacecraft/SC-1")
+    section = doc.by_id["spacecraft-SC-1"]
+    assert section["data-load-state"] == state
+    shown = doc.by_id["uploaded-load-SC-1"]
+    assert shown["data-load-state"] == state
+    assert ("not-active" in shown["class"].split()) is (state == "not-active")
+    assert doc.by_id["active-load-SC-1"]["data-schedule-version"] == (
+        "" if active is None else str(active)
+    )
+    if uploaded is None:
+        assert section["data-uploaded-schedule-version"] == ""
+        assert "none" in doc.text["uploaded-load-SC-1"]
+    else:
+        assert section["data-uploaded-schedule-version"] == shown["data-schedule-version"] == "5"
+        assert "2030-01-02" in doc.text["uploaded-load-SC-1"]
+
+
+@pytest.mark.req("REQ-011")
+async def test_a_passed_dynamic_task_or_a_load_alert_rereads_the_statuses(rig: Rig) -> None:
+    rig.executive.fleet = [status("SC-1")]
+    await rig.updater.load()
+    rig.executive.fleet = [{**status("SC-1"), "uploaded_load": UPLOADED}]
+    rig.sent.clear()
+    complete = {
+        "scid": "SC-1",
+        "task_id": "T1",
+        "activity_id": "L1",
+        "kind": "dynamic",
+        "contact_id": "C1",
+        "contact_execution_id": "ce-C1",
+        "result": "pass",
+        "reason": "completed",
+        "executions": 1,
+    }
+    await rig.updater.handle(event(events.TASK_COMPLETE, complete), None)
+    await rig.updater.settle()
+    assert (await rig.store.status("SC-1") or {})["uploaded_load"] == UPLOADED
+    assert "spacecraft-SC-1" in rig.sent
+    rig.executive.fleet = [{**status("SC-1"), "uploaded_load": UPLOADED, "schedule_version": 4}]
+    rig.sent.clear()
+    alert = {
+        "scid": "SC-1",
+        "alert_id": "A1",
+        "code": "load-at-risk",
+        "severity": "critical",
+        "message": "load 5 uploaded but spacecraft reports 4",
+    }
+    await rig.updater.handle(event(events.ALERT_RAISE, alert), None)
+    await rig.updater.settle()
+    assert (await rig.store.status("SC-1") or {})["schedule_version"] == 4
+    assert "spacecraft-SC-1" in rig.sent
+
+
 async def test_operator_actions_and_approvals_reread_what_they_changed(rig: Rig) -> None:
     rig.executive.fleet = [status("SC-1")]
     await rig.updater.load()

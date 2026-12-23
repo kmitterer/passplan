@@ -130,6 +130,15 @@ class ContactDetail(ContactItem):
     )
 
 
+class UploadedLoadView(BaseModel):
+    """The latest spc-load whose task passed (REQ-011, BD-107)."""
+
+    schedule_version: int
+    load_date: str | None = None
+    activity_id: str
+    uploaded_at: datetime = Field(description="Simulated time of the passing task.finish")
+
+
 class SpacecraftView(BaseModel):
     scid: str
     passplan_mode: Literal["operating", "paused"]
@@ -142,6 +151,11 @@ class SpacecraftView(BaseModel):
     )
     contact_schedule_version: int | None = Field(
         default=None, description="The latest contact schedule from Mission Planning"
+    )
+    uploaded_load: UploadedLoadView | None = Field(
+        default=None,
+        description="The latest spc-load uploaded (its task passed); absent before the first "
+        "(REQ-011, BD-107). Active is schedule_version",
     )
     list_version: int | None = None
     commanding: str
@@ -407,6 +421,16 @@ def spacecraft_view(sc: Spacecraft, now: datetime | None) -> SpacecraftView:
         paused=sc.paused,
         schedule_version=active_schedule_version(sc),
         contact_schedule_version=sc.schedule_version,
+        uploaded_load=(
+            UploadedLoadView(
+                schedule_version=sc.uploaded_load.schedule_version,
+                load_date=sc.uploaded_load.load_date,
+                activity_id=sc.uploaded_load.activity_id,
+                uploaded_at=sc.uploaded_load.uploaded_at,
+            )
+            if sc.uploaded_load is not None
+            else None
+        ),
         list_version=sc.list_version,
         commanding=sc.commanding,
         expired_loads=[

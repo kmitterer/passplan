@@ -325,7 +325,11 @@ class Updater:
             self._contact_later(found)
 
     async def _on_task_complete(self, event: CloudEvent) -> None:
-        self._contact_later(event.data_as(TaskComplete).contact_id)
+        complete = event.data_as(TaskComplete)
+        self._contact_later(complete.contact_id)
+        if complete.kind == "dynamic" and complete.result == "pass":
+            # it may have uploaded a load (REQ-011, BD-107): the status shows it
+            self._later("statuses", self._refresh_statuses)
 
     async def _on_progress(self, event: CloudEvent) -> None:
         if event.type == events.TASK_BEGIN:
@@ -347,6 +351,8 @@ class Updater:
         alert = event.data_as(AlertRaise)
         await self.store.add_alert({**alert.to_wire(), "raised_at": format_time(event.time)})
         self.hub.send("alerts", "header")
+        if alert.code == "load-at-risk":
+            self._later("statuses", self._refresh_statuses)
 
     async def _on_signal(self, event: CloudEvent) -> None:
         signal = event.data_as(ContactSignal)

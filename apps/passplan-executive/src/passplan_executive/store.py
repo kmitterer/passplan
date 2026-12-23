@@ -26,6 +26,7 @@ from passplan_executive.domain import (
     Execution,
     Spacecraft,
     Task,
+    UploadedLoad,
 )
 from passplan_executive.engine import Effects
 
@@ -137,6 +138,7 @@ spacecraft_table = sa.Table(
     sa.Column("commanding", sa.Text),
     sa.Column("commanding_execution_id", sa.Text),
     sa.Column("schedule_version", sa.Integer),
+    sa.Column("uploaded_load", JSONB),
 )
 list_table = sa.Table(
     "dynamic_list",
@@ -284,6 +286,7 @@ def _spacecraft_row(sc: Spacecraft) -> dict[str, Any]:
         "commanding": sc.commanding,
         "commanding_execution_id": sc.commanding_execution_id,
         "schedule_version": sc.schedule_version,
+        "uploaded_load": sc.uploaded_load.to_doc() if sc.uploaded_load is not None else None,
     }
 
 
@@ -393,6 +396,8 @@ async def load(connection: AsyncConnection, *, scid: str | None = None) -> dict[
         sc.commanding = row["commanding"]
         sc.commanding_execution_id = row["commanding_execution_id"]
         sc.schedule_version = row["schedule_version"]
+        uploaded = row["uploaded_load"]
+        sc.uploaded_load = UploadedLoad.from_doc(uploaded) if uploaded is not None else None
     for row in (await connection.execute(select(list_table))).mappings():
         sc = of(row["scid"])
         sc.list_version = row["version"]

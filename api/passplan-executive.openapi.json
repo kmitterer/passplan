@@ -2835,6 +2835,17 @@
             "title": "Contact Schedule Version",
             "description": "The latest contact schedule from Mission Planning"
           },
+          "uploaded_load": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UploadedLoadView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The latest spc-load uploaded (its task passed); absent before the first (REQ-011, BD-107). Active is schedule_version"
+          },
           "list_version": {
             "anyOf": [
               {
@@ -3048,6 +3059,43 @@
           "bound"
         ],
         "title": "TaskView"
+      },
+      "UploadedLoadView": {
+        "properties": {
+          "schedule_version": {
+            "type": "integer",
+            "title": "Schedule Version"
+          },
+          "load_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Load Date"
+          },
+          "activity_id": {
+            "type": "string",
+            "title": "Activity Id"
+          },
+          "uploaded_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Uploaded At",
+            "description": "Simulated time of the passing task.finish"
+          }
+        },
+        "type": "object",
+        "required": [
+          "schedule_version",
+          "activity_id",
+          "uploaded_at"
+        ],
+        "title": "UploadedLoadView",
+        "description": "The latest spc-load whose task passed (REQ-011, BD-107)."
       },
       "ValidationError": {
         "properties": {

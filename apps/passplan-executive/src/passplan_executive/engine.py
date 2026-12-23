@@ -63,6 +63,7 @@ from passplan_executive.domain import (
     NO_LONGER_FITS,
     PAUSED,
     SCHEDULE_REPLACED,
+    SPC_LOAD,
     WATCHED,
     Activity,
     Catalog,
@@ -73,6 +74,7 @@ from passplan_executive.domain import (
     Procedure,
     Spacecraft,
     Task,
+    UploadedLoad,
     absolute,
     build_activities,
     check_constraints,
@@ -767,6 +769,7 @@ def evaluate(ctx: Ctx) -> None:
         if contact.phase in ("scheduled", "active"):
             _evaluate_contact(ctx, contact)
     loads_at_risk(ctx)
+    load_not_active(ctx)
     purge(ctx)
 
 
@@ -1304,6 +1307,8 @@ def _complete_task(
         extra = _extra(actions.TASK_COMPLETED, labels, reason, {"result": result})
         extra["event.outcome"] = "failure"
     log.log(logging.INFO if result == "pass" else logging.WARNING, "Task completed", extra=extra)
+    if result == "pass" and task.procedure_id == SPC_LOAD:
+        _uploaded(ctx, contact, task)
     if task.kind == "template":
         activity = contact.activity(task.activity_id)
         if activity is not None and activity.state == "executing":
@@ -1562,6 +1567,65 @@ def _lapse_grants(contact: ContactExecution) -> None:
 
 
 # ================================================================ daily loads (BD-36, BD-38)
+
+
+def _uploaded(ctx: Ctx, contact: ContactExecution, task: Task) -> None:
+    """An ``spc-load`` task passed: the load is uploaded, with its ``schedule_version`` and
+    ``load_date`` (its arguments), replacing an earlier one (REQ-011, BD-107). Active is
+    what the spacecraft reports."""
+    arguments = arguments_of(ctx.sc, contact, task)
+    try:
+        version = int(arguments["schedule_version"])
+    except (KeyError, TypeError, ValueError):
+        _warn(
+            "Uploaded load has no schedule version",
+            actions.LOAD_UPLOADED,
+            _labels(contact, activity_id=task.activity_id, task_id=task.task_id),
+            "no-schedule-version",
+        )
+        return
+    load_date = arguments.get("load_date")
+    ctx.sc.uploaded_load = UploadedLoad(
+        schedule_version=version,
+        load_date=str(load_date) if load_date is not None else None,
+        activity_id=task.activity_id,
+        uploaded_at=ctx.now,
+    )
+    ctx.fx.spacecraft = True
+    _info(
+        "Load uploaded",
+        actions.LOAD_UPLOADED,
+        _labels(contact, activity_id=task.activity_id, task_id=task.task_id),
+        schedule_version=version,
+        load_date=ctx.sc.uploaded_load.load_date,
+    )
+
+
+def load_not_active(ctx: Ctx) -> None:
+    """The latest state report, sampled more than 2 s (one frame) after the upload, shows
+    an older ``schedule_version`` than the uploaded load: ``load-at-risk`` (critical), once
+    per uploaded load, and no contact request (REQ-011, BD-107). A higher version is no
+    alert; grading is unchanged."""
+    sc = ctx.sc
+    load = sc.uploaded_load
+    if load is None or load.not_active_alerted:
+        return
+    reported = load.not_active(sc.telemetry)
+    if reported is None:
+        return
+    load.not_active_alerted = True
+    ctx.fx.spacecraft = True
+    _alert(
+        ctx,
+        "load-at-risk",
+        f"load {load.schedule_version} uploaded but spacecraft reports {reported}",
+        {
+            "activity_id": load.activity_id,
+            "schedule_version": str(load.schedule_version),
+            "reported_schedule_version": str(reported),
+        },
+        severity="critical",
+    )
 
 
 def loads_at_risk(ctx: Ctx) -> None:

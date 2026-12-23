@@ -21,6 +21,7 @@ from contracts import (
     ListedActivity,
     ProcedureUpdate,
     ScheduledContact,
+    SpacecraftStateReport,
     TaskAdvance,
     TaskBegin,
     TaskCancel,
@@ -41,6 +42,7 @@ from passplan_executive.domain import (
     Spacecraft,
     Telemetry,
     Template,
+    UploadedLoad,
     check_constraints,
     reason_code,
 )
@@ -2229,6 +2231,176 @@ def test_a_load_with_no_contact_left_before_its_day_is_at_risk_once(
     sim.run(day - timedelta(minutes=1))
     assert len(sim.of(events.CONTACT_REQUEST)) == 1
     assert sc.dynamic_activity("L1").at_risk_reported  # type: ignore[union-attr]
+
+
+# ---------------------------------------------------------------- uploaded vs active (BD-107)
+
+
+def upload_list(version: int, load_date: str = "2030-01-02") -> DynamicListUpdate:
+    return DynamicListUpdate(
+        scid="101",
+        list_version=1,
+        activities=[
+            ListedActivity(
+                activity_id="L1",
+                procedure_id="spc-load",
+                arguments={
+                    "loadfile": f"spc-101-{load_date}.load",
+                    "load_date": load_date,
+                    "schedule_version": version,
+                },
+                added_at=T0,
+                source="mission-planning",
+            )
+        ],
+    )
+
+
+def uploaded(sim: Sim, reported: int) -> datetime:
+    """Run a contact whose spc-load (version 5) passes while the spacecraft reports
+    ``reported``; when the load passed."""
+    assert sim.telemetry is not None
+    sim.telemetry["schedule_version"] = reported
+    sim.schedule(schedule(contact(1, AOS)))
+    sim.lists(upload_list(5))
+    sim.run(only_contact(sim.sc).stop_at)
+    (passed,) = [
+        t
+        for t, o in sim.published
+        if o.event_type == events.TASK_COMPLETE and o.payload.activity_id == "L1"
+    ]
+    return passed
+
+
+@pytest.mark.req("REQ-011")
+def test_a_passed_load_is_uploaded_with_its_version_and_date(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = Sim(sc, catalog, new_id, T0)
+    passed = uploaded(sim, 5)
+    load = sc.uploaded_load
+    assert load is not None
+    assert (load.schedule_version, load.load_date, load.activity_id) == (5, "2030-01-02", "L1")
+    assert load.uploaded_at == passed
+    assert sc.dynamic_activity("L1") is None  # removed from the list: the record stays
+    sim.run(only_contact(sc).stop_at + timedelta(minutes=1))
+    assert [a.code for a in sim.of(events.ALERT_RAISE)] == []  # active: no alert
+    assert not load.not_active_alerted
+    assert UploadedLoad.from_doc(load.to_doc()) == load
+    row = store._spacecraft_row(sc)
+    assert row["uploaded_load"] == load.to_doc()
+    assert store._spacecraft_row(Spacecraft("102"))["uploaded_load"] is None
+
+
+@pytest.mark.req("REQ-011")
+def test_a_load_not_reported_active_raises_load_at_risk_once(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = Sim(sc, catalog, new_id, T0)
+    passed = uploaded(sim, 4)
+    sim.run(only_contact(sc).stop_at + timedelta(minutes=5))
+    alerts = sim.of(events.ALERT_RAISE)
+    assert [(a.code, a.severity) for a in alerts] == [("load-at-risk", "critical")]
+    (alert,) = alerts
+    assert alert.message == "load 5 uploaded but spacecraft reports 4"
+    assert alert.refs == {
+        "activity_id": "L1",
+        "schedule_version": "5",
+        "reported_schedule_version": "4",
+    }
+    (when,) = sim.times(events.ALERT_RAISE)
+    assert when > passed + timedelta(seconds=2)
+    assert sim.of(events.CONTACT_REQUEST) == []  # no contact request
+    assert only_contact(sc).result == "pass"  # grading unchanged
+    assert sc.uploaded_load is not None
+    assert sc.uploaded_load.not_active_alerted
+
+
+@pytest.mark.req("REQ-011")
+@pytest.mark.parametrize(
+    ("reported", "sampled_after_s", "alerted"),
+    [
+        (None, 10, False),  # never reported: no alert
+        (6, 10, False),  # a later version: no alert
+        (5, 10, False),
+        (4, 2, False),  # within one frame of the upload
+        (4, 2.001, True),
+    ],
+)
+def test_the_not_active_check(reported: int | None, sampled_after_s: float, alerted: bool) -> None:
+    at = T0 + timedelta(hours=2)
+    load = UploadedLoad(5, "2030-01-02", "L1", at)
+    values: dict[str, Any] = {} if reported is None else {"schedule_version": reported}
+    telemetry = Telemetry(at + timedelta(seconds=sampled_after_s), values)
+    assert (load.not_active(telemetry) is not None) is alerted
+    assert load.not_active(None) is None
+
+
+@pytest.mark.req("REQ-011")
+@pytest.mark.parametrize("result", ["fail", "cancelled"])
+def test_a_load_that_did_not_pass_changes_nothing(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str], result: str
+) -> None:
+    sim = Sim(sc, catalog, new_id, T0)
+    earlier = UploadedLoad(3, "2030-01-01", "L0", T0)
+    sc.uploaded_load = earlier
+    sim.results["L1"] = result
+    sim.schedule(schedule(contact(1, AOS)))
+    sim.lists(upload_list(5))
+    sim.run(only_contact(sc).stop_at + timedelta(minutes=1))
+    assert "L1" in [a for a, _ in tasks_started(sim)]
+    assert sc.uploaded_load == earlier
+
+
+@pytest.mark.req("REQ-011")
+def test_a_later_upload_replaces_the_record_and_may_alert_again(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = Sim(sc, catalog, new_id, T0)
+    sc.uploaded_load = UploadedLoad(3, "2030-01-01", "L0", T0, not_active_alerted=True)
+    uploaded(sim, 4)
+    sim.run(only_contact(sc).stop_at + timedelta(minutes=1))
+    load = sc.uploaded_load
+    assert load is not None
+    assert (load.schedule_version, load.activity_id, load.not_active_alerted) == (5, "L1", True)
+    assert len(sim.of(events.ALERT_RAISE)) == 1
+
+
+@pytest.mark.req("REQ-011")
+@pytest.mark.parametrize(("reported", "changes"), [(4, 1), (5, 0)])
+def test_a_state_report_that_shows_the_load_not_active_is_checked_at_once(
+    monkeypatch: pytest.MonkeyPatch, reported: int, changes: int
+) -> None:
+    executive = service.Executive(None, None, None)  # type: ignore[arg-type]
+    executive.loaded.set()
+    executive.ready.set()
+    executive._spacecraft("101").uploaded_load = UploadedLoad(5, "2030-01-02", "L1", T0)
+    calls: list[Any] = []
+
+    async def change(scid: str, fn: Any, **_: Any) -> bool:
+        calls.append((scid, fn))
+        return True
+
+    monkeypatch.setattr(executive, "change", change)
+    report = SpacecraftStateReport(
+        scid="101",
+        sampled_at=T0 + timedelta(seconds=3),
+        tx_state="on",
+        battery_soc=80,
+        storage_used_pct=40,
+        schedule_version=reported,
+        values={},
+    )
+    event = CloudEvent.build(
+        type=events.SPACECRAFT_STATE_REPORT,
+        source="command-control",
+        time=T0,
+        subject="101",
+        data=report,
+    )
+    record = type("Record", (), {"topic": "t", "partition": 0, "offset": 1})()
+    asyncio.run(executive.on_state(event, record))
+    assert calls == [("101", engine.load_not_active)] * changes
 
 
 # ---------------------------------------------------------------- one command authority

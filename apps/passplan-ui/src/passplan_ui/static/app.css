@@ -97,5 +97,7 @@ table.activities tr.attention { background: #fde7e5; }
 .row-controls { margin-left: 0.8rem; }
 ol.dynamic-list li.expired { border-color: var(--warn); color: var(--muted); }
 .badge.expired { background: var(--warn); color: #fff; }
+dd.load.not-active { color: var(--fail); font-weight: 700; }
+.badge.not-active { background: var(--fail); color: #fff; }
 form.selection, form.list-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-bottom: 0.6rem; }
 section.controls-panel { background: var(--panel); border: 2px solid var(--line); border-radius: 6px; padding: 0.6rem 1rem; }

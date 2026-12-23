@@ -96,3 +96,5 @@ APPROVAL_LAPSED = "approval-lapsed"
 OPERATOR_ACTION = "operator-action"
 OPERATOR_REFUSED = "operator-refused"
 CONTACT_REQUESTED = "contact-requested"
+# passplan-executive, increment 8 (design.md §4.5, BD-107)
+LOAD_UPLOADED = "load-uploaded"

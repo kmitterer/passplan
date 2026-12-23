@@ -27,6 +27,7 @@ from passplan_executive.domain import (
     Spacecraft,
     Telemetry,
     Template,
+    UploadedLoad,
 )
 from passplan_executive.forecaster import Forecaster
 from service_kit.fakes import FakeRedis
@@ -306,6 +307,16 @@ def test_spacecraft_list(built: tuple[Spacecraft, Catalog, engine.Ctx]) -> None:
     sc.telemetry = Telemetry(sampled_at=T0, values={"schedule_version": 4})
     (view,) = _client(sc, catalog).get("/v1/spacecraft").json()["spacecraft"]
     assert (view["schedule_version"], view["contact_schedule_version"]) == (4, 1)
+    assert "uploaded_load" not in view  # before the first upload (BD-107)
+    sc.uploaded_load = UploadedLoad(5, "2030-01-02", "L1", T0, not_active_alerted=True)
+    expected = {
+        "schedule_version": 5,
+        "load_date": "2030-01-02",
+        "activity_id": "L1",
+        "uploaded_at": "2030-01-01T00:00:00Z",
+    }
+    (view,) = _client(sc, catalog).get("/v1/spacecraft").json()["spacecraft"]
+    assert view["uploaded_load"] == expected
 
 
 def test_the_fault_hook_holds_and_releases_the_outbox(
