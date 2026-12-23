@@ -1,8 +1,9 @@
 """The contact timeline, "Active (beta)" (REQ-066, BD-112).
 
-One table of the contacts around now, in AOS order: completed ones above a line that marks
-now, then the active ones, then the upcoming ones. A contact keeps its row from scheduled to
-complete. The window is set either side in hours or in contacts.
+One table of the contacts around now, in AOS order: the completed ones, then the active
+ones, then a line that marks now, then the upcoming ones. A contact keeps its row from
+scheduled to complete. The window is set either side in hours or in contacts; every active
+contact is shown whatever the window.
 
 Where the data comes from:
 

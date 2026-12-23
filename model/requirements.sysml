@@ -523,9 +523,11 @@ package PassPlanRequirements {
              * situational awareness on a wall display (BD-112). It lists, in one table in
              * AOS order, the contacts in a window around now: by default those that ended
              * in the last hour and those whose AOS is in the next hour, either side
-             * settable in hours or in number of contacts. A contact keeps its row from
-             * scheduled through active to complete, so rows don't appear and vanish as
-             * contacts start and end; a line marks now. Each row shows the spacecraft,
+             * settable in hours or in number of contacts. Every active contact is shown
+             * whatever the window; the window limits only the completed and upcoming
+             * contacts. A contact keeps its row from scheduled through active to complete,
+             * so rows don't appear and vanish as contacts start and end; a line below the
+             * active contacts marks now. Each row shows the spacecraft,
              * contact, antenna, AOS and LOS; a state (scheduled, active, paused or
              * complete); the number of activities run or running out of those planned
              * (k/N); its activities as marks on a time track of the contact window, at

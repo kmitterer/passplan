@@ -1111,8 +1111,9 @@ by version with their SHA-256 in a comment, from the projects' official releases
   for 7 simulated days and then deletes them.
 - **Active (beta)** (`/active-beta?before=&before_unit=h|n&after=&after_unit=h|n`, default
   1 h either side; REQ-066, BD-112): the contact timeline, dark, for a wall display. One
-  table `#timeline-table` in AOS order: completed contacts, then a now line
-  (`#timeline-now`), the active ones, then the upcoming ones; a contact keeps its row
+  table `#timeline-table` in AOS order: completed contacts, then the active ones (all of
+  them, whatever the window), then a now line (`#timeline-now`), then the upcoming ones;
+  a contact keeps its row
   (`#tl-{contact_id}`, with `data-group`, `data-state`, `data-result`, `data-ran`,
   `data-total`) from scheduled to complete. Columns: SCID, contact, antenna, AOS, LOS,
   state (`scheduled`, `active`, `paused`, `complete`, `rejected`), procedures run or
