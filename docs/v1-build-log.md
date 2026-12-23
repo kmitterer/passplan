@@ -85,6 +85,7 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | TC-03 | Adds a step: the first contact leaves the schedule and the rejected second one is accepted again | REQ-009's re-check (BD-105, D-39) |
 | TC-67 | Added: contact IDs `c-<16 hex>`, unique, stable across schedule versions and runs; a schedule with an old-form ID is skipped | REQ-065 (BD-106, D-43) |
 | TC-08, spacecraft spec (test) | Use the tests' own `zz-test-` SCIDs, or a date not on board | From increment 6, scenario spacecraft run real contacts and daily SPC loads, so tests collided with them |
+| TC-65 | The second case uses a `stall` fault on `finish` instead of `ignore-cancel` | With `ignore-cancel` command-control never publishes the old execution's `task.finish` (§6.7), so "when the old execution finishes" never comes (verifier, increment 8) |
 
 ## Increment 6 results and open points (2026-12-22)
 
