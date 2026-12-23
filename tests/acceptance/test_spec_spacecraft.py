@@ -180,9 +180,10 @@ def test_spec_set_telemetry_rejects_what_it_cannot_set(stack_ready: None) -> Non
 
 @pytest.mark.req("REQ-701", "REQ-702")
 def test_spec_storage_grows_and_stops_at_100(restore_clock: tuple[float, bool]) -> None:
-    """Storage grows 0.0005 per simulated second (checked over about 150 s at 30x) and stops
-    at 100."""
-    simtime.set_speed(config.MAX_SPEED)
+    """Storage grows 0.0005 per simulated second (checked over 5 s real at the fastest test
+    speed, 50 s simulated at 10x) and stops at 100."""
+    top = config.MAX_TEST_SPEED  # D-34: was 30x
+    simtime.set_speed(top)
     scid = rf.quiet_scid(600)
     original = rf.vehicle(scid)["storage_used_pct"]
     t_orig = simtime.now()
@@ -203,7 +204,7 @@ def test_spec_storage_grows_and_stops_at_100(restore_clock: tuple[float, bool]) 
                 f"expected {lo:.3f} to {hi:.3f}"
             )
         rf.set_telemetry(scid, {"storage_used_pct": 99.98})
-        time.sleep(3.0)  # 90 s simulated: 0.045 more than fills it from 99.98
+        time.sleep(90 / top)  # 90 s simulated: 0.045 more than fills it from 99.98
         full = rf.vehicle(scid)["storage_used_pct"]
         if full != 100:
             problems.append(f"storage {full!r} after 90 s from 99.98, expected 100")
@@ -320,6 +321,7 @@ def _wait_sim(seconds: float) -> None:
 
 
 @pytest.mark.destructive
+@pytest.mark.slow  # #49: runs to a real contact of 280 s at 10x, 3 to 5 min real
 @pytest.mark.req("REQ-031", "REQ-701", "REQ-702", "REQ-704")
 def test_spec_command_table_in_a_real_contact(
     executive_stopped: None,

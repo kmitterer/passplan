@@ -740,7 +740,7 @@ class SpeedPlan:
         rng = random.Random(seed)
 
         def speed() -> float:
-            return round(rng.uniform(MIN_SPEED, config.MAX_SPEED), 1)
+            return round(rng.uniform(MIN_SPEED, config.MAX_TEST_SPEED), 1)
 
         points: list[tuple[datetime, float]] = []
         t = start

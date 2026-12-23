@@ -49,7 +49,11 @@ def set_speed(speed: float, paused: bool = False) -> None:
     later, every application at the same instant): at least 250 ms after the request was
     sent, and until sim-clock's GET /v1/clock shows the new speed, pause state and the
     clock_version the PUT returned. So whatever a test measures after this call runs at the
-    new setting."""
+    new setting. A running speed above config.MAX_TEST_SPEED is lowered to it (D-34: tests
+    never run the clock faster; tests parametrized by speed list only speeds within it). A
+    paused clock may be set to any speed the API accepts, since it doesn't run."""
+    if not paused:
+        speed = config.capped(speed)
     sent = time.monotonic()
     resp = clock.put_clock(speed, paused)
     assert resp.is_success, f"PUT /v1/clock speed={speed}: HTTP {resp.status_code}"
@@ -77,15 +81,17 @@ def set_speed(speed: float, paused: bool = False) -> None:
             time.sleep(0.01)
 
 
-def run_until(target: datetime, max_real_s: float, fast: float = config.MAX_SPEED) -> None:
-    """Run the clock at `fast` until 2 simulated minutes before `target`, then at 10x (the
-    speed test-cases.md §1 assumes) until `target`. Fails if that would take longer than
-    `max_real_s` (real). The caller restores the clock (fixture `restore_clock`)."""
+def run_until(target: datetime, max_real_s: float, fast: float = config.MAX_TEST_SPEED) -> None:
+    """Run the clock at `fast` (at most config.MAX_TEST_SPEED) until 2 simulated minutes
+    before `target`, then at 10x (the speed test-cases.md §1 assumes) until `target`. Fails if
+    that would take longer than `max_real_s` (real). The caller restores the clock (fixture
+    `restore_clock`)."""
+    fast = config.capped(fast)
     current = now()
     if current >= target:
         return
     approach = target - timedelta(seconds=120)
-    real_needed = max((approach - current).total_seconds(), 0) / fast + 120 / 10
+    real_needed = max((approach - current).total_seconds(), 0) / fast + 120 / config.TEST_SPEED
     if real_needed > max_real_s:
         raise AssertionError(
             f"reaching {fmt(target)} from {fmt(current)} needs about {real_needed:.0f} s real "
@@ -98,26 +104,35 @@ def run_until(target: datetime, max_real_s: float, fast: float = config.MAX_SPEE
             if time.monotonic() > deadline:
                 raise AssertionError(f"simulated time did not reach {fmt(approach)} in time")
             time.sleep(0.5)
-    set_speed(10)
+    set_speed(config.TEST_SPEED)
     while now() < target:
         if time.monotonic() > deadline:
             raise AssertionError(f"simulated time did not reach {fmt(target)} in time")
         time.sleep(0.2)
 
 
-def advance_to(target: datetime, then_speed: float, max_real_s: float = 600.0) -> None:
-    """Run the clock at 30x (the most test-cases.md §1 allows, BD-99) until `target`, then set
+# How far (simulated) advance_to may run the clock unless told otherwise: the 600 s real it
+# allowed at 30x, kept as a simulated reach now that tests run at 10x at most (D-34).
+ADVANCE_REACH_SIM_S = 5 * 3600.0
+
+
+def advance_to(target: datetime, then_speed: float, max_real_s: float | None = None) -> None:
+    """Run the clock at config.MAX_TEST_SPEED (D-34: 10x) until `target`, then set
     `then_speed`. Does nothing but set the speed if `target` has passed. Fails if that would
-    take longer than `max_real_s` (real). The caller restores the clock (`restore_clock`)."""
+    take longer than `max_real_s` (real; by default ADVANCE_REACH_SIM_S at that speed). The
+    caller restores the clock (`restore_clock`)."""
     current = now()
+    fast = config.MAX_TEST_SPEED
+    if max_real_s is None:
+        max_real_s = ADVANCE_REACH_SIM_S / fast
     if current < target:
-        need = (target - current).total_seconds() / config.MAX_SPEED
+        need = (target - current).total_seconds() / fast
         if need > max_real_s:
             raise AssertionError(
                 f"reaching {fmt(target)} from {fmt(current)} needs {need:.0f} s real at "
-                f"{config.MAX_SPEED}x, more than the {max_real_s:.0f} s allowed"
+                f"{fast:g}x, more than the {max_real_s:.0f} s allowed"
             )
-        set_speed(config.MAX_SPEED)
+        set_speed(fast)
         deadline = time.monotonic() + need + 30
         while True:
             left = (target - now()).total_seconds()
@@ -125,7 +140,7 @@ def advance_to(target: datetime, then_speed: float, max_real_s: float = 600.0) -
                 break
             if time.monotonic() > deadline:
                 raise AssertionError(f"simulated time did not reach {fmt(target)} in time")
-            time.sleep(min(0.5, max(left / config.MAX_SPEED / 2, 0.02)))
+            time.sleep(min(0.5, max(left / fast / 2, 0.02)))
     set_speed(then_speed)
 
 
@@ -149,10 +164,12 @@ def real_s(sim_s: float, slowest: float | None = None) -> float:
 class SpeedCycle:
     """Changes the clock speed in a fixed cycle while it is active, at moments that have
     nothing to do with what the test is doing ("arbitrary", but repeatable: test-cases.md §1
-    allows random values only in TC-62). Never above 30x (BD-99)."""
+    allows random values only in TC-62). Never above config.MAX_TEST_SPEED (D-34)."""
 
     def __init__(self, speeds: list[float], period_real_s: float = 1.3) -> None:
-        assert all(0 < s <= config.MAX_SPEED for s in speeds)
+        assert all(0 < s <= config.MAX_TEST_SPEED for s in speeds), (
+            f"speed cycle {speeds} goes above {config.MAX_TEST_SPEED:g}x (D-34)"
+        )
         self.speeds = speeds
         self.period = period_real_s
         self.changes = 0

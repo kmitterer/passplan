@@ -9,7 +9,7 @@ dynamic activity `hz` uses a hazardous procedure of the tests' own with the cons
 from a `kafka.Ticker`: `battery_soc` 5 until contact 1 has stopped, then 80. Three contacts
 of 300 s, the first with its AOS 22 min ahead, then 26 min apart, so each contact's request
 time (`contact.start` - 15 min) comes after the previous contact has stopped. The clock runs
-at 30x between the contacts and at 10x around each request and through each contact.
+at 10x throughout (D-34: never faster).
 
 For each contact: exactly one `approval.request` for `hz` on `passplan.contact.v1`, at its
 `contact.start` - 15 min (within 2 s), naming that contact and its contact execution, with a
@@ -38,7 +38,11 @@ from support import admin, kafka, names, rf, simtime
 from support import executive as ex
 from support import operator as op
 
-pytestmark = [pytest.mark.tc("TC-64"), pytest.mark.req("REQ-023", "REQ-035")]
+pytestmark = [
+    pytest.mark.tc("TC-64"),
+    pytest.mark.req("REQ-023", "REQ-035"),
+    pytest.mark.slow,
+]  # slow (#49): three contacts 26 min apart, about 9 min real at 10x
 
 AHEAD = timedelta(minutes=22)  # the first contact's AOS: built before its request time
 GAP = timedelta(minutes=26)  # AOS to AOS: each request after the previous contact.stop

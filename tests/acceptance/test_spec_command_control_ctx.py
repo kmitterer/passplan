@@ -6,8 +6,8 @@
   execution and start false.
 - Every other command is published on `command-control.uplink.v1` as {scid, command_id,
   command, params, execution_id}; with no link it is dropped by ground and the step fails
-  `command not verified within 30 s`, 30 s (simulated) after the uplink, at 10x, 30x and
-  while the speed changes.
+  `command not verified within 30 s`, 30 s (simulated) after the uplink, at 10x and while
+  the speed changes (never above config.MAX_TEST_SPEED, 10x: D-34).
 - `LOAD_SPC`: an invalid load file (outside `LOADS_DIR`, missing, not a load file, another
   scid or schedule_version) fails the step with `load file invalid` and nothing is
   uplinked; a valid one is uplinked as {load_date, schedule_version, contact_count}.
@@ -28,13 +28,13 @@ from typing import Any
 
 import pytest
 
-from support import cc, kafka, logs, names, procs, rf, simtime
+from support import cc, config, kafka, logs, names, procs, rf, simtime
 
 pytestmark = [pytest.mark.spec("design §6.3")]
 
 QUIET_REAL_S = 2.0
 TOL = cc.TOL_SIM_S
-CHANGING = [10, 30, 3, 20]  # a cycle of speeds, changed every 1.1 s (real)
+CHANGING = [config.capped(s) for s in (10, 5, 3, 8)]  # changed every 1.1 s (real); D-34
 
 
 def _timing(problems: list[str], what: str, got: float, expected: float) -> None:
@@ -117,7 +117,7 @@ def _uplink_problems(rec: kafka.Record, exe: cc.Execution, command: str, params:
 
 
 @pytest.mark.req("REQ-031", "REQ-702")
-@pytest.mark.parametrize("speed", ["10", "30", "changing"])
+@pytest.mark.parametrize("speed", ["10", "changing"])  # D-34: "30" dropped
 def test_spec_uplink_without_a_link_is_not_verified_within_30_s(
     speed: str, cc_procs: procs.Procedures, restore_clock: tuple[float, bool]
 ) -> None:
@@ -338,7 +338,7 @@ def test_spec_load_spc_with_a_valid_load_file_is_uplinked(
 
 
 @pytest.mark.req("REQ-031", "REQ-702")
-@pytest.mark.parametrize("speed", [1, 10, 30])
+@pytest.mark.parametrize("speed", config.speeds_within([1, 10, 30]))
 def test_spec_wait_for_a_name_without_a_value_times_out(
     speed: float, cc_procs: procs.Procedures, restore_clock: tuple[float, bool]
 ) -> None:
@@ -370,7 +370,7 @@ def test_spec_wait_for_a_name_without_a_value_times_out(
 
 
 @pytest.mark.req("REQ-702")
-@pytest.mark.parametrize("speed", [10, 30])
+@pytest.mark.parametrize("speed", config.speeds_within([5, 10]))  # D-34: was 10, 30
 def test_spec_sleep_is_simulated(
     speed: float, cc_procs: procs.Procedures, restore_clock: tuple[float, bool]
 ) -> None:
@@ -396,14 +396,16 @@ def test_spec_timers_follow_speed_changes(
     cc_procs: procs.Procedures, restore_clock: tuple[float, bool]
 ) -> None:
     """Timers are in simulated time and re-armed when the speed changes (design.md §3). A
-    60 s sleep begun at 1x and sped up to 30x after 2 s (real), and ones begun at 30x and
-    slowed to 1x or 10x after 0.25 s (real), each end 60 s (simulated) after they began,
+    60 s sleep begun at 1x and sped up to 10x after 2 s (real), and ones begun at 10x and
+    slowed to 1x or 5x after 0.25 s (real), each end 60 s (simulated) after they began,
     within the 2 s tolerance. The change takes effect 250 ms after it is made (§3), so each
     case also checks that it took effect while the sleep was still running: otherwise it
     would not test anything."""
     scid = rf.quiet_scid(600)
     problems: list[str] = []
-    for first, second, after_real in ((1.0, 30.0, 2.0), (30.0, 1.0, 0.25), (30.0, 10.0, 0.25)):
+    top = config.MAX_TEST_SPEED  # D-34: was 30x
+    cases = ((1.0, top, 2.0), (top, 1.0, 0.25), (top, config.capped(5.0), 0.25))
+    for first, second, after_real in cases:
         what = f"{first:g}x then {second:g}x"
         simtime.set_speed(first)
         exe = cc.Execution(scid, cc_procs["sleeper"], arguments={"sleep_s": 60})

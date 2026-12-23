@@ -7,7 +7,7 @@ with 409 `approval-closed`. TC-38 covers the same outcomes without a hold.
 **Stand-in:** a spacecraft and template of the tests' own (support/executive.py) with two
 activities of a hazardous procedure of the tests' own (spacecraft, 10 s): `h-deny` at
 AOS + 40 s and `h-none` at AOS + 60 s. The contact (300 s) is published with its AOS 22 min
-ahead. The clock runs at 30x to just before the request time, then at 10x.
+ahead. The clock runs at 10x throughout (D-34).
 
 - Two `approval.request`s. The Ops Lead denies `h-deny` (200); `GET /v1/contacts/{id}`
   then shows it cancelled, `approval-denied`, before the contact starts; a grant after the
@@ -31,7 +31,11 @@ from support import executive as ex
 from support import kafka, names, rf, simtime
 from support import operator as op
 
-pytestmark = [pytest.mark.spec("design §4.5"), pytest.mark.req("REQ-023")]
+pytestmark = [
+    pytest.mark.spec("design §4.5"),
+    pytest.mark.req("REQ-023"),
+    pytest.mark.slow,
+]  # slow (#49): 22 min simulated before the contact, about 3.5 min real at 10x
 
 AHEAD = timedelta(minutes=22)
 LEAD = timedelta(minutes=15)

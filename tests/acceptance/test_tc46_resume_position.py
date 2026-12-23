@@ -9,7 +9,7 @@ One test per application, at 10x. **Stand-in:** a spacecraft and template of the
 when `first` is done and nothing else is due for minutes, and started again at once.
 
 Before the kill the stack's topics must hold at least 1,000 events (support/hardening.py
-`ASSUMED`); the test runs the clock at 30x until they do.
+`ASSUMED`); the test runs the clock at config.MAX_TEST_SPEED (10x, D-34) until they do.
 
 **Same state:** what the application shows from outside, read before the kill and once every
 application is ready again:
@@ -35,7 +35,7 @@ again) and at most the end offset after the restart (nothing published meanwhile
 skipped). The events between the first position and the kill are reported. sim-clock
 consumes no topic (design.md §6.8), so for it only the state is compared.
 
-About 1 minute real per application, 8 minutes in all.
+About 1 to 1.5 minutes real per application, 8 to 12 minutes in all: `slow`.
 """
 
 from __future__ import annotations
@@ -65,10 +65,16 @@ from support import (
 from support import executive as ex
 from support import http as web
 
-pytestmark = [pytest.mark.tc("TC-46"), pytest.mark.req("REQ-705"), pytest.mark.destructive]
+pytestmark = [
+    pytest.mark.tc("TC-46"),
+    pytest.mark.req("REQ-705"),
+    pytest.mark.destructive,
+    pytest.mark.slow,
+]
 
 MIN_EVENTS = 1000
-EVENTS_WAIT_REAL_S = 180.0
+# 90 min simulated at 10x (D-34): as far as the 180 s at 30x it replaces reached
+EVENTS_WAIT_REAL_S = 5400 / config.MAX_TEST_SPEED
 CAUGHT_UP_REAL_S = 5.0
 KILL_AFTER_AOS_S = 20
 STABLE = ("tx_state", "schedule_version", "heater_state", "safe_mode", "command_count")
@@ -152,14 +158,15 @@ def _enough_events(report: list[str]) -> None:
     total = hardening.total_events()
     if total >= MIN_EVENTS:
         return
-    simtime.set_speed(config.MAX_SPEED)
+    top = config.MAX_TEST_SPEED
+    simtime.set_speed(top)
     deadline = time.monotonic() + EVENTS_WAIT_REAL_S
     while total < MIN_EVENTS and time.monotonic() < deadline:
         time.sleep(5.0)
         total = hardening.total_events()
     simtime.set_speed(10)
-    report.append(f"TC-46 ran at 30x until the topics held {total} events")
-    assert total >= MIN_EVENTS, f"only {total} events after {EVENTS_WAIT_REAL_S:.0f} s at 30x"
+    report.append(f"TC-46 ran at {top:g}x until the topics held {total} events")
+    assert total >= MIN_EVENTS, f"only {total} events after {EVENTS_WAIT_REAL_S:.0f} s at {top:g}x"
 
 
 def _position_problems(
