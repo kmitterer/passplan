@@ -131,7 +131,7 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 
 ## Morning report (2026-12-23)
 
-**Done overnight:** increments 7 (#53) and 8 merged into `development`; the #45 fix (passplan-ui keeps up with a large fleet) merged into `demo` as its only change (`dd3538f`, 6 of 6 UI tests on the stack). `main` untouched. The stack is down and clean.
+**Done overnight:** increments 7 (#53) and 8 merged into `development`; the #45 fix (passplan-ui keeps up with a large fleet) added to the demo version as its only change (6 of 6 UI tests on the stack). `main` untouched. The stack is down and clean.
 
 **For the owner to review:**
 - Decisions D-34 to D-46, above all D-36 (retry refused while paused: a behavior change), D-39 (a rejected contact comes back, an accepted one never flips), D-41 (should TC-53 to TC-56 cover every application?) and D-43 (contact identity; a deploy needs `make clean`).
@@ -139,7 +139,7 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 
 **Open:** #44 (executive stalls, D-46) and the rest of milestone `v1.5`; #39 (v2).
 
-**Demo (the `demo` branch, at 1x):**
-- `demo` is increment 6 plus #45: no `REDIS_PASSWORD_INSPECTOR` needed and no `make clean` for contact IDs. Both are needed only once `development` is deployed.
+**Demo (at 1x):**
+- The demo ran increment 6 (`d115517`) with the #45 fix (`a839069`) merged in. The `demo` branch was deleted afterwards (both commits are in `development`), so merge `a839069` into `d115517` to rebuild it. That version needs no `REDIS_PASSWORD_INSPECTOR` and no `make clean` for contact IDs. Both are needed only once `development` is deployed.
 - The visibilities in `content/` end at 2027-01-06T23:59.
 - Faults by hand: `POST http://127.0.0.1:8105/v1/faults` on command-control with `{"kind": "fail-step", "scid", "procedure_id", "step"}` or `{"kind": "prompt", "scid", "procedure_id", "step", "text"}`; the next execution of that procedure for that spacecraft fails or prompts at that step (design.md §6.7).
