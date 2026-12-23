@@ -736,7 +736,7 @@ sequenceDiagram
     Note over PE: last contact before the load's day
     PE->>CC: passplan.task.execute.v1 (spc-load)
     CC->>PE: command-control.task.finish.v1 (fail)
-    PE->>UI: passplan.task.complete.v1 (fail; the load stays listed)
+    PE->>UI: passplan.task.complete.v1 (fail, the load stays listed)
     PE->>PE: passplan.contact.stop.v1
     par
         PE->>UI: passplan.alert.raise.v1 (load-at-risk)
@@ -748,7 +748,7 @@ sequenceDiagram
     PE->>PE: passplan.contact.start.v1 (new contact)
     PE->>CC: passplan.task.execute.v1 (spc-load)
     CC->>PE: command-control.task.finish.v1 (pass)
-    PE->>UI: passplan.task.complete.v1 (pass; uploaded)
+    PE->>UI: passplan.task.complete.v1 (pass, uploaded)
     PE->>MP: passplan.activity.complete.v1
     PE->>PA: passplan.activity.complete.v1
     opt the spacecraft reports the older schedule_version after the pass
@@ -787,7 +787,7 @@ sequenceDiagram
     CC->>PE: command-control.task.finish.v1 (fail)
     PE->>UI: passplan.task.complete.v1 (fail)
     UI-->>OP: shows task failed
-    Note over PE: later spacecraft tasks fail or are cancelled at LOS; ground tasks run
+    Note over PE: later spacecraft tasks fail or are cancelled at LOS, ground tasks run
     PE->>PE: passplan.contact.stop.v1
     PE->>MP: passplan.contact.complete.v1 (fail)
     PE->>UI: passplan.contact.complete.v1 (fail)
@@ -807,7 +807,7 @@ sequenceDiagram
     participant UI as passplan-ui
     participant PE as passplan-executive
     participant CC as command-control
-    Note over PE: restarted; state reloaded from PostgreSQL
+    Note over PE: restarted, state reloaded from PostgreSQL
     PE-->>CC: HTTP: GET /v1/executions/{execution_id}
     CC-->>PE: the execution (state, step, result)
     alt it finished while passplan-executive was down
@@ -815,7 +815,7 @@ sequenceDiagram
         PE->>CC: passplan.task.execute.v1 (the spacecraft's next task)
         PE->>UI: passplan.task.execute.v1 (the spacecraft's next task)
     else it is still running
-        Note over PE: stays open; events from Kafka move it on, a repeated one changes nothing
+        Note over PE: stays open, events from Kafka move it on, a repeated one changes nothing
         CC->>PE: command-control.task.finish.v1
         PE->>UI: passplan.task.complete.v1
     end
