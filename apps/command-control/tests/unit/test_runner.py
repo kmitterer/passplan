@@ -71,13 +71,15 @@ class Harness:
         self.runner = self.new_runner(loads_dir or Path("."))
 
     def new_runner(self, loads_dir: Path) -> Runner:
-        return Runner(
+        runner = Runner(
             self.clock,
             self.recorder,
             self.redis,  # type: ignore[arg-type]
             self.fetch,
             loads_dir=loads_dir,
         )
+        runner.frame_grace_real_s = 0.0  # the fake wall clock: frames arrive at once
+        return runner
 
     async def fetch(self, procedure_id: str) -> bytes:
         if self.fetch_gate is not None:
@@ -1524,3 +1526,59 @@ def test_faults_api_rejects(body: dict[str, Any]) -> None:
         assert resp.status_code == 422, resp.text
         assert resp.headers["content-type"] == "application/problem+json"
         assert app.state.runner.faults.pending == []
+
+
+# ---- frames still on their way at a deadline (TC-51, TC-62)
+
+
+async def test_a_frame_sampled_before_the_deadline_that_arrives_after_it_still_verifies() -> None:
+    h = await started({"p": script("await ctx.wait_for('x == 1', 10)")})
+    h.runner.frame_grace_real_s = 5.0
+    await h.execute("p")
+    await until(lambda: len(h.recorder.of_type(events.TASK_BEGIN)) == 1)
+    sampled = h.clock.now() + timedelta(seconds=9.5)
+    await h.run_for(10.25)
+    assert h.finishes() == []  # waiting for the frames in flight
+    h.runner.on_frame(SCID, sampled, {"x": 1}, [])
+    await until(lambda: len(h.finishes()) == 1)
+    assert h.finish().result == "pass"
+    await h.stop()
+
+
+async def test_a_frame_sampled_after_the_deadline_ends_the_wait_without_verifying() -> None:
+    h = await started({"p": script("await ctx.wait_for('x == 1', 10)")})
+    h.runner.frame_grace_real_s = 5.0
+    await h.execute("p")
+    await until(lambda: len(h.recorder.of_type(events.TASK_BEGIN)) == 1)
+    await h.run_for(10.25)
+    assert h.finishes() == []
+    h.frame(x=1)  # sampled after the deadline: it doesn't count, and nothing is in flight
+    await until(lambda: len(h.finishes()) == 1)
+    assert h.finish().message == "condition not met within 10 s"
+    await h.stop()
+
+
+async def test_without_frames_the_wait_fails_once_the_grace_has_passed() -> None:
+    h = await started({"p": script("await ctx.wait_for('x == 1', 10)")})
+    h.runner.frame_grace_real_s = 0.05
+    await h.execute("p")
+    await until(lambda: len(h.recorder.of_type(events.TASK_BEGIN)) == 1)
+    await h.run_for(10.25)
+    await until(lambda: len(h.finishes()) == 1)
+    assert h.finish().message == "condition not met within 10 s"
+    await h.stop()
+
+
+async def test_an_ack_in_a_frame_sampled_before_the_deadline_still_verifies_the_send() -> None:
+    h = await started({"p": script("await ctx.send('NOOP')")})
+    h.runner.frame_grace_real_s = 5.0
+    await h.execute("p")
+    await until(lambda: len(h.uplinked()) == 1)
+    sampled = h.clock.now() + timedelta(seconds=29.9)
+    await h.run_for(30.25)
+    assert h.finishes() == []
+    command_id = h.uplinked()[-1].command_id
+    h.runner.on_frame(SCID, sampled, {}, [CommandAck(command_id=command_id, result="accepted")])
+    await until(lambda: len(h.finishes()) == 1)
+    assert h.finish().result == "pass"
+    await h.stop()

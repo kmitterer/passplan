@@ -43,7 +43,13 @@ from service_kit.redis_keys import CommandControl
 from simclock import SimClock
 
 from command_control import metrics
-from command_control.execution import Context, Execution, StepFailed, TooManyStepsError
+from command_control.execution import (
+    FRAME_GRACE_REAL_S,
+    Context,
+    Execution,
+    StepFailed,
+    TooManyStepsError,
+)
 from command_control.faults import FaultRegistry, Phase, ProcedureFault
 from command_control.procedures import (
     Fetcher,
@@ -101,6 +107,9 @@ class Runner:
         """Executions not yet finished."""
         self._by_scid: dict[str, set[Execution]] = {}
         self._acks: dict[str, AckWaiter] = {}
+        self.frame_grace_real_s = FRAME_GRACE_REAL_S
+        self._latest_frame: dict[str, datetime] = {}
+        self._horizons: dict[str, list[tuple[datetime, asyncio.Future[None]]]] = {}
         self._background: set[asyncio.Task[Any]] = set()
         self._saving: dict[str, asyncio.Task[None]] = {}
         """Background saves in flight, by execution ID."""
@@ -199,7 +208,8 @@ class Runner:
                     },
                 )
             else:
-                log.info(
+                log.log(
+                    logging.INFO if record["result"] == "pass" else logging.WARNING,
                     "Execution finish published after restart",
                     extra={
                         "event.action": actions.EXECUTION_FINISHED,
@@ -587,6 +597,8 @@ class Runner:
             deadline = self.clock.now() + timedelta(seconds=timeout_s)
             await self.publish(ex, events.TELECOMMAND_SEND, telecommand)
             await self.clock.wait_event(waiter.event, deadline)
+            if waiter.ack is None:
+                await self.frames_until(ex.scid, deadline, waiter.event)
         finally:
             self._acks.pop(telecommand.command_id, None)
         ack = waiter.ack
@@ -633,6 +645,9 @@ class Runner:
         acks: list[CommandAck],
     ) -> None:
         """A frame from ground: values for the steps waiting, acknowledgements for sends."""
+        latest = self._latest_frame.get(scid)
+        if latest is None or sampled_at > latest:
+            self._latest_frame[scid] = sampled_at
         for ex in list(self._by_scid.get(scid, ())):
             ex.on_frame(sampled_at, values)
         for ack in acks:
@@ -640,6 +655,48 @@ class Runner:
             if waiter is not None and waiter.ack is None:
                 waiter.ack = ack
                 waiter.event.set()
+        horizons = self._horizons.get(scid)
+        if horizons:
+            for moment, future in horizons:
+                if sampled_at >= moment and not future.done():
+                    future.set_result(None)
+
+    def frames_reached(self, scid: str, moment: datetime) -> bool:
+        """A frame sampled at or after ``moment`` has arrived for ``scid``."""
+        latest = self._latest_frame.get(scid)
+        return latest is not None and latest >= moment
+
+    async def frames_until(
+        self,
+        scid: str,
+        moment: datetime,
+        also: asyncio.Event | None = None,
+        timeout_real_s: float | None = None,
+    ) -> None:
+        """Wait until a frame sampled at or after ``moment`` has arrived for ``scid`` (the
+        frames sampled before it are then in), ``also`` is set, or ``timeout_real_s`` (real)
+        has passed: see :data:`FRAME_GRACE_REAL_S`."""
+        if timeout_real_s is None:
+            timeout_real_s = self.frame_grace_real_s
+        if timeout_real_s <= 0 or self.frames_reached(scid, moment):
+            return
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        entry = (moment, future)
+        self._horizons.setdefault(scid, []).append(entry)
+        waits: set[asyncio.Future[Any]] = {future}
+        other = asyncio.ensure_future(also.wait()) if also is not None else None
+        if other is not None:
+            waits.add(other)
+        try:
+            await asyncio.wait(waits, timeout=timeout_real_s, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            if other is not None:
+                other.cancel()
+            horizons = self._horizons.get(scid, [])
+            if entry in horizons:
+                horizons.remove(entry)
+            if not horizons:
+                self._horizons.pop(scid, None)
 
     # ------------------------------------------------------------------ reads
 
