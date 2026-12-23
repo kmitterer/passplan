@@ -91,7 +91,7 @@ as-run results. Predictions never go on these topics (BD-76, §2.4).
 | Event | Consumers | Trigger | Payload | Model item | Topic |
 |---|---|---|---|---|---|
 | `passplan.contact.request.v1` | mission-planning | Contact needed, e.g. daily load missing (REQ-045) | scid, reason, window_start, window_end | `ContactRequest` | `passplan.contact-request.v1` |
-| `passplan.alert.raise.v1` | passplan-ui | One of the codes in `docs/design.md` §4.5: contact rejected, template missing, activity invalid, daily load at risk, contact held up (BD-90), approval missing | scid, alert_id, code, severity, message, refs{contact_id, activity_id, ...} | `AlertRaise` | `passplan.alert.v1` |
+| `passplan.alert.raise.v1` | passplan-ui | One of the codes in `docs/design.md` §4.5: contact rejected, template missing, activity invalid, daily load at risk (no contact left before its day, or uploaded but not active, BD-107), contact held up (BD-90), approval missing | scid, alert_id, code, severity, message, refs{contact_id, activity_id, ...} | `AlertRaise` | `passplan.alert.v1` |
 | `passplan.forecast.update.v1` | passplan-ui (on request) | Forecast recomputed in the background after a new schedule, template, dynamic list or task result (REQ-055, BD-76) | scid, computed_at, schedule_version, list_version, contacts[contact_id, activities[activity_id, kind (template or dynamic), projected_start, projected_end, or why it won't fit; hazardous, approval]] | `ForecastUpdate` | `passplan.forecast.v1` |
 
 ### 2.5 Operator actions

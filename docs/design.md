@@ -100,7 +100,7 @@ and `GET /v1/clock`.
 
 | Application | Routes |
 |---|---|
-| **passplan-executive** (operator API) | `GET /v1/contacts?view=active\|upcoming\|history&scid=&from=&to=`; `GET /v1/contacts/{contact_id}` (activities, tasks, prompts, approvals); `GET /v1/spacecraft` (modes, pause, active `schedule_version`); `GET /v1/spacecraft/{scid}/forecast`; `POST /v1/contacts/{contact_id}/hold` and `/resume`; `POST /v1/contacts/{contact_id}/activities/{activity_id}/start` and `/cancel`; `POST /v1/prompts/{prompt_id}/respond` (`retry` or `cancel`); `POST /v1/approvals/{approval_id}/grant` and `/deny`; `POST /v1/selections/pause` and `/resume`; `PUT /v1/selections/dynamic-list-mode` |
+| **passplan-executive** (operator API) | `GET /v1/contacts?view=active\|upcoming\|history&scid=&from=&to=`; `GET /v1/contacts/{contact_id}` (activities, tasks, prompts, approvals); `GET /v1/spacecraft` (modes, pause, active `schedule_version`, uploaded load); `GET /v1/spacecraft/{scid}/forecast`; `POST /v1/contacts/{contact_id}/hold` and `/resume`; `POST /v1/contacts/{contact_id}/activities/{activity_id}/start` and `/cancel`; `POST /v1/prompts/{prompt_id}/respond` (`retry` or `cancel`); `POST /v1/approvals/{approval_id}/grant` and `/deny`; `POST /v1/selections/pause` and `/resume`; `PUT /v1/selections/dynamic-list-mode` |
 | **passplan-administrator** | `GET /v1/procedures`, `GET /v1/procedures/{procedure_id}`, `GET /v1/procedures/{procedure_id}/script`; `GET /v1/templates`, `GET /v1/templates/{contact_type}`; `GET /v1/spacecraft/{scid}/dynamic-list`; `POST /v1/spacecraft/{scid}/dynamic-list/activities` (add, with optional position); `DELETE /v1/spacecraft/{scid}/dynamic-list/activities/{activity_id}`; `POST /v1/spacecraft/{scid}/dynamic-list/activities/{activity_id}/move` |
 | **passplan-ui** | The HTML pages and their HTMX fragments (§7); `GET /events` (server-sent events to the browser) |
 | **sim-clock** | `PUT /v1/clock` (`speed` 0 < s ≤ 30, `paused`); `POST /v1/scenario/start` |
@@ -312,9 +312,31 @@ executions that use it within 5 s (real, REQ-007). 1,000 contacts must build wit
 | `contact-rejected` | warning | A contact overlaps the previous one (REQ-009) |
 | `template-missing` | warning | A contact's type has no template (REQ-004) |
 | `activity-invalid` | warning | A listed or template activity names a procedure that doesn't exist or was retired (REQ-005, REQ-007) |
-| `load-at-risk` | critical | An `spc-load` is listed and no contact is left before its day (REQ-012); a contact request is sent too (REQ-045) |
+| `load-at-risk` | critical | An `spc-load` is listed and no contact is left before its day (REQ-012); a contact request is sent too (REQ-045). Or an uploaded load isn't active (REQ-011, BD-107, below); no contact request then |
 | `contact-held-up` | warning | A contact's spacecraft tasks wait for an earlier contact's task to confirm its cancel (BD-90, REQ-028) |
 | `approval-missing` | warning | A hazardous activity reached its deadline without a grant |
+
+**SPC loads: uploaded and active (REQ-011, BD-107).** Two separate facts per spacecraft:
+- **Uploaded:** when an `spc-load` task passes, passplan-executive records the load as
+  uploaded: its `schedule_version` and `load_date` (the task's arguments), `activity_id`
+  and `uploaded_at` (the simulated time of the passing `task.finish`). A failed or
+  cancelled load changes nothing. A later upload replaces the record.
+- **Active:** the `schedule_version` in the spacecraft's latest state report (BD-36), as
+  before. passplan-executive never sets it.
+- **Not active:** the first state report with `sampled_at` more than **2 s** (one telemetry
+  frame) after `uploaded_at` whose `schedule_version` is lower than the uploaded one raises
+  `load-at-risk` (critical), refs `activity_id`, `schedule_version` (uploaded) and
+  `reported_schedule_version`, message `load <v> uploaded but spacecraft reports <w>`. Once
+  per uploaded load: the alert is not raised again for that load, even if the version
+  later recovers and drops again. A higher reported version is not an alert. Reports arrive
+  only while the transmitter is on, so the check runs when they do; no report is no alert.
+- **Grading is unchanged.** The task passed, so the contact grades as before; the alert is
+  the record that the spacecraft didn't take the load. In v1 the procedure's own
+  `wait_for` (§6.2) means a pass already saw the new version, so the alert shows a load the
+  spacecraft lost afterwards (a reset, or `set-telemetry` in TC-66).
+- `GET /v1/spacecraft` adds `uploaded_load` {schedule_version, load_date, activity_id,
+  uploaded_at} (absent before the first upload) next to the active `schedule_version` and
+  Mission Planning's `contact_schedule_version`.
 
 ### 4.6 Persistence (ADR 0006)
 
@@ -339,7 +361,7 @@ get their tables in increment 6). Times are `timestamptz` in simulated time; doc
 | `activity` | `activity_id` | contact_execution_id, kind (`template`/`dynamic`), procedure_id, arguments, position, earliest_start, expected_duration_s, bound, constraints, hazardous, state, result, reason |
 | `task` | `task_id` | activity_id, scid, state, current_execution_id, result, failed_step, reason |
 | `task_execution` | `execution_id` | task_id, state, step, step_count, result, message, last_progress_at (real and simulated), started_at, finished_at |
-| `spacecraft` | `scid` | passplan_mode, dynamic_list_mode, paused, schedule_version, telemetry (name → value and `sampled_at`) |
+| `spacecraft` | `scid` | passplan_mode, dynamic_list_mode, paused, schedule_version, telemetry (name → value and `sampled_at`), uploaded_load (`jsonb`: schedule_version, load_date, activity_id, uploaded_at, not_active_alerted; increment 8, BD-107) |
 | `procedure`, `template` | ID / contact type | document, retired |
 | `dynamic_list` | `scid` | version, activities (ordered) |
 | `outbox` | `id` (bigserial) | event_id, topic, key, type, data, created_at, sent_at |
@@ -808,8 +830,8 @@ from the offsets saved in Redis (ADR 0008).
   every 2 s, and at once after any command is received.
 - **API:** `GET /v1/spacecraft` and `GET /v1/spacecraft/{scid}`: the vehicle's actual values
   (404 if unknown). `POST /v1/faults` with `{kind: "set-telemetry", scid, values{}}` sets
-  `battery_soc`, `storage_used_pct`, `temperature_c` or `safe_mode` and returns the new
-  values; TC-15 uses it. Other kinds come in increment 7 and get 422 until then.
+  `battery_soc`, `storage_used_pct`, `temperature_c`, `safe_mode` or (increment 8)
+  `schedule_version` (an integer ≥ 0) and returns the new values; TC-15 and TC-66 use it. Other kinds come in increment 7 and get 422 until then.
 
 ### 6.5 ground (increment 3)
 
@@ -993,7 +1015,11 @@ by version with their SHA-256 in a comment, from the projects' official releases
   never appear in it (REQ-056).
 - **Spacecraft** (`/spacecraft/{scid}`): its dynamic list in order, PassplanMode,
   DynamicListMode and the `schedule_version` the spacecraft reports (Mission Planning's
-  contact-schedule version is shown separately). From increment 6 it has list edits and
+  contact-schedule version is shown separately). From increment 8 it shows the SPC load as
+  two values (BD-107): **uploaded** (`schedule_version`, load date and time, or "none") and
+  **active** (the reported `schedule_version`), with `data-load-state` `none`,
+  `active` (reported ≥ uploaded) or `not-active` (reported < uploaded after the 2 s
+  tolerance of §4.5); `not-active` is shown in the alert style. From increment 6 it has list edits and
   pause and mode buttons for a selection of spacecraft (§4.9). Buttons are never hidden:
   a refused request shows the problem's status and `detail`.
 - **History** (`/history?scid=`): completed contacts newest first with grade; opening one

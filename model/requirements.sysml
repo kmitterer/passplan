@@ -120,9 +120,13 @@ package PassPlanRequirements {
     requirement <'REQ-011'> confirmSpcLoad : ServiceRequirement {
         doc /* passplan-executive shall run the spc-load activity that Mission Planning adds to the
              * dynamic list allocated to a spacecraft, with the loadfile's absolute path as its
-             * argument (BD-37), as a dynamic activity (REQ-035, REQ-037), and shall
-             * mark the load active for that spacecraft only when the task passes; the
-             * active schedule_version is shown from spacecraft state (BD-36). */
+             * argument (BD-37), as a dynamic activity (REQ-035, REQ-037). It shall keep
+             * two facts per spacecraft (BD-107): the load is uploaded when its task
+             * passes, and the active schedule_version is the one spacecraft telemetry
+             * reports (BD-36, BA-01). If a state report sampled more than 2 s (one
+             * telemetry frame) after the upload passed shows a schedule_version lower
+             * than the uploaded one, passplan-executive shall raise the alert
+             * load-at-risk, once per uploaded load. */
         @ConopsTrace { refs = "CAP-03"; }
     }
 

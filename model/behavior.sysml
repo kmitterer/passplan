@@ -321,7 +321,9 @@ package PassPlanBehavior {
              * operator should know of something passplan handled or can't handle.
              * Carries a code from the fixed list of design.md section 4.5, a severity
              * and IDs: contact-rejected (overlap, REQ-009), template-missing (REQ-004),
-             * activity-invalid (REQ-005, REQ-007), load-at-risk (REQ-012),
+             * activity-invalid (REQ-005, REQ-007), load-at-risk (no contact left
+             * before the load's day, REQ-012; or an uploaded load that telemetry
+             * doesn't show as active, REQ-011, BD-107),
              * contact-held-up (an earlier contact's task hasn't confirmed its cancel,
              * BD-90, REQ-028) and approval-missing (REQ-023). */
         attribute code : String;

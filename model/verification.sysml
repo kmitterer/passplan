@@ -196,7 +196,8 @@ package PassPlanVerification {
     }
 
     verification def <'TC-18'> TC18 {
-        doc /* The daily spc-load runs, once failing and once passing
+        doc /* The daily spc-load runs, once failing and once passing; uploaded and
+             * active are checked separately (changed 2026-12-22)
              * Test: @pytest.mark.tc("TC-18") in tests/acceptance. */
         objective {
             verify confirmSpcLoad;
@@ -575,6 +576,16 @@ package PassPlanVerification {
         objective {
             verify pause;
             verify prompt;
+        }
+    }
+
+    verification def <'TC-66'> TC66 {
+        doc /* An spc-load passes, then telemetry reports the older schedule_version:
+             * one load-at-risk alert, and the UI shows the load uploaded but not
+             * active (added 2026-12-22)
+             * Test: @pytest.mark.tc("TC-66") in tests/acceptance. */
+        objective {
+            verify confirmSpcLoad;
         }
     }
 }
