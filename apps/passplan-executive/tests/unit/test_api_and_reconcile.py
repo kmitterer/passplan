@@ -136,9 +136,9 @@ def built() -> tuple[Spacecraft, Catalog, engine.Ctx]:
     engine.apply_schedule(
         ctx,
         _schedule(
-            ("C-101-0001", AOS, "nominal"),
-            ("C-101-0002", AOS + timedelta(hours=2), "nominal"),
-            ("C-101-0003", AOS + timedelta(hours=4), "missing"),
+            ("c-0000010100000001", AOS, "nominal"),
+            ("c-0000010100000002", AOS + timedelta(hours=2), "nominal"),
+            ("c-0000010100000003", AOS + timedelta(hours=4), "missing"),
         ),
     )
     return sc, catalog, ctx
@@ -194,9 +194,9 @@ def test_contacts_list_views_and_filters(built: tuple[Spacecraft, Catalog, engin
     client = _client(sc, catalog)
     everything = client.get("/v1/contacts").json()["contacts"]
     assert [(c["contact_id"], c["state"]) for c in everything] == [
-        ("C-101-0001", "scheduled"),
-        ("C-101-0002", "scheduled"),
-        ("C-101-0003", "rejected"),
+        ("c-0000010100000001", "scheduled"),
+        ("c-0000010100000002", "scheduled"),
+        ("c-0000010100000003", "rejected"),
     ]
     first = everything[0]
     assert set(first) == {
@@ -214,11 +214,11 @@ def test_contacts_list_views_and_filters(built: tuple[Spacecraft, Catalog, engin
     }
     assert first["start_at"] == "2030-01-01T00:58:00.000Z"
     upcoming = client.get("/v1/contacts", params={"view": "upcoming"}).json()["contacts"]
-    assert [c["contact_id"] for c in upcoming] == ["C-101-0001", "C-101-0002"]
+    assert [c["contact_id"] for c in upcoming] == ["c-0000010100000001", "c-0000010100000002"]
     window = {"view": "upcoming", "from": (AOS + timedelta(minutes=1)).isoformat()}
     assert [
         c["contact_id"] for c in client.get("/v1/contacts", params=window).json()["contacts"]
-    ] == ["C-101-0002"]
+    ] == ["c-0000010100000002"]
     assert client.get("/v1/contacts", params={"scid": "999"}).json() == {"contacts": []}
     assert client.get("/v1/contacts", params={"view": "nope"}).status_code == 422
 
@@ -226,7 +226,7 @@ def test_contacts_list_views_and_filters(built: tuple[Spacecraft, Catalog, engin
 def test_contact_detail_and_unknown(built: tuple[Spacecraft, Catalog, engine.Ctx]) -> None:
     sc, catalog, _ = built
     client = _client(sc, catalog)
-    detail = client.get("/v1/contacts/C-101-0001").json()
+    detail = client.get("/v1/contacts/c-0000010100000001").json()
     assert detail["dynamic_window"] == {
         "start": "2030-01-01T01:01:00.000Z",
         "end": "2030-01-01T01:09:00.000Z",
@@ -236,9 +236,9 @@ def test_contact_detail_and_unknown(built: tuple[Spacecraft, Catalog, engine.Ctx
         ("tx-on", "template", "planned"),
     ]
     assert detail["tasks"] == []
-    rejected = client.get("/v1/contacts/C-101-0003").json()
+    rejected = client.get("/v1/contacts/c-0000010100000003").json()
     assert rejected["reason"] == "no template for contact type missing"
-    missing = client.get("/v1/contacts/C-101-0099")
+    missing = client.get("/v1/contacts/c-0000010100000099")
     assert missing.status_code == 404
     assert missing.headers["content-type"].startswith("application/problem+json")
 
@@ -250,11 +250,11 @@ def test_the_detail_shows_a_contacts_dynamic_approvals(
     """A hazardous dynamic activity with an approval for this contact gets a row, so the
     approval can be decided before the contact starts (BD-101)."""
     sc, catalog, _ = built
-    first = sc.by_contact_id("C-101-0001")
+    first = sc.by_contact_id("c-0000010100000001")
     assert first is not None
     first.dynamic_approvals = [DynamicApproval("AP-1", "HZ", "tx-on", "denied")]
     first.refusals["HZ"] = "approval-denied"
-    detail = _client(sc, catalog).get("/v1/contacts/C-101-0001").json()
+    detail = _client(sc, catalog).get("/v1/contacts/c-0000010100000001").json()
     row = detail["activities"][-1]
     assert {k: row[k] for k in ("activity_id", "kind", "state", "hazardous")} == {
         "activity_id": "HZ",
@@ -274,17 +274,17 @@ def test_an_active_contact_has_its_time_to_los(
     built: tuple[Spacecraft, Catalog, engine.Ctx],
 ) -> None:
     sc, catalog, ctx = built
-    contact = sc.by_contact_id("C-101-0001")
+    contact = sc.by_contact_id("c-0000010100000001")
     assert contact is not None
     now = contact.aos + timedelta(seconds=100)
     engine.evaluate(engine.Ctx(sc, catalog, now, ctx.new_id))
     assert contact.phase == "active"
     client = _client(sc, catalog)
     client.app.state.runtime = SimpleNamespace(clock=_clock(now))  # type: ignore[attr-defined]
-    detail = client.get("/v1/contacts/C-101-0001").json()
+    detail = client.get("/v1/contacts/c-0000010100000001").json()
     assert detail["los_remaining_s"] == (contact.los - now).total_seconds()
     assert detail["held"] is False
-    assert "los_remaining_s" not in client.get("/v1/contacts/C-101-0002").json()
+    assert "los_remaining_s" not in client.get("/v1/contacts/c-0000010100000002").json()
 
 
 @pytest.mark.req("REQ-011")
@@ -365,7 +365,7 @@ def test_reconcile_applies_a_finish_that_was_missed(
     assert fetched == views
     later = engine.Ctx(sc, catalog, AOS - timedelta(seconds=20), _ids())
     reconcile.apply(later, fetched)
-    contact = sc.by_contact_id("C-101-0001")
+    contact = sc.by_contact_id("c-0000010100000001")
     assert contact is not None
     assert contact.tasks[0].result == "pass"
     assert [o.event_type for o in later.fx.events] == [events.TASK_COMPLETE]
@@ -377,7 +377,7 @@ def test_reconcile_moves_a_running_task_on_and_skips_unknown_ones(
     sc, catalog, _ = built
     ctx = engine.Ctx(sc, catalog, AOS - timedelta(seconds=30), _ids())
     engine.evaluate(ctx)
-    contact = sc.by_contact_id("C-101-0001")
+    contact = sc.by_contact_id("c-0000010100000001")
     assert contact is not None
     task = contact.tasks[0]
 
@@ -401,7 +401,10 @@ def test_the_forecast_route(built: tuple[Spacecraft, Catalog, engine.Ctx]) -> No
     client = _client(sc, catalog)
     body = client.get("/v1/spacecraft/101/forecast").json()
     assert body["scid"] == "101"
-    assert [c["contact_id"] for c in body["contacts"]] == ["C-101-0001", "C-101-0002"]
+    assert [c["contact_id"] for c in body["contacts"]] == [
+        "c-0000010100000001",
+        "c-0000010100000002",
+    ]
     first = body["contacts"][0]["activities"][0]
     assert first == {
         "activity_id": "gep-check",

@@ -231,7 +231,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._-]{1,64}$",
+              "pattern": "^c-[0-9a-f]{16}$",
               "title": "Contact Id"
             }
           }
@@ -388,7 +388,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._-]{1,64}$",
+              "pattern": "^c-[0-9a-f]{16}$",
               "title": "Contact Id"
             }
           },
@@ -533,7 +533,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._-]{1,64}$",
+              "pattern": "^c-[0-9a-f]{16}$",
               "title": "Contact Id"
             }
           },
@@ -678,7 +678,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._-]{1,64}$",
+              "pattern": "^c-[0-9a-f]{16}$",
               "title": "Contact Id"
             }
           },
@@ -833,7 +833,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9._-]{1,64}$",
+              "pattern": "^c-[0-9a-f]{16}$",
               "title": "Contact Id"
             }
           },
@@ -2384,7 +2384,7 @@
         "properties": {
           "contact_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9._-]{1,64}$",
+            "pattern": "^c-[0-9a-f]{16}$",
             "title": "Contact Id"
           },
           "contact_execution_id": {

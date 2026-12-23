@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
-from contracts.fields import ID_PATTERN, Id
+from contracts.fields import CONTACT_ID_PATTERN, ID_PATTERN, Id
 from contracts.lists import REASON_MAX_LENGTH
 from fastapi import APIRouter, Depends, Header, Path, Request
 from fastapi.responses import JSONResponse
@@ -50,7 +50,7 @@ IdempotencyKey = Annotated[
         description="Repeating a request with the same key replays the first answer",
     ),
 ]
-ContactPath = Annotated[str, Path(pattern=ID_PATTERN)]
+ContactPath = Annotated[str, Path(pattern=CONTACT_ID_PATTERN)]
 IdPath = Annotated[str, Path(pattern=ID_PATTERN)]
 
 PROBLEMS: dict[int | str, dict[str, Any]] = {

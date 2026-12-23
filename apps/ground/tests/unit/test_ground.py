@@ -117,7 +117,7 @@ async def until(condition: Callable[[], bool], seconds: float = 5) -> None:
 class TestLinks:
     def test_link_is_up_in_aos_inclusive_los_exclusive(self) -> None:
         links = Links()
-        links.apply(schedule(1, contact("C-1", 100, 700)), at(0))
+        links.apply(schedule(1, contact("c-0000000000000001", 100, 700)), at(0))
         assert links.link("101", at(99.999)) is None
         assert links.link("101", at(100)) is not None
         assert links.link("101", at(699.999)) is not None
@@ -126,15 +126,15 @@ class TestLinks:
 
     def test_a_newer_snapshot_replaces_an_older_one_is_ignored(self) -> None:
         links = Links()
-        assert links.apply(schedule(2, contact("C-1", 100, 700)), at(0))
-        assert not links.apply(schedule(1, contact("C-0", 0, 900)), at(0))
+        assert links.apply(schedule(2, contact("c-0000000000000001", 100, 700)), at(0))
+        assert not links.apply(schedule(1, contact("c-0000000000000000", 0, 900)), at(0))
         assert links.link("101", at(50)) is None
         assert links.apply(schedule(3), at(0))
         assert links.link("101", at(300)) is None
 
     def test_acquire_at_aos_lose_at_los_never_twice(self) -> None:
         links = Links()
-        links.apply(schedule(1, contact("C-1", 100, 700)), at(0))
+        links.apply(schedule(1, contact("c-0000000000000001", 100, 700)), at(0))
         assert links.signals(at(50)) == []
         assert links.next_due(at(50)) == at(100)
         acquired = links.signals(at(100.2))  # a moment after AOS: still carries the AOS
@@ -148,33 +148,42 @@ class TestLinks:
 
     def test_a_contact_learned_after_aos_is_acquired_at_once(self) -> None:
         links = Links()
-        links.apply(schedule(1, contact("C-1", 100, 700)), at(250))
+        links.apply(schedule(1, contact("c-0000000000000001", 100, 700)), at(250))
         signals = links.signals(at(300))
         assert [(s.kind, s.record.acquired_at) for s in signals] == [("acquire", at(250))]
 
     def test_a_contact_learned_after_los_is_never_acquired(self) -> None:
         links = Links()
-        links.apply(schedule(1, contact("C-1", 100, 700)), at(0))
+        links.apply(schedule(1, contact("c-0000000000000001", 100, 700)), at(0))
         assert links.signals(at(800)) == []
 
     def test_a_contact_dropped_while_acquired_is_lost_at_once(self) -> None:
         links = Links()
-        links.apply(schedule(1, contact("C-1", 100, 700)), at(0))
+        links.apply(schedule(1, contact("c-0000000000000001", 100, 700)), at(0))
         links.signals(at(100))
         links.apply(schedule(2), at(150))
         lost = links.signals(at(200))
         assert [(s.kind, s.record.lost_at) for s in lost] == [("lose", at(150))]
-        links.apply(schedule(3, contact("C-1", 100, 700)), at(250))  # back: not re-acquired
+        links.apply(
+            schedule(3, contact("c-0000000000000001", 100, 700)), at(250)
+        )  # back: not re-acquired
         assert links.signals(at(300)) == []
 
     def test_back_to_back_contacts(self) -> None:
         links = Links()
-        links.apply(schedule(1, contact("C-1", 100, 700), contact("C-2", 700, 900, "SVB-2")), at(0))
+        links.apply(
+            schedule(
+                1,
+                contact("c-0000000000000001", 100, 700),
+                contact("c-0000000000000002", 700, 900, "SVB-2"),
+            ),
+            at(0),
+        )
         links.signals(at(100))
         signals = links.signals(at(700))
         assert [(s.kind, s.record.contact_id) for s in signals] == [
-            ("lose", "C-1"),
-            ("acquire", "C-2"),
+            ("lose", "c-0000000000000001"),
+            ("acquire", "c-0000000000000002"),
         ]
 
 
@@ -185,7 +194,7 @@ class TestStation:
         station = Station(clock, recorder, redis)  # type: ignore[arg-type]
         await station.load()
         await station.handle_schedule(
-            schedule_event(schedule(1, contact("C-1", 100, 700))),
+            schedule_event(schedule(1, contact("c-0000000000000001", 100, 700))),
             record("mission-planning.contact-schedule.v1", 4),
         )
         assert redis.strings[Ground.offset("mission-planning.contact-schedule.v1", 0)] == "4"
@@ -201,16 +210,16 @@ class TestStation:
                 events.SIGNAL_ACQUIRE,
             )
             signal = event.data_as(ContactSignal)
-            assert (signal.contact_id, signal.antenna) == ("C-1", "SVB-1")
+            assert (signal.contact_id, signal.antenna) == ("c-0000000000000001", "SVB-1")
             assert signal.time == event.time
-            assert redis.sets[Ground.CONTACTS_ACQUIRED] == {"C-1"}
-            assert redis.hashes[Ground.contact("C-1")]["lost_at"] == "null"
+            assert redis.sets[Ground.CONTACTS_ACQUIRED] == {"c-0000000000000001"}
+            assert redis.hashes[Ground.contact("c-0000000000000001")]["lost_at"] == "null"
 
             wall.advance(60)  # LOS
             await until(lambda: len(recorder.sent) == 2)
             assert recorder.sent[1][2].type == events.SIGNAL_LOSE
             assert redis.sets[Ground.CONTACTS_ACQUIRED] == set()
-            assert redis.ttls[Ground.contact("C-1")] == 3600
+            assert redis.ttls[Ground.contact("c-0000000000000001")] == 3600
         finally:
             runner.cancel()
 
@@ -220,7 +229,7 @@ class TestStation:
         station = Station(clock, recorder, redis)  # type: ignore[arg-type]
         await station.load()
         await station.handle_schedule(
-            schedule_event(schedule(1, contact("C-1", 100, 700))),
+            schedule_event(schedule(1, contact("c-0000000000000001", 100, 700))),
             record("mission-planning.contact-schedule.v1", 0),
         )
         await station.tick()
@@ -247,7 +256,7 @@ class TestStation:
         station = Station(clock, recorder, redis)  # type: ignore[arg-type]
         await station.load()
         await station.handle_schedule(
-            schedule_event(schedule(1, contact("C-1", 100, 700))),
+            schedule_event(schedule(1, contact("c-0000000000000001", 100, 700))),
             record("mission-planning.contact-schedule.v1", 0),
         )
         await station.tick()
@@ -265,7 +274,7 @@ class TestStation:
         station = Station(clock, recorder, redis)  # type: ignore[arg-type]
         await station.load()
         await station.handle_schedule(
-            schedule_event(schedule(1, contact("C-1", 100, 700))),
+            schedule_event(schedule(1, contact("c-0000000000000001", 100, 700))),
             record("mission-planning.contact-schedule.v1", 0),
         )
         await station.handle_rf(uplink(at(99)), record("command-control.uplink.v1", 1))
@@ -283,7 +292,11 @@ class TestStation:
         assert forwarded_tc.traceparent == PARENT
         assert forwarded_tc.data == uplink(at(100)).data  # unchanged
         frame = recorder.sent[1][2].data_as(DownlinkFrame)
-        assert (frame.contact_id, frame.antenna, frame.frame_seq) == ("C-1", "SVB-1", 3)
+        assert (frame.contact_id, frame.antenna, frame.frame_seq) == (
+            "c-0000000000000001",
+            "SVB-1",
+            3,
+        )
         assert recorder.sent[1][2].time == at(699)
         assert redis.strings[Ground.offset("command-control.uplink.v1", 0)] == "3"
         assert redis.strings[Ground.offset("spacecraft.space-downlink.v1", 0)] == "8"
@@ -314,13 +327,13 @@ def test_links_api() -> None:
         clock.set_anchor(Anchor(at(300), clock.wall.now(), 10, True, 1))
         assert client.get("/v1/links").json()["type"].endswith("state-not-ready")
         client.portal.call(station.load)  # type: ignore[union-attr]
-        station.links.apply(schedule(1, contact("C-1", 100, 700)), at(0))
-        station.links.apply(schedule(1, contact("C-9", 400, 900), scid="102"), at(0))
+        station.links.apply(schedule(1, contact("c-0000000000000001", 100, 700)), at(0))
+        station.links.apply(schedule(1, contact("c-0000000000000009", 400, 900), scid="102"), at(0))
         assert client.get("/v1/links").json() == {
             "links": [
                 {
                     "scid": "101",
-                    "contact_id": "C-1",
+                    "contact_id": "c-0000000000000001",
                     "antenna": "SVB-1",
                     "aos": "2027-01-04T01:01:40.000Z",
                     "los": "2027-01-04T01:11:40.000Z",
@@ -345,22 +358,31 @@ def kinds(signals: list[Any]) -> list[tuple[str, datetime | None]]:
 class TestLinkFaults:
     def links(self) -> Links:
         links = Links()
-        links.apply(schedule(1, contact("C-1", 100, 700), contact("C-2", 1000, 1600)), at(0))
+        links.apply(
+            schedule(
+                1,
+                contact("c-0000000000000001", 100, 700),
+                contact("c-0000000000000002", 1000, 1600),
+            ),
+            at(0),
+        )
         return links
 
     def test_no_link_never_acquires_and_drops_rf(self) -> None:
         links = self.links()
-        links.add_fault("101", "C-1", fault("no-link", 50))
-        assert links.next_due(at(50)) == at(1000)  # C-1 is skipped
+        links.add_fault("101", "c-0000000000000001", fault("no-link", 50))
+        assert links.next_due(at(50)) == at(1000)  # c-0000000000000001 is skipped
         for t in (100, 400, 699):
             assert links.signals(at(t)) == []
             assert links.link("101", at(t)) is None
-        assert kinds(links.signals(at(1000))) == [("acquire", at(1000))]  # C-2 untouched
+        assert kinds(links.signals(at(1000))) == [
+            ("acquire", at(1000))
+        ]  # c-0000000000000002 untouched
 
     def test_no_link_while_acquired_loses_at_once(self) -> None:
         links = self.links()
         links.signals(at(100))
-        links.add_fault("101", "C-1", fault("no-link", 300))
+        links.add_fault("101", "c-0000000000000001", fault("no-link", 300))
         assert links.next_due(at(300)) == at(300)
         assert kinds(links.signals(at(300.2))) == [("lose", at(300))]
         assert links.link("101", at(300)) is None
@@ -369,7 +391,7 @@ class TestLinkFaults:
 
     def test_drop_early_loses_that_long_before_los(self) -> None:
         links = self.links()
-        links.add_fault("101", "C-1", fault("drop-early", 50, seconds=120))
+        links.add_fault("101", "c-0000000000000001", fault("drop-early", 50, seconds=120))
         assert kinds(links.signals(at(100))) == [("acquire", at(100))]
         assert links.next_due(at(200)) == at(580)
         assert links.link("101", at(579.9)) is not None
@@ -380,12 +402,12 @@ class TestLinkFaults:
     def test_drop_early_whose_time_has_passed_loses_at_once(self) -> None:
         links = self.links()
         links.signals(at(100))
-        links.add_fault("101", "C-1", fault("drop-early", 650, seconds=120))
+        links.add_fault("101", "c-0000000000000001", fault("drop-early", 650, seconds=120))
         assert kinds(links.signals(at(650))) == [("lose", at(650))]
 
     def test_late_aos_acquires_that_long_after_aos(self) -> None:
         links = self.links()
-        links.add_fault("101", "C-1", fault("late-aos", 50, seconds=45))
+        links.add_fault("101", "c-0000000000000001", fault("late-aos", 50, seconds=45))
         assert links.next_due(at(60)) == at(145)
         assert links.signals(at(100)) == []
         assert links.link("101", at(144)) is None
@@ -395,40 +417,40 @@ class TestLinkFaults:
 
     def test_late_aos_past_los_never_acquires(self) -> None:
         links = self.links()
-        links.add_fault("101", "C-1", fault("late-aos", 50, seconds=600))
+        links.add_fault("101", "c-0000000000000001", fault("late-aos", 50, seconds=600))
         assert links.signals(at(650)) == []
         assert links.signals(at(700)) == []
 
     def test_late_aos_posted_while_acquired_changes_nothing(self) -> None:
         links = self.links()
         links.signals(at(100))
-        links.add_fault("101", "C-1", fault("late-aos", 200, seconds=300))
+        links.add_fault("101", "c-0000000000000001", fault("late-aos", 200, seconds=300))
         assert links.link("101", at(250)) is not None
         assert links.signals(at(300)) == []
         assert kinds(links.signals(at(700))) == [("lose", at(700))]
 
     def test_late_aos_and_drop_early_together(self) -> None:
         links = self.links()
-        links.add_fault("101", "C-1", fault("late-aos", 50, seconds=100))
-        links.add_fault("101", "C-1", fault("drop-early", 50, seconds=100))
+        links.add_fault("101", "c-0000000000000001", fault("late-aos", 50, seconds=100))
+        links.add_fault("101", "c-0000000000000001", fault("drop-early", 50, seconds=100))
         assert kinds(links.signals(at(200))) == [("acquire", at(200))]
         assert kinds(links.signals(at(600))) == [("lose", at(600))]
 
     def test_a_newer_fault_of_a_kind_replaces_the_older(self) -> None:
         links = self.links()
-        links.add_fault("101", "C-1", fault("late-aos", 50, seconds=100))
-        links.add_fault("101", "C-1", fault("late-aos", 60, seconds=10))
+        links.add_fault("101", "c-0000000000000001", fault("late-aos", 50, seconds=100))
+        links.add_fault("101", "c-0000000000000001", fault("late-aos", 60, seconds=10))
         assert kinds(links.signals(at(110))) == [("acquire", at(110))]
 
     def test_faults_on_another_spacecraft_or_contact_do_not_apply(self) -> None:
         links = self.links()
-        links.add_fault("102", "C-1", fault("no-link", 50))
-        links.add_fault("101", "C-9", fault("no-link", 50))
+        links.add_fault("102", "c-0000000000000001", fault("no-link", 50))
+        links.add_fault("101", "c-0000000000000009", fault("no-link", 50))
         assert kinds(links.signals(at(100))) == [("acquire", at(100))]
 
     def test_clear_lets_a_contact_under_way_be_acquired_now(self) -> None:
         links = self.links()
-        links.add_fault("101", "C-1", fault("no-link", 50))
+        links.add_fault("101", "c-0000000000000001", fault("no-link", 50))
         assert links.signals(at(200)) == []
         assert links.clear_faults(at(300)) == 1
         assert links.faults == {}
@@ -436,7 +458,7 @@ class TestLinkFaults:
 
     def test_a_contact_lost_early_stays_down_after_clear(self) -> None:
         links = self.links()
-        links.add_fault("101", "C-1", fault("drop-early", 50, seconds=400))
+        links.add_fault("101", "c-0000000000000001", fault("drop-early", 50, seconds=400))
         links.signals(at(100))
         assert kinds(links.signals(at(300))) == [("lose", at(300))]
         links.clear_faults(at(350))
@@ -452,7 +474,7 @@ class TestStationFaults:
         station = Station(clock, recorder, redis)  # type: ignore[arg-type]
         await station.load()
         await station.handle_schedule(
-            schedule_event(schedule(1, contact("C-1", 100, 700))),
+            schedule_event(schedule(1, contact("c-0000000000000001", 100, 700))),
             record("mission-planning.contact-schedule.v1", 0),
         )
         return station, wall, redis, recorder
@@ -465,7 +487,7 @@ class TestStationFaults:
             # 40 s simulated at 10x; 4 s real, short of SimClock's 5 s re-arm, so the wake
             # never meets a wall-clock wake-up in the same loop iteration.
             wall.advance(4)
-            fault_id = await station.inject("101", "C-1", "no-link")
+            fault_id = await station.inject("101", "c-0000000000000001", "no-link")
             assert str(uuid.UUID(fault_id)) == fault_id
             await until(lambda: len(recorder.sent) == 2)
             lose = recorder.sent[1][2]
@@ -479,7 +501,7 @@ class TestStationFaults:
 
     async def test_drop_early_then_restart_publishes_nothing_twice(self) -> None:
         station, wall, redis, recorder = await self.started(100)
-        await station.inject("101", "C-1", "drop-early", 300)
+        await station.inject("101", "c-0000000000000001", "drop-early", 300)
         await station.tick()
         wall.advance(31)  # 410 s simulated: past LOS - 300
         await station.tick()
@@ -499,9 +521,14 @@ class TestStationFaults:
 @pytest.mark.parametrize(
     "body",
     [
-        {"kind": "no-link", "scid": "101", "contact_id": "C-1"},
-        {"kind": "drop-early", "scid": "101", "contact_id": "C-1", "seconds_before_los": 60},
-        {"kind": "late-aos", "scid": "101", "contact_id": "C-1", "seconds": 30.5},
+        {"kind": "no-link", "scid": "101", "contact_id": "c-0000000000000001"},
+        {
+            "kind": "drop-early",
+            "scid": "101",
+            "contact_id": "c-0000000000000001",
+            "seconds_before_los": 60,
+        },
+        {"kind": "late-aos", "scid": "101", "contact_id": "c-0000000000000001", "seconds": 30.5},
         {"kind": "clear"},
     ],
 )
@@ -531,16 +558,21 @@ def test_faults_api_accepts(body: dict[str, Any]) -> None:
     "body",
     [
         {},
-        {"kind": "link-loss", "scid": "101", "contact_id": "C-1"},
+        {"kind": "link-loss", "scid": "101", "contact_id": "c-0000000000000001"},
         {"kind": "no-link", "scid": "101"},
         {"kind": "no-link", "scid": "101", "contact_id": "C 1"},
-        {"kind": "no-link", "scid": "101", "contact_id": "C-1", "seconds": 5},
-        {"kind": "no-link", "scid": "101", "contact_id": "C-1", "count": 2},
-        {"kind": "drop-early", "scid": "101", "contact_id": "C-1"},
-        {"kind": "drop-early", "scid": "101", "contact_id": "C-1", "seconds_before_los": 0},
-        {"kind": "drop-early", "scid": "101", "contact_id": "C-1", "seconds": 60},
-        {"kind": "late-aos", "scid": "101", "contact_id": "C-1", "seconds": -1},
-        {"kind": "late-aos", "scid": "101", "contact_id": "C-1", "seconds": 1e9},
+        {"kind": "no-link", "scid": "101", "contact_id": "c-0000000000000001", "seconds": 5},
+        {"kind": "no-link", "scid": "101", "contact_id": "c-0000000000000001", "count": 2},
+        {"kind": "drop-early", "scid": "101", "contact_id": "c-0000000000000001"},
+        {
+            "kind": "drop-early",
+            "scid": "101",
+            "contact_id": "c-0000000000000001",
+            "seconds_before_los": 0,
+        },
+        {"kind": "drop-early", "scid": "101", "contact_id": "c-0000000000000001", "seconds": 60},
+        {"kind": "late-aos", "scid": "101", "contact_id": "c-0000000000000001", "seconds": -1},
+        {"kind": "late-aos", "scid": "101", "contact_id": "c-0000000000000001", "seconds": 1e9},
         {"kind": "clear", "scid": "101"},
     ],
 )

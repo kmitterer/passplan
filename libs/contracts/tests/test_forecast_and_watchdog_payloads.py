@@ -45,7 +45,7 @@ def test_forecast_round_trips_and_leaves_out_unset_fields() -> None:
         schedule_version=3,
         contacts=[
             ForecastContact(
-                contact_id="C-101-0001",
+                contact_id="c-0000010100000001",
                 contact_execution_id="ce-1",
                 state="scheduled",
                 aos=T,

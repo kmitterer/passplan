@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from contracts import Arguments, ForecastUpdate
-from contracts.fields import ID_PATTERN, Timestamp
+from contracts.fields import CONTACT_ID_PATTERN, ID_PATTERN, Timestamp
 from fastapi import APIRouter, Path, Query, Request
 from pydantic import BaseModel, Field
 from service_kit import actions
@@ -376,7 +376,7 @@ async def list_contacts(
 )
 async def get_contact(
     request: Request,
-    contact_id: Annotated[str, Path(pattern=ID_PATTERN)],
+    contact_id: Annotated[str, Path(pattern=CONTACT_ID_PATTERN)],
 ) -> ContactDetail:
     executive = _executive(request)
     for sc in executive.fleet.values():

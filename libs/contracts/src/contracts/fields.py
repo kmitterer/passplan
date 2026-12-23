@@ -1,6 +1,7 @@
 """Field conventions shared by every contract (design.md §2.4).
 
 - IDs are strings of letters, digits, ``-``, ``_`` and ``.``, at most 64 characters.
+  Contact IDs are ``c-`` and 16 lowercase hex digits (REQ-065).
 - Times are RFC 3339 UTC with ``Z`` and milliseconds. They are simulated unless the field
   name starts with ``wall_``.
 - Durations are seconds, as numbers, in fields ending ``_s``.
@@ -19,6 +20,19 @@ ID_RE = re.compile(ID_PATTERN)
 
 Id = Annotated[str, StringConstraints(pattern=ID_PATTERN)]
 """An identifier, SCIDs included (``"101"``)."""
+
+
+CONTACT_ID_PATTERN = r"^c-[0-9a-f]{16}$"
+CONTACT_ID_RE = re.compile(CONTACT_ID_PATTERN)
+
+ContactId = Annotated[str, StringConstraints(pattern=CONTACT_ID_PATTERN)]
+"""A contact's ID (REQ-065, BD-106): ``c-`` and 16 lowercase hex digits, assigned once by
+Mission Planning and kept in every schedule version."""
+
+
+def is_valid_contact_id(value: str) -> bool:
+    """True when ``value`` is a contact ID (REQ-065)."""
+    return bool(CONTACT_ID_RE.fullmatch(value))
 
 
 def is_valid_id(value: str) -> bool:

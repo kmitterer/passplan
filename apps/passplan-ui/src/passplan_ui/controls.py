@@ -17,6 +17,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
+from contracts.fields import CONTACT_ID_PATTERN
 from contracts.lists import REASON_MAX_LENGTH
 from fastapi import APIRouter, Path, Request
 from fastapi.responses import Response
@@ -33,6 +34,7 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/actions", include_in_schema=False)
 
 Ident = Annotated[str, Path(pattern=ID)]
+ContactIdent = Annotated[str, Path(pattern=CONTACT_ID_PATTERN)]
 Form = dict[str, list[str]]
 Apply = Callable[[Any], Awaitable[None]]
 
@@ -171,14 +173,14 @@ async def _on_selection(
 
 
 @router.post("/contacts/{contact_id}/hold")
-async def hold(request: Request, contact_id: Ident) -> Response:
+async def hold(request: Request, contact_id: ContactIdent) -> Response:
     form = await read_form(request)
     path = f"/v1/contacts/{quote(contact_id)}/hold"
     return await _on_contact(request, "contact.hold", f"Hold {contact_id}", path, _reason(form))
 
 
 @router.post("/contacts/{contact_id}/resume")
-async def resume(request: Request, contact_id: Ident) -> Response:
+async def resume(request: Request, contact_id: ContactIdent) -> Response:
     form = await read_form(request)
     path = f"/v1/contacts/{quote(contact_id)}/resume"
     what = f"Resume {contact_id}"
@@ -186,7 +188,9 @@ async def resume(request: Request, contact_id: Ident) -> Response:
 
 
 @router.post("/contacts/{contact_id}/activities/{activity_id}/start")
-async def start_activity(request: Request, contact_id: Ident, activity_id: Ident) -> Response:
+async def start_activity(
+    request: Request, contact_id: ContactIdent, activity_id: Ident
+) -> Response:
     form = await read_form(request)
     path = f"/v1/contacts/{quote(contact_id)}/activities/{quote(activity_id)}/start"
     what = f"Start {activity_id} in {contact_id}"
@@ -194,7 +198,9 @@ async def start_activity(request: Request, contact_id: Ident, activity_id: Ident
 
 
 @router.post("/contacts/{contact_id}/activities/{activity_id}/cancel")
-async def cancel_activity(request: Request, contact_id: Ident, activity_id: Ident) -> Response:
+async def cancel_activity(
+    request: Request, contact_id: ContactIdent, activity_id: Ident
+) -> Response:
     form = await read_form(request)
     path = f"/v1/contacts/{quote(contact_id)}/activities/{quote(activity_id)}/cancel"
     what = f"Cancel {activity_id} in {contact_id}"

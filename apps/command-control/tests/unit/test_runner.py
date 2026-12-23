@@ -504,7 +504,7 @@ def load_file(tmp_path: Path, scid: str = SCID, version: int = 4) -> str:
         schedule_version=version,
         contacts=[
             LoadContact(
-                contact_id="c-1",
+                contact_id="c-0000000000000001",
                 aos=T0,
                 los=T0 + timedelta(minutes=10),
                 antenna="SVB-1",

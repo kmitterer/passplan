@@ -178,20 +178,20 @@ def rig() -> Rig:
 
 async def test_an_active_contact_is_stored_with_its_tasks_and_prompts(rig: Rig) -> None:
     detail = contact(
-        "C1",
+        "c-00000000000000c1",
         tasks=[
             task("T1", "a1", state="complete", result="pass"),
             task("T2", "a2", prompt={"prompt_id": "P1", "text": "Go?", "failed_step": 2}),
         ],
     )
     assert await rig.store.put_contact(detail) == (False, True)
-    stored = await rig.store.contact("C1")
+    stored = await rig.store.contact("c-00000000000000c1")
     assert stored is not None
     assert [t["task_id"] for t in stored["tasks"]] == ["T1", "T2"]
     assert stored["tasks"][1]["prompt"]["text"] == "Go?"
     assert await rig.store.prompt_count() == 1
-    assert await rig.store.contact_of_task("T2") == "C1"
-    assert [c["contact_id"] for c in await rig.store.active()] == ["C1"]
+    assert await rig.store.contact_of_task("T2") == "c-00000000000000c1"
+    assert [c["contact_id"] for c in await rig.store.active()] == ["c-00000000000000c1"]
 
     detail["state"] = "complete"
     detail["tasks"] = [task("T1", "a1", state="complete"), task("T2", "a2", state="complete")]
@@ -201,13 +201,17 @@ async def test_an_active_contact_is_stored_with_its_tasks_and_prompts(rig: Rig) 
 
 
 async def test_progress_moves_the_step_and_a_reread_does_not_go_back(rig: Rig) -> None:
-    await rig.store.put_contact(contact("C1", tasks=[task("T1", "a1", state="starting")]))
-    assert await rig.store.progress("SC-1", "T1-x1", None, 4) == "C1"
-    assert await rig.store.progress("SC-1", "T1-x1", 2, 4) == "C1"
+    await rig.store.put_contact(
+        contact("c-00000000000000c1", tasks=[task("T1", "a1", state="starting")])
+    )
+    assert await rig.store.progress("SC-1", "T1-x1", None, 4) == "c-00000000000000c1"
+    assert await rig.store.progress("SC-1", "T1-x1", 2, 4) == "c-00000000000000c1"
     assert await rig.store.progress("SC-1", "other", 1, 4) is None
     # passplan-executive hasn't seen the advance yet
-    await rig.store.put_contact(contact("C1", tasks=[task("T1", "a1", state="starting", step=0)]))
-    stored = await rig.store.contact("C1")
+    await rig.store.put_contact(
+        contact("c-00000000000000c1", tasks=[task("T1", "a1", state="starting", step=0)])
+    )
+    stored = await rig.store.contact("c-00000000000000c1")
     assert stored is not None
     assert (stored["tasks"][0]["state"], stored["tasks"][0]["step"]) == ("running", 2)
     assert stored["tasks"][0]["step_count"] == 4
@@ -215,16 +219,22 @@ async def test_progress_moves_the_step_and_a_reread_does_not_go_back(rig: Rig) -
 
 async def test_upcoming_contacts_are_listed_by_aos_within_the_range(rig: Rig) -> None:
     items = [
-        contact("C2", state="scheduled", aos=at(2000), los=at(2600)),
-        contact("C1", state="scheduled", aos=at(1000), los=at(1600)),
-        contact("C0", state="complete"),
+        contact("c-00000000000000c2", state="scheduled", aos=at(2000), los=at(2600)),
+        contact("c-00000000000000c1", state="scheduled", aos=at(1000), los=at(1600)),
+        contact("c-00000000000000c0", state="complete"),
     ]
     await rig.store.put_upcoming("SC-1", items)
-    await rig.store.put_upcoming("SC-2", [contact("C3", "SC-2", "rejected", aos=at(1500))])
+    await rig.store.put_upcoming(
+        "SC-2", [contact("c-00000000000000c3", "SC-2", "rejected", aos=at(1500))]
+    )
     everything = await rig.store.upcoming(None, None, None)
-    assert [c["contact_id"] for c in everything] == ["C1", "C3", "C2"]
+    assert [c["contact_id"] for c in everything] == [
+        "c-00000000000000c1",
+        "c-00000000000000c3",
+        "c-00000000000000c2",
+    ]
     window = await rig.store.upcoming("SC-1", T0 + timedelta(seconds=1500), None)
-    assert [c["contact_id"] for c in window] == ["C2"]
+    assert [c["contact_id"] for c in window] == ["c-00000000000000c2"]
     assert await rig.store.scids() == {"SC-1", "SC-2"}
 
 
@@ -248,44 +258,54 @@ async def test_alerts_are_kept_newest_first(rig: Rig) -> None:
 
 async def test_load_fills_the_store_from_the_executive(rig: Rig) -> None:
     rig.executive.fleet = [status("SC-1")]
-    rig.executive.add(contact("C1", tasks=[task("T1", "a1")]))
-    rig.executive.add(contact("C2", state="scheduled", aos=at(5000), los=at(5600)))
+    rig.executive.add(contact("c-00000000000000c1", tasks=[task("T1", "a1")]))
+    rig.executive.add(contact("c-00000000000000c2", state="scheduled", aos=at(5000), los=at(5600)))
     await rig.updater.load()
     assert await rig.updater.check()
-    assert [c["contact_id"] for c in await rig.store.active()] == ["C1"]
-    assert [c["contact_id"] for c in await rig.store.upcoming("SC-1", None, None)] == ["C2"]
+    assert [c["contact_id"] for c in await rig.store.active()] == ["c-00000000000000c1"]
+    assert [c["contact_id"] for c in await rig.store.upcoming("SC-1", None, None)] == [
+        "c-00000000000000c2"
+    ]
     assert (await rig.store.status("SC-1") or {})["schedule_version"] == 3
     assert "contacts-active" in rig.sent
 
 
 async def test_a_contact_event_rereads_the_contact_and_names_its_fragment(rig: Rig) -> None:
     await rig.updater.load()
-    rig.executive.add(contact("C1"))
-    ref = {"scid": "SC-1", "contact_execution_id": "ce-C1", "contact_id": "C1"}
+    rig.executive.add(contact("c-00000000000000c1"))
+    ref = {
+        "scid": "SC-1",
+        "contact_execution_id": "ce-c-00000000000000c1",
+        "contact_id": "c-00000000000000c1",
+    }
     await rig.updater.handle(event(events.CONTACT_START, ref), None)
     await rig.updater.settle()
-    assert {"contact-C1", "contacts-active", "header"} <= set(rig.sent)
+    assert {"contact-c-00000000000000c1", "contacts-active", "header"} <= set(rig.sent)
     rig.sent.clear()
-    rig.executive.add(contact("C1", held=True))
+    rig.executive.add(contact("c-00000000000000c1", held=True))
     await rig.updater.handle(event(events.CONTACT_HOLD, ref), None)
     await rig.updater.settle()
-    assert "contact-C1" in rig.sent
+    assert "contact-c-00000000000000c1" in rig.sent
     assert "contacts-active" not in rig.sent
-    assert (await rig.store.contact("C1") or {})["held"] is True
+    assert (await rig.store.contact("c-00000000000000c1") or {})["held"] is True
 
 
 async def test_task_events_find_their_contact(rig: Rig) -> None:
     await rig.updater.load()
-    rig.executive.add(contact("C1"))
-    ref = {"scid": "SC-1", "contact_execution_id": "ce-C1", "contact_id": "C1"}
+    rig.executive.add(contact("c-00000000000000c1"))
+    ref = {
+        "scid": "SC-1",
+        "contact_execution_id": "ce-c-00000000000000c1",
+        "contact_id": "c-00000000000000c1",
+    }
     await rig.updater.handle(event(events.CONTACT_START, ref), None)
     await rig.updater.settle()
-    rig.executive.add(contact("C1", tasks=[task("T1", "a1", state="starting")]))
+    rig.executive.add(contact("c-00000000000000c1", tasks=[task("T1", "a1", state="starting")]))
     execute = {
         "scid": "SC-1",
         "task_id": "T1",
         "execution_id": "T1-x1",
-        "contact_execution_id": "ce-C1",
+        "contact_execution_id": "ce-c-00000000000000c1",
         "procedure_id": "proc-a1",
         "activity_id": "a1",
         "kind": "template",
@@ -293,21 +313,23 @@ async def test_task_events_find_their_contact(rig: Rig) -> None:
     rig.sent.clear()
     await rig.updater.handle(event(events.TASK_EXECUTE, execute), None)
     await rig.updater.settle()
-    assert "contact-C1" in rig.sent
+    assert "contact-c-00000000000000c1" in rig.sent
 
     rig.sent.clear()
     begin = {"scid": "SC-1", "task_id": "T1", "execution_id": "T1-x1", "step_count": 3}
     await rig.updater.handle(event(events.TASK_BEGIN, begin), None)
     await rig.updater.settle()
-    assert rig.sent == ["contact-C1"]
+    assert rig.sent == ["contact-c-00000000000000c1"]
     advance = {**begin, "step": 1}
     await rig.updater.handle(event(events.TASK_ADVANCE, advance), None)
     await rig.updater.settle()
-    stored = await rig.store.contact("C1")
+    stored = await rig.store.contact("c-00000000000000c1")
     assert stored is not None
     assert (stored["tasks"][0]["step"], stored["tasks"][0]["step_count"]) == (1, 3)
 
-    rig.executive.add(contact("C1", tasks=[task("T1", "a1", stalled=True, waiting_for="advance")]))
+    rig.executive.add(
+        contact("c-00000000000000c1", tasks=[task("T1", "a1", stalled=True, waiting_for="advance")])
+    )
     rig.sent.clear()
     stall = {
         "scid": "SC-1",
@@ -318,8 +340,8 @@ async def test_task_events_find_their_contact(rig: Rig) -> None:
     }
     await rig.updater.handle(event(events.TASK_STALL, stall), None)
     await rig.updater.settle()
-    assert "contact-C1" in rig.sent
-    assert (await rig.store.contact("C1") or {})["tasks"][0]["stalled"] is True
+    assert "contact-c-00000000000000c1" in rig.sent
+    assert (await rig.store.contact("c-00000000000000c1") or {})["tasks"][0]["stalled"] is True
 
 
 @pytest.mark.req("REQ-053")
@@ -328,7 +350,7 @@ async def test_reads_run_beside_the_consumer_and_coalesce(rig: Rig) -> None:
     """A slow passplan-executive doesn't hold up the events behind a re-read, and a burst
     of events about one contact reads it at most twice."""
     await rig.updater.load()
-    rig.executive.add(contact("C1"))
+    rig.executive.add(contact("c-00000000000000c1"))
     gate = asyncio.Event()
     reads = 0
     real = rig.executive.contact
@@ -340,7 +362,11 @@ async def test_reads_run_beside_the_consumer_and_coalesce(rig: Rig) -> None:
         return await real(contact_id, user=user)
 
     rig.executive.contact = slow  # type: ignore[method-assign]
-    ref = {"scid": "SC-1", "contact_execution_id": "ce-C1", "contact_id": "C1"}
+    ref = {
+        "scid": "SC-1",
+        "contact_execution_id": "ce-c-00000000000000c1",
+        "contact_id": "c-00000000000000c1",
+    }
     for kind in (events.CONTACT_START, events.CONTACT_HOLD, events.CONTACT_RESUME):
         await asyncio.wait_for(rig.updater.handle(event(kind, ref), None), 0.1)
     alert = {
@@ -355,7 +381,7 @@ async def test_reads_run_beside_the_consumer_and_coalesce(rig: Rig) -> None:
     gate.set()
     await rig.updater.settle()
     assert 1 <= reads <= 2
-    assert "contact-C1" in rig.sent
+    assert "contact-c-00000000000000c1" in rig.sent
 
 
 @pytest.mark.req("REQ-053")
@@ -364,7 +390,7 @@ async def test_reads_coalesce_per_contact_and_stay_bounded(rig: Rig) -> None:
     per contact, and at most READS_AT_ONCE of them read at once (each may hold a Redis
     connection); the others wait their turn."""
     await rig.updater.load()
-    ids = [f"C{n}" for n in range(20)]
+    ids = [f"c-{n:016x}" for n in range(20)]
     for contact_id in ids:
         rig.executive.add(contact(contact_id))
     gate = asyncio.Event()
@@ -407,13 +433,17 @@ async def test_a_redis_error_in_a_read_is_logged_as_one(
     """Issues #40 and #41: a Redis error is logged as a Redis error, and ``event.reason`` is
     a code; the error's text is in ``details.reason``."""
     await rig.updater.load()
-    rig.executive.add(contact("C1"))
+    rig.executive.add(contact("c-00000000000000c1"))
 
     async def broken(*args: Any, **kwargs: Any) -> Any:
         raise RedisConnectionError("No connection available.")
 
     rig.store.put_contact = broken  # type: ignore[method-assign]
-    ref = {"scid": "SC-1", "contact_execution_id": "ce-C1", "contact_id": "C1"}
+    ref = {
+        "scid": "SC-1",
+        "contact_execution_id": "ce-c-00000000000000c1",
+        "contact_id": "c-00000000000000c1",
+    }
     with caplog.at_level("WARNING"):
         await rig.updater.handle(event(events.CONTACT_HOLD, ref), None)
         await rig.updater.settle()
@@ -434,7 +464,11 @@ async def test_an_unanswered_read_logs_a_code_not_the_error_text(
         raise ExecutiveError("passplan-executive answered 503: Service Unavailable")
 
     rig.executive.contact = down  # type: ignore[method-assign]
-    ref = {"scid": "SC-1", "contact_execution_id": "ce-C1", "contact_id": "C1"}
+    ref = {
+        "scid": "SC-1",
+        "contact_execution_id": "ce-c-00000000000000c1",
+        "contact_id": "c-00000000000000c1",
+    }
     with caplog.at_level("WARNING"):
         await rig.updater.handle(event(events.CONTACT_HOLD, ref), None)
         await rig.updater.settle()
@@ -445,11 +479,11 @@ async def test_an_unanswered_read_logs_a_code_not_the_error_text(
 
 async def test_progress_before_the_execute_reaches_the_ui(rig: Rig) -> None:
     await rig.updater.load()
-    rig.executive.add(contact("C1", tasks=[task("T1", "a1", state="starting")]))
+    rig.executive.add(contact("c-00000000000000c1", tasks=[task("T1", "a1", state="starting")]))
     begin = {"scid": "SC-1", "task_id": "T1", "execution_id": "T1-x1", "step_count": 3}
     await rig.updater.handle(event(events.TASK_BEGIN, begin), None)
     await rig.updater.settle()
-    stored = await rig.store.contact("C1")
+    stored = await rig.store.contact("c-00000000000000c1")
     assert stored is not None
     assert stored["tasks"][0]["step_count"] == 3
 
@@ -487,11 +521,16 @@ async def test_a_forecast_event_updates_only_a_cached_forecast(rig: Rig) -> None
 
 async def test_a_ground_signal_and_a_dynamic_list_are_stored(rig: Rig) -> None:
     await rig.updater.load()
-    await rig.store.put_contact(contact("C1"))
-    signal = {"scid": "SC-1", "contact_id": "C1", "antenna": "ANT-1", "time": at(101)}
+    await rig.store.put_contact(contact("c-00000000000000c1"))
+    signal = {
+        "scid": "SC-1",
+        "contact_id": "c-00000000000000c1",
+        "antenna": "ANT-1",
+        "time": at(101),
+    }
     await rig.updater.handle(event(events.SIGNAL_ACQUIRE, signal), None)
     await rig.updater.settle()
-    assert (await rig.store.contact("C1") or {})["ground_aos"] == at(101)
+    assert (await rig.store.contact("c-00000000000000c1") or {})["ground_aos"] == at(101)
     listed = {
         "scid": "SC-9",
         "list_version": 4,
@@ -546,8 +585,10 @@ async def test_the_hub_streams_event_names_until_it_stops() -> None:
     assert await anext(stream) == "retry: 1000\n: connected\n\n"
     waiting = asyncio.ensure_future(anext(stream))
     await asyncio.sleep(0.02)
-    hub.send("contact-C1")
-    assert await waiting == "event: contact-C1\ndata: contact-C1\n\n"
+    hub.send("contact-c-00000000000000c1")
+    assert (
+        await waiting == "event: contact-c-00000000000000c1\ndata: contact-c-00000000000000c1\n\n"
+    )
     await hub.stop()
     with pytest.raises(StopAsyncIteration):
         await anext(stream)
@@ -710,7 +751,7 @@ def test_the_header_is_on_every_page(ui: Ui) -> None:
 @pytest.mark.req("REQ-053")
 def test_an_active_contact_panel_shows_its_tasks(ui: Ui) -> None:
     detail = contact(
-        "C1",
+        "c-00000000000000c1",
         ground_aos=at(101),
         tasks=[
             task("T1", "a1", state="complete", result="fail", failed_step=2, reason="bad"),
@@ -739,16 +780,16 @@ def test_an_active_contact_panel_shows_its_tasks(ui: Ui) -> None:
         )
     )
     doc = ui.page("/")
-    panel = doc.by_id["contact-C1"]
+    panel = doc.by_id["contact-c-00000000000000c1"]
     assert panel["data-scid"] == "SC-1"
-    assert panel["data-contact-id"] == "C1"
+    assert panel["data-contact-id"] == "c-00000000000000c1"
     assert panel["data-antenna"] == "ANT-1"
     assert panel["data-aos"] == at(100)
     assert panel["data-los"] == at(700)
     assert panel["data-ground-aos"] == at(101)
     assert "data-ground-los" not in panel
     assert panel["data-held"] == "false"
-    assert doc.by_id["countdown-C1"]["data-los"] == at(700)
+    assert doc.by_id["countdown-c-00000000000000c1"]["data-los"] == at(700)
     done, running = doc.by_id["task-T1"], doc.by_id["task-T2"]
     assert (done["data-state"], done["data-result"], done["data-failed-step"]) == (
         "complete",
@@ -770,15 +811,24 @@ def test_an_active_contact_panel_shows_its_tasks(ui: Ui) -> None:
         "SC-1",
     )
     assert doc.by_id["open-alerts"]["data-count"] == "1"
-    assert doc.order.index("alerts") > doc.order.index("contact-C1")
+    assert doc.order.index("alerts") > doc.order.index("contact-c-00000000000000c1")
 
 
 def test_fragments_and_their_sse_names(ui: Ui) -> None:
-    ui.put(ui.store.put_contact(contact("C1")))
+    ui.put(ui.store.put_contact(contact("c-00000000000000c1")))
     html = ui.client.get("/").text
-    for name in ("sse:contacts-active", "sse:contact-C1", "sse:alerts", "sse:clock", "sse:header"):
+    for name in (
+        "sse:contacts-active",
+        "sse:contact-c-00000000000000c1",
+        "sse:alerts",
+        "sse:clock",
+        "sse:header",
+    ):
         assert name in html
-    assert 'id="contact-C1"' in ui.client.get("/fragments/contact/C1").text
+    assert (
+        'id="contact-c-00000000000000c1"'
+        in ui.client.get("/fragments/contact/c-00000000000000c1").text
+    )
     assert ui.client.get("/fragments/contact/unknown").text == ""
     assert 'id="sim-time"' in ui.client.get("/fragments/clock").text
 
@@ -786,35 +836,41 @@ def test_fragments_and_their_sse_names(ui: Ui) -> None:
 @pytest.mark.req("REQ-055")
 @pytest.mark.tc("TC-42")
 def test_listing_upcoming_contacts_loads_no_forecast(ui: Ui) -> None:
-    items = [contact("C2", state="scheduled", aos=at(3600), los=at(4200))]
+    items = [contact("c-00000000000000c2", state="scheduled", aos=at(3600), los=at(4200))]
     ui.put(ui.store.put_upcoming("SC-1", items))
-    ui.put(ui.store.put_upcoming("SC-2", [contact("C9", "SC-2", "scheduled", aos=at(90000))]))
+    ui.put(
+        ui.store.put_upcoming(
+            "SC-2", [contact("c-00000000000000c9", "SC-2", "scheduled", aos=at(90000))]
+        )
+    )
     resp = ui.client.get("/upcoming")
     doc = parse(resp.text)
-    row = doc.by_id["upcoming-C2"]
+    row = doc.by_id["upcoming-c-00000000000000c2"]
     assert (row["data-scid"], row["data-aos"], row["data-los"]) == ("SC-1", at(3600), at(4200))
-    assert "upcoming-C9" not in doc.by_id  # beyond the next 24 h
+    assert "upcoming-c-00000000000000c9" not in doc.by_id  # beyond the next 24 h
     assert "forecast" not in doc.by_id
     assert "data-predicted" not in resp.text
     assert "data-projected" not in resp.text
     assert ui.executive.calls == []
     later = ui.page("/upcoming", scid="SC-2", **{"from": at(80000), "to": at(100000)})
-    assert [k for k in later.by_id if k.startswith("upcoming-C")] == ["upcoming-C9"]
+    assert [k for k in later.by_id if k.startswith("upcoming-c-")] == [
+        "upcoming-c-00000000000000c9"
+    ]
 
 
 @pytest.mark.req("REQ-055")
 @pytest.mark.req("REQ-056")
 @pytest.mark.tc("TC-42")
 def test_opening_a_contact_shows_its_forecast_as_predicted(ui: Ui) -> None:
-    detail = contact("C2", state="scheduled", aos=at(3600), los=at(4200))
+    detail = contact("c-00000000000000c2", state="scheduled", aos=at(3600), los=at(4200))
     ui.put(ui.store.put_upcoming("SC-1", [detail]))
     ui.executive.forecasts["SC-1"] = {
         "scid": "SC-1",
         "computed_at": at(10),
         "contacts": [
             {
-                "contact_id": "C2",
-                "contact_execution_id": "ce-C2",
+                "contact_id": "c-00000000000000c2",
+                "contact_execution_id": "ce-c-00000000000000c2",
                 "state": "scheduled",
                 "aos": at(3600),
                 "los": at(4200),
@@ -848,7 +904,7 @@ def test_opening_a_contact_shows_its_forecast_as_predicted(ui: Ui) -> None:
             }
         ],
     }
-    resp = ui.client.get("/upcoming/C2")
+    resp = ui.client.get("/upcoming/c-00000000000000c2")
     assert resp.status_code == 200
     doc = parse(resp.text)
     panel = doc.by_id["forecast"]
@@ -872,7 +928,7 @@ def test_opening_a_contact_shows_its_forecast_as_predicted(ui: Ui) -> None:
     assert "dashed" in css
     assert "tr.forecast-dynamic { font-style: italic" in css
     # cached now: a second opening doesn't ask passplan-executive again
-    ui.client.get("/upcoming/C2")
+    ui.client.get("/upcoming/c-00000000000000c2")
     assert [c for c in ui.executive.calls if c[0] == "forecast"] == [("forecast", "SC-1")]
 
 
@@ -903,10 +959,12 @@ def test_an_upcoming_contact_offers_its_dynamic_approvals(ui: Ui) -> None:
             "reason": "approval-denied",
         },
     ]
-    detail = contact("C2", state="scheduled", aos=at(3600), los=at(4200), activities=activities)
+    detail = contact(
+        "c-00000000000000c2", state="scheduled", aos=at(3600), los=at(4200), activities=activities
+    )
     ui.put(ui.store.put_contact(detail))
     ui.executive.forecasts["SC-1"] = {"scid": "SC-1", "computed_at": at(10), "contacts": []}
-    doc = ui.page("/upcoming/C2")
+    doc = ui.page("/upcoming/c-00000000000000c2")
     row = doc.by_id["approval-AP9"]
     assert (row["data-activity-id"], row["data-kind"], row["data-approval"]) == (
         "HZ",
@@ -919,10 +977,10 @@ def test_an_upcoming_contact_offers_its_dynamic_approvals(ui: Ui) -> None:
     assert "act-grant-AP8" not in doc.by_id  # decided
     assert doc.by_id["approvals"]["hx-target"] == "#action-status"
     # redrawn on the contact's SSE name; empty once the contact is no longer scheduled
-    assert 'id="act-grant-AP9"' in ui.client.get("/fragments/approvals/C2").text
-    assert "sse:contact-C2" in ui.client.get("/upcoming/C2").text
+    assert 'id="act-grant-AP9"' in ui.client.get("/fragments/approvals/c-00000000000000c2").text
+    assert "sse:contact-c-00000000000000c2" in ui.client.get("/upcoming/c-00000000000000c2").text
     ui.put(ui.store.put_contact({**detail, "state": "active"}))
-    assert ui.client.get("/fragments/approvals/C2").text == ""
+    assert ui.client.get("/fragments/approvals/c-00000000000000c2").text == ""
 
 
 def test_a_spacecraft_shows_its_list_in_order_and_its_modes(ui: Ui) -> None:
@@ -963,10 +1021,10 @@ def test_a_spacecraft_shows_its_list_in_order_and_its_modes(ui: Ui) -> None:
 
 @pytest.mark.req("REQ-052")
 def test_history_lists_completed_contacts_and_opens_one(ui: Ui) -> None:
-    ui.executive.add(contact("C1", state="complete", result="pass", aos=at(100)))
+    ui.executive.add(contact("c-00000000000000c1", state="complete", result="pass", aos=at(100)))
     ui.executive.add(
         contact(
-            "C3",
+            "c-00000000000000c3",
             state="complete",
             result="partial",
             aos=at(5000),
@@ -987,11 +1045,11 @@ def test_history_lists_completed_contacts_and_opens_one(ui: Ui) -> None:
         )
     )
     doc = ui.page("/history")
-    rows = [k for k in doc.order if k.startswith("history-C")]
-    assert rows == ["history-C3", "history-C1"]
-    assert doc.by_id["history-C3"]["data-result"] == "partial"
-    one = ui.page("/history/C3")
-    assert one.by_id["contact-C3"]["data-result"] == "partial"
+    rows = [k for k in doc.order if k.startswith("history-c-")]
+    assert rows == ["history-c-00000000000000c3", "history-c-00000000000000c1"]
+    assert doc.by_id["history-c-00000000000000c3"]["data-result"] == "partial"
+    one = ui.page("/history/c-00000000000000c3")
+    assert one.by_id["contact-c-00000000000000c3"]["data-result"] == "partial"
     assert (one.by_id["task-T1"]["data-reason"], one.by_id["task-T1"]["data-failed-step"]) == (
         "limit",
         "1",
@@ -1076,7 +1134,7 @@ def test_the_active_panel_offers_its_requests(ui: Ui) -> None:
         },
     ]
     detail = contact(
-        "C1",
+        "c-00000000000000c1",
         activities=activities,
         refusals={"d1": "does-not-fit"},
         tasks=[
@@ -1096,14 +1154,14 @@ def test_the_active_panel_offers_its_requests(ui: Ui) -> None:
     }
     ui.put(ui.store.put_list("SC-1", listed))
     doc = ui.page("/")
-    assert "act-hold-C1" in doc.by_id
-    assert "act-resume-C1" not in doc.by_id
+    assert "act-hold-c-00000000000000c1" in doc.by_id
+    assert "act-resume-c-00000000000000c1" not in doc.by_id
     assert doc.by_id["task-T1"]["data-state"] == "retrying"
     assert "Retry?" in doc.text["prompt-P1"]
     assert doc.by_id["act-respond-retry-P1"]["hx-post"] == "/actions/prompts/P1/respond"
     assert '"retry"' in doc.by_id["act-respond-retry-P1"]["hx-vals"]
     assert '"cancel"' in doc.by_id["act-respond-cancel-P1"]["hx-vals"]
-    t1, t2 = doc.by_id["control-C1-t1"], doc.by_id["control-C1-t2"]
+    t1, t2 = doc.by_id["control-c-00000000000000c1-t1"], doc.by_id["control-c-00000000000000c1-t2"]
     assert (t1["data-kind"], t1["data-hazardous"], t1["data-approval"]) == (
         "template",
         "true",
@@ -1112,47 +1170,66 @@ def test_the_active_panel_offers_its_requests(ui: Ui) -> None:
     assert t1["data-approval-id"] == "AP1"
     assert doc.by_id["act-grant-AP1"]["hx-post"] == "/actions/approvals/AP1/grant"
     assert doc.by_id["act-deny-AP1"]["hx-post"] == "/actions/approvals/AP1/deny"
-    assert doc.by_id["act-start-C1-t1"]["hx-post"] == "/actions/contacts/C1/activities/t1/start"
-    assert "act-start-C1-t2" not in doc.by_id  # complete
+    assert (
+        doc.by_id["act-start-c-00000000000000c1-t1"]["hx-post"]
+        == "/actions/contacts/c-00000000000000c1/activities/t1/start"
+    )
+    assert "act-start-c-00000000000000c1-t2" not in doc.by_id  # complete
     assert t2["data-result"] == "pass"
-    d1 = doc.by_id["control-C1-d1"]
+    d1 = doc.by_id["control-c-00000000000000c1-d1"]
     assert (d1["data-kind"], d1["data-state"]) == ("dynamic", "listed")
-    assert "does-not-fit" in doc.text["control-C1-d1"]
-    assert doc.by_id["act-cancel-C1-d1"]["hx-post"] == "/actions/contacts/C1/activities/d1/cancel"
-    assert doc.by_id["contact-C1"]["hx-target"] == "#action-status"
-    assert doc.by_id["contact-C1"]["hx-include"] == "#action-reason"
+    assert "does-not-fit" in doc.text["control-c-00000000000000c1-d1"]
+    assert (
+        doc.by_id["act-cancel-c-00000000000000c1-d1"]["hx-post"]
+        == "/actions/contacts/c-00000000000000c1/activities/d1/cancel"
+    )
+    assert doc.by_id["contact-c-00000000000000c1"]["hx-target"] == "#action-status"
+    assert doc.by_id["contact-c-00000000000000c1"]["hx-include"] == "#action-reason"
     # the fragment SSE redraws offers the same
-    assert 'id="act-start-C1-d1"' in ui.client.get("/fragments/contact/C1").text
+    assert (
+        'id="act-start-c-00000000000000c1-d1"'
+        in ui.client.get("/fragments/contact/c-00000000000000c1").text
+    )
 
 
 def test_hold_forwards_the_demo_user_and_reason_and_redraws_the_contact(ui: Ui) -> None:
-    ui.put(ui.store.put_contact(contact("C1")))
-    ui.executive_api.answers["POST", "/v1/contacts/C1/hold"] = contact("C1", held=True)
+    ui.put(ui.store.put_contact(contact("c-00000000000000c1")))
+    ui.executive_api.answers["POST", "/v1/contacts/c-00000000000000c1/hold"] = contact(
+        "c-00000000000000c1", held=True
+    )
     resp = ui.post(
-        "/actions/contacts/C1/hold", "reason=antenna+check", demo_user="op-2", demo_role="operator"
+        "/actions/contacts/c-00000000000000c1/hold",
+        "reason=antenna+check",
+        demo_user="op-2",
+        demo_role="operator",
     )
     assert resp.status_code == 200
     done = parse(resp.text).by_id["action-done"]
     assert (done["data-action"], done["data-status"]) == ("contact.hold", "200")
     call = ui.executive_api.calls[-1]
-    assert (call["method"], call["path"]) == ("POST", "/v1/contacts/C1/hold")
+    assert (call["method"], call["path"]) == ("POST", "/v1/contacts/c-00000000000000c1/hold")
     assert call["headers"] == {"X-Demo-User": "op-2", "X-Demo-Role": "operator"}
     assert call["body"] == {"reason": "antenna check"}
-    assert "contact-C1" in ui.sent
+    assert "contact-c-00000000000000c1" in ui.sent
     doc = ui.page("/")
-    assert doc.by_id["contact-C1"]["data-held"] == "true"
-    assert doc.by_id["act-resume-C1"]["hx-post"] == "/actions/contacts/C1/resume"
+    assert doc.by_id["contact-c-00000000000000c1"]["data-held"] == "true"
+    assert (
+        doc.by_id["act-resume-c-00000000000000c1"]["hx-post"]
+        == "/actions/contacts/c-00000000000000c1/resume"
+    )
     # no reason: none sent
-    ui.executive_api.answers["POST", "/v1/contacts/C1/resume"] = contact("C1")
-    assert ui.post("/actions/contacts/C1/resume", "reason=+").status_code == 200
+    ui.executive_api.answers["POST", "/v1/contacts/c-00000000000000c1/resume"] = contact(
+        "c-00000000000000c1"
+    )
+    assert ui.post("/actions/contacts/c-00000000000000c1/resume", "reason=+").status_code == 200
     assert ui.executive_api.calls[-1]["body"] == {}
 
 
 def test_a_refusal_is_shown_with_its_detail(ui: Ui) -> None:
-    ui.put(ui.store.put_contact(contact("C1")))
-    path = "/v1/contacts/C1/activities/t1/start"
+    ui.put(ui.store.put_contact(contact("c-00000000000000c1")))
+    path = "/v1/contacts/c-00000000000000c1/activities/t1/start"
     ui.executive_api.answers["POST", path] = UpstreamError(409, "held: the contact is held", "held")
-    resp = ui.post("/actions/contacts/C1/activities/t1/start")
+    resp = ui.post("/actions/contacts/c-00000000000000c1/activities/t1/start")
     assert resp.status_code == 409
     doc = parse(resp.text)
     error = doc.by_id["action-error"]
@@ -1163,7 +1240,7 @@ def test_a_refusal_is_shown_with_its_detail(ui: Ui) -> None:
     )
     assert "held: the contact is held" in doc.text["action-error"]
     assert ui.sent == []
-    assert ui.page("/").by_id["contact-C1"]["data-held"] == "false"
+    assert ui.page("/").by_id["contact-c-00000000000000c1"]["data-held"] == "false"
 
 
 def test_an_ops_lead_request_by_an_operator_shows_the_403(ui: Ui) -> None:
@@ -1384,8 +1461,8 @@ async def test_a_passed_dynamic_task_or_a_load_alert_rereads_the_statuses(rig: R
         "task_id": "T1",
         "activity_id": "L1",
         "kind": "dynamic",
-        "contact_id": "C1",
-        "contact_execution_id": "ce-C1",
+        "contact_id": "c-00000000000000c1",
+        "contact_execution_id": "ce-c-00000000000000c1",
         "result": "pass",
         "reason": "completed",
         "executions": 1,
@@ -1412,14 +1489,14 @@ async def test_a_passed_dynamic_task_or_a_load_alert_rereads_the_statuses(rig: R
 async def test_operator_actions_and_approvals_reread_what_they_changed(rig: Rig) -> None:
     rig.executive.fleet = [status("SC-1")]
     await rig.updater.load()
-    rig.executive.add(contact("C1", held=True))
+    rig.executive.add(contact("c-00000000000000c1", held=True))
     record = {"scid": "SC-1", "action": "contact.hold", "actor": "op-1", "role": "operator"}
     await rig.updater.handle(
-        event(events.OPERATOR_ACTION_RECORD, {**record, "contact_id": "C1"}), None
+        event(events.OPERATOR_ACTION_RECORD, {**record, "contact_id": "c-00000000000000c1"}), None
     )
     await rig.updater.settle()
-    assert (await rig.store.contact("C1") or {})["held"] is True
-    assert "contact-C1" in rig.sent
+    assert (await rig.store.contact("c-00000000000000c1") or {})["held"] is True
+    assert "contact-c-00000000000000c1" in rig.sent
     rig.executive.fleet = [{**status("SC-1"), "passplan_mode": "paused"}]
     rig.sent.clear()
     pause = {**record, "action": "passplan.pause", "selection_id": "S1"}
@@ -1427,11 +1504,13 @@ async def test_operator_actions_and_approvals_reread_what_they_changed(rig: Rig)
     await rig.updater.settle()
     assert (await rig.store.status("SC-1") or {})["passplan_mode"] == "paused"
     assert {"spacecraft-SC-1", "spacecraft-list"} <= set(rig.sent)
-    rig.executive.add(contact("C1", activities=[{"activity_id": "t1", "approval": "requested"}]))
+    rig.executive.add(
+        contact("c-00000000000000c1", activities=[{"activity_id": "t1", "approval": "requested"}])
+    )
     request = {
         "scid": "SC-1",
-        "contact_execution_id": "ce-C1",
-        "contact_id": "C1",
+        "contact_execution_id": "ce-c-00000000000000c1",
+        "contact_id": "c-00000000000000c1",
         "approval_id": "AP1",
         "activity_id": "t1",
         "procedure_id": "p1",
@@ -1439,7 +1518,9 @@ async def test_operator_actions_and_approvals_reread_what_they_changed(rig: Rig)
     }
     await rig.updater.handle(event(events.APPROVAL_REQUEST, request), None)
     await rig.updater.settle()
-    assert (await rig.store.contact("C1") or {})["activities"][0]["approval"] == "requested"
+    assert (await rig.store.contact("c-00000000000000c1") or {})["activities"][0][
+        "approval"
+    ] == "requested"
 
 
 def test_times_are_rfc3339_with_milliseconds() -> None:
