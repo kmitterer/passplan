@@ -192,6 +192,10 @@ A_SEVERITY = "data-severity"
 A_PASSPLAN_MODE = "data-passplan-mode"
 A_DYNAMIC_LIST_MODE = "data-dynamic-list-mode"
 A_SCHEDULE_VERSION = "data-schedule-version"
+# Increment 6 [assumed]: a dynamic-list row of `/spacecraft/{scid}` whose `spc-load` has
+# expired (REQ-027: "mark it expired in the views") carries data-expired="true"; others
+# "false".
+A_EXPIRED = "data-expired"
 
 TRUE, FALSE = "true", "false"
 KINDS = {"template", "dynamic"}
@@ -219,6 +223,8 @@ ASSUMED = (
     "route /history/{contact_id}",
     "element ids and data- attributes of support/ui.py",
     f"passplan-executive's {EXEC_REMAINING_FIELD}",
+    f"increment 6: {A_EXPIRED} on a dynamic-list row of /spacecraft/{{scid}}",
+    f"increment 6: {A_SCHEDULE_VERSION} on {id_spacecraft('{scid}')} is the active version",
 )
 
 

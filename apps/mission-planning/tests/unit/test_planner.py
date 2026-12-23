@@ -307,5 +307,8 @@ async def test_a_contact_request_is_logged_and_its_offset_saved(
         await handler(request, record)
     logged = [r for r in caplog.records if r.message == "Contact request received"]
     assert [getattr(r, "event.action") for r in logged] == ["contact-request-received"]
+    # issue #42: event.reason is a code; the request's free-text reason is in details
+    assert getattr(logged[0], "event.reason") == "not-planned"
+    assert logged[0].details["reason"] == "spc-load L1 is listed and no contact is left"
     assert redis.strings["mission-planning:offset:passplan.contact-request.v1:0"] == "7"
     assert redis.hashes == {}

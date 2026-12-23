@@ -38,7 +38,7 @@ decisions were made on 2026-12-22.
 | Item | Source | Decision | Issue |
 |---|---|---|---|
 | REQ-705 and ADR 0008 exceptions; request/notice event names; REQ-901 to REQ-905 apply to every application | N, T, §5 | BD-108, BD-109, BD-110 | [#37](https://github.com/kmitterer/passplan/issues/37) |
-| Missing sequences: UC-03 (SPC load at risk), UC-07 (approvals), UC-11 (missed or short contact), restart reconciliation | §4, §5 | | [#31](https://github.com/kmitterer/passplan/issues/31) |
+| Missing sequences: UC-03 (SPC load at risk), UC-11 (missed or short contact), restart reconciliation (over `ExecutionQueryApi`). UC-07 was drawn in increment 6 (`ApproveHazardousActivity`) | §4, §5 | | [#31](https://github.com/kmitterer/passplan/issues/31) |
 
 ## Needed earlier: increment 6
 

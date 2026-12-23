@@ -13,7 +13,7 @@ computes its delay again. While paused, timers don't fire.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -157,8 +157,7 @@ class SimClock:
         try:
             await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
         finally:
-            for waiter in waiters:
-                await _cancel_and_wait(waiter)
+            await _cancel_all(waiters)
         return event.is_set()
 
     def call_at(self, target: datetime, callback: Callable[[], Awaitable[None] | None]) -> SimTimer:
@@ -171,22 +170,33 @@ class SimClock:
         try:
             await asyncio.wait({change, sleep}, return_when=asyncio.FIRST_COMPLETED)
         finally:
-            for task in (change, sleep):
-                await _cancel_and_wait(task)
+            await _cancel_all((change, sleep))
 
 
-async def _cancel_and_wait(inner: asyncio.Future[Any]) -> None:
-    """Cancel a helper future and wait for it to end. Its own ``CancelledError`` is expected;
-    one meant for the task that waits is re-raised, so cancelling a waiter always ends it."""
-    if inner.done():
-        return
-    inner.cancel()
-    try:
-        await inner
-    except asyncio.CancelledError:
-        task = asyncio.current_task()
-        if task is not None and task.cancelling():
-            raise
+async def _cancel_all(helpers: Iterable[asyncio.Future[Any]]) -> None:
+    """Cancel the helper futures of a wait, then wait until every one of them has ended, on
+    every exit path. Their own ``CancelledError`` is expected; a cancellation of the waiting
+    task itself, arriving before or meanwhile, is re-raised once they have all ended. So
+    cancelling a waiter always ends it, and it leaves no helper pending (issue #43: stopping
+    at the first helper left the others to be destroyed pending)."""
+    helpers = list(helpers)
+    running = [helper for helper in helpers if not helper.done()]
+    for helper in running:
+        helper.cancel()
+    task = asyncio.current_task()
+    before = task.cancelling() if task is not None else 0
+    interrupted = False
+    for helper in running:
+        while not helper.done():
+            try:
+                await helper
+            except asyncio.CancelledError:
+                interrupted = interrupted or not helper.done()
+    for helper in helpers:
+        if not helper.cancelled():
+            helper.exception()  # retrieved, so it isn't reported as never retrieved
+    if interrupted or (task is not None and task.cancelling() > before):
+        raise asyncio.CancelledError
 
 
 class SimTimer:

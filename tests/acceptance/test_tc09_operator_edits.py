@@ -12,7 +12,8 @@ Increment 2 has passplan-administrator's part (design.md §13):
 - each change is checked against the list with the `list_version` just before it
   (support/lists.py), and `list_version` goes up by one;
 - the arguments are unchanged, with their JSON types, in every list after the add;
-- the removal publishes `passplan.activity.remove.v1` on `passplan.activity.v1` (key SCID)
+- the removal publishes `passplan-administrator.activity.remove.v1` on
+  `passplan-administrator.activity.v1` (key SCID, its own topic since BD-103)
   with scid, activity_id, procedure_id, actor and reason (design.md §5.2, REQ-105), which is
   the topic Mission Planning reads. That Mission Planning *logs and records* it is not
   observable for an ID it didn't issue (it ignores those, BD-83); the test checks it stays
@@ -97,7 +98,7 @@ def test_tc09_operator_edits_publish_the_whole_list_and_activity_remove(
     operator, ops_lead = admin.OPERATOR["X-Demo-User"], admin.OPS_LEAD["X-Demo-User"]
     problems: list[str] = []
     baseline = admin.get_list(SCID)
-    with kafka.Tap(names.DYNAMIC_LIST_TOPIC, names.ACTIVITY_TOPIC) as tap:
+    with kafka.Tap(names.DYNAMIC_LIST_TOPIC, names.ADMIN_ACTIVITY_TOPIC) as tap:
         history = lists.ListHistory(tap, SCID, baseline)
         standins.mp_add(SCID, mp_id, "dump-storage", {})
         assert history.wait_change("add", mp_id, PUBLISHED_WITHIN_S), (
@@ -205,6 +206,8 @@ def test_tc09_operator_edits_publish_the_whole_list_and_activity_remove(
                 "activity.remove",
             )
             problems += _time_problems(removal, before, after, "activity.remove")
+            if removal.topic != names.ADMIN_ACTIVITY_TOPIC:  # BD-103
+                problems.append(f"activity.remove on {removal.topic}")
         others = tap.records(lambda r: r.type == names.ACTIVITY_REMOVE and r.key == SCID)
         if len(others) != 1:
             problems.append(f"{len(others)} activity.remove events for {SCID}, expected 1")

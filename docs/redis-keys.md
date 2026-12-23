@@ -31,6 +31,10 @@ Pattern: `<service>:<entity>:<id>[:<attribute>]`, from general to specific.
 - **TTLs are in real time.** At 30x, a 5-minute TTL is 2.5 simulated hours. Caches get up to
   10% random extra time so that they don't all expire at once.
 - **An index and what it points to change in the same `MULTI`/`EXEC`.**
+- **Each application holds at most 20 connections** (`service_kit.redis_store`), from a
+  blocking pool: when all are in use, a command waits up to 5 s for one to come free, then
+  fails with a `RedisError` (issue #40). redis-py's default is 100 per client, opened on
+  demand.
 - **Redis Cluster isn't used in v1.** It would need hash tags on keys written together,
   such as `passplan-ui:{42}:...` by SCID. The key module is the only place to change.
 

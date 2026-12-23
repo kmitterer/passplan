@@ -1,6 +1,6 @@
 # Behavior decisions (contact and procedure execution)
 
-- Status: Agreed (rev. 7 of the CONOPS)
+- Status: Agreed (rev. 8 of the CONOPS)
 - Date: 2026-12-19
 - Sources: the four worksheets (`behavior-questions.md` Q1 to Q16, `behavior-questions-followup.md` Q17 to Q26, `behavior-questions-round3.md` Q27 to Q30, `behavior-questions-round4.md` Q31 to Q36) and the terminology discussion that followed.
 
@@ -145,6 +145,7 @@ This is the consolidated record. Each decision `BD-nn` names the questions it co
 | BD-108 | **Two exceptions to "no replay" (REQ-705, ADR 0008).** Compacted reference topics (templates, procedures) are read from the start on every start-up. Telemetry kept in Redis may feed start decisions, since it is valid for only 10 s. | User, 2026-12-22 (MBSE review of increment 5, N) |
 | BD-109 | **A request and its notice may share an event name** (`contact.hold`, `contact.resume`, `task.prompt`). The topics differ; the catalog lists them as request/notice pairs. No rename. | User, 2026-12-22 (MBSE review of increment 5, T) |
 | BD-110 | **The platform requirements REQ-901 to REQ-905 apply to every application,** not only passplan-executive. Their IDs stay the same. | User, 2026-12-22 (MBSE review of increment 5) |
+| BD-111 | **The latest catalog event wins.** passplan-executive applies every `procedure.update` and `template.update` in the order of its topic, even when its `version` is lower than the one it holds, so that reverting a content file takes effect. `version` is for people; it orders nothing. | Lead, build log D-31; recorded 2026-12-22 (reassessment of the increment 5 review, W) |
 
 ## Assumptions added while consolidating
 

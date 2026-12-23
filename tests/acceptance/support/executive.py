@@ -243,12 +243,78 @@ STEPS5 = _HEADER + textwrap.dedent(
 ).lstrip("\n")
 
 
+# Increment 6.
+# Progress for ever: a step every `sleep_s` (default 10 s simulated, under the watchdog's
+# 30 s) until it is cancelled, so it is never stalled while it runs (TC-25).
+TICK = _HEADER + textwrap.dedent(
+    """
+    STEPS = 1000
+
+
+    async def run(ctx, args):
+        while True:
+            await ctx.send("GEP_CHECK")
+            await ctx.sleep(float(args.get("sleep_s", 10)))
+    """
+).lstrip("\n")
+
+# As WORK, but a cancel takes 5 s (simulated) to unwind, so the execution's `task.finish`
+# comes visibly after the `task.cancel` (TC-26). At 10x that is 0.5 s real, within
+# command-control's 2 s (real) unwind limit (§6.3).
+SLOW_CANCEL = _HEADER + textwrap.dedent(
+    """
+    STEPS = 1
+
+
+    async def run(ctx, args):
+        done = False
+        try:
+            await ctx.sleep(float(args.get("sleep_s", 1)))
+            await ctx.send("GEP_CHECK")
+            done = True
+        finally:
+            if not done:
+                await ctx.sleep(5)
+    """
+).lstrip("\n")
+
+
+# Increment 6, TC-63 (REQ-064): catches the cancellation and keeps running. `ctx.sleep`
+# raises at once in a cancelled execution, so it carries on with asyncio and swallows every
+# further cancel, for `linger_real_s` (real), then tries a command. command-control must
+# still finish the execution as cancelled within 2 s (real) of `task.cancel` (§6.3, the
+# cancel guarantee) and publish nothing for it afterwards. Not the `ignore-cancel` fault.
+IGNORER = _HEADER + textwrap.dedent(
+    """
+    import asyncio
+
+    STEPS = 1
+
+
+    async def run(ctx, args):
+        try:
+            await ctx.sleep(float(args.get("sleep_s", 3600)))
+        except BaseException:
+            pass
+        loop = asyncio.get_running_loop()
+        end = loop.time() + float(args.get("linger_real_s", 20))
+        while loop.time() < end:
+            try:
+                await asyncio.sleep(0.5)
+            except BaseException:
+                pass
+        await ctx.send("GEP_CHECK")
+    """
+).lstrip("\n")
+
+
 @dataclass(frozen=True)
 class ProcSpec:
     scope: str
     expected_duration_s: float
     constraints: tuple[str, ...] = ()
     script: str = WORK
+    hazardous: bool = False
 
 
 CONSTRAINT = "battery_soc >= 20"  # TC-15, the grammar of design.md §4.4
@@ -266,6 +332,12 @@ PROCS: dict[str, ProcSpec] = {
     "fprompt": ProcSpec("spacecraft", 20, script=FAILED_PROMPT),
     "fail": ProcSpec("spacecraft", 10, script=FAIL),
     "steps": ProcSpec("spacecraft", 120, script=STEPS5),
+    # increment 6
+    "tick": ProcSpec("spacecraft", 20, script=TICK),
+    "slowc": ProcSpec("spacecraft", 20, script=SLOW_CANCEL),
+    "haz": ProcSpec("spacecraft", 10, hazardous=True),
+    "hazcon": ProcSpec("spacecraft", 10, (CONSTRAINT,), hazardous=True),  # TC-64
+    "ignorer": ProcSpec("spacecraft", 20, script=IGNORER),  # TC-63
 }
 
 
@@ -295,6 +367,7 @@ class ExecProcedures:
                 arguments=["sleep_s"],
                 constraints=list(spec.constraints),
                 expected_duration_s=spec.expected_duration_s,
+                hazardous=spec.hazardous,
             )
             content.write_procedure(pid, meta=meta, script=spec.script)
 
