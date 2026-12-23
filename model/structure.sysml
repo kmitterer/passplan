@@ -3,7 +3,7 @@ package PassPlanStructure {
          * exchange and their interfaces. Kafka (events) and HTTP are the transport
          * and are not modeled as parts; each port def notes which one it uses.
          * Port defs are written from the provider's point of view; consumers use
-         * the conjugate (~). Terms follow the CONOPS glossary (rev. 7). Topics are
+         * the conjugate (~). Terms follow the CONOPS glossary (rev. 8). Topics are
          * allocated in docs/event-catalog.md section 3. */
 
     private import ScalarValues::*;

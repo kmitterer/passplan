@@ -1,6 +1,6 @@
 # Behavior decisions (contact and procedure execution)
 
-- Status: Agreed (rev. 7 of the CONOPS)
+- Status: Agreed (rev. 8 of the CONOPS)
 - Date: 2026-12-19
 - Sources: the four worksheets (`behavior-questions.md` Q1 to Q16, `behavior-questions-followup.md` Q17 to Q26, `behavior-questions-round3.md` Q27 to Q30, `behavior-questions-round4.md` Q31 to Q36) and the terminology discussion that followed.
 

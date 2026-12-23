@@ -309,11 +309,12 @@ def test_each_executive_machine_and_activity_is_allocated_to_one_component() -> 
     assert sorted(realized) == sorted(machines | actions)
 
 
-def test_sequence_diagrams_have_no_semicolons() -> None:
-    # In a Mermaid sequence diagram ";" ends a statement, so one inside a label or note
-    # breaks the whole diagram (GitHub shows a syntax error instead).
-    text = (gen.REPO / "docs" / "sequences.md").read_text(encoding="utf-8")
-    blocks = re.findall(r"```mermaid\n(.*?)```", text, re.S)
-    assert blocks
-    bad = [line.strip() for block in blocks for line in block.splitlines() if ";" in line]
+def test_mermaid_diagrams_in_docs_have_no_semicolons() -> None:
+    # In Mermaid ";" ends a statement, so one inside a label or note breaks the whole
+    # diagram (GitHub shows a syntax error instead). Covers hand-drawn diagrams, such as
+    # those in sequences.md and conops.md, as well as generated ones.
+    bad = []
+    for doc in sorted((gen.REPO / "docs").glob("*.md")):
+        blocks = re.findall(r"```mermaid\n(.*?)```", doc.read_text(encoding="utf-8"), re.S)
+        bad += [f"{doc.name}: {ln.strip()}" for b in blocks for ln in b.splitlines() if ";" in ln]
     assert bad == []

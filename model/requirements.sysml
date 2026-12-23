@@ -10,7 +10,7 @@ package PassPlanRequirements {
          * Default values quoted here are configurable unless stated otherwise.
          * Times are simulated time unless marked wall clock: processing-latency
          * limits (REQ-007, REQ-008, REQ-053, REQ-055, REQ-064) are wall clock, so that they
-         * hold at every clock speed (design.md section 3). Terms follow the CONOPS glossary (rev. 7);
+         * hold at every clock speed (design.md section 3). Terms follow the CONOPS glossary (rev. 8);
          * decisions are in docs/behavior-decisions.md.
          * Retired IDs (not to be reused): REQ-034 (skip "after" dependants;
          * superseded by BD-16 and BD-27); REQ-020 (mode check) and REQ-046 (Contingency
