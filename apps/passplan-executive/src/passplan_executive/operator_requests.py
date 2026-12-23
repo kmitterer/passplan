@@ -39,6 +39,7 @@ from contracts import (
     format_time,
 )
 from service_kit import actions
+from service_kit.logs import LABEL_KEYS
 
 from passplan_executive import codes, engine
 from passplan_executive import machines as m
@@ -188,9 +189,16 @@ def _record(
             "event.action": actions.OPERATOR_ACTION,
             "event.outcome": "success",
             "user.name": actor.user,
-            "labels": {"scid": ctx.sc.scid, **{k: str(v) for k, v in fields.items()}},
+            "labels": {
+                "scid": ctx.sc.scid,
+                **{k: str(v) for k, v in fields.items() if k in LABEL_KEYS and v is not None},
+            },
             "user.roles": [actor.role],
-            "details": {"action": action, "reason": actor.reason},
+            "details": {
+                "action": action,
+                "reason": actor.reason,
+                **{k: v for k, v in fields.items() if k not in LABEL_KEYS and v is not None},
+            },
         },
     )
 

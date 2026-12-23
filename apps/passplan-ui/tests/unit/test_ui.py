@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
@@ -161,6 +162,7 @@ class Rig:
         self.hub = Hub()
         self.clock = clock()
         self.updater = Updater(self.store, self.executive, self.hub, self.clock)
+        self.updater.statuses_every_s = 0.0
         self.sent: list[str] = []
         self.hub.send = self._send  # type: ignore[method-assign]
 
@@ -236,6 +238,16 @@ async def test_upcoming_contacts_are_listed_by_aos_within_the_range(rig: Rig) ->
     window = await rig.store.upcoming("SC-1", T0 + timedelta(seconds=1500), None)
     assert [c["contact_id"] for c in window] == ["c-00000000000000c2"]
     assert await rig.store.scids() == {"SC-1", "SC-2"}
+
+
+async def test_a_rejected_contact_expires_once_it_leaves_the_upcoming_list(rig: Rig) -> None:
+    """TC-59: no passplan-ui contact key is kept for ever."""
+    rejected = contact("C3", state="rejected", aos=at(1500))
+    await rig.store.put_upcoming("SC-1", [rejected, contact("C4", state="scheduled")])
+    assert "passplan-ui:contact:C3" not in rig.redis.ttls
+    await rig.store.put_upcoming("SC-1", [contact("C4", state="scheduled")])
+    assert rig.redis.ttls["passplan-ui:contact:C3"] == 3600
+    assert "passplan-ui:contact:C4" not in rig.redis.ttls
 
 
 async def test_a_forecast_is_replaced_only_once_cached(rig: Rig) -> None:
@@ -558,6 +570,25 @@ async def test_offsets_are_saved_after_each_event(rig: Rig) -> None:
 
     await rig.updater.handle(event("unknown.v1", {}), Record())
     assert rig.redis.strings["passplan-ui:offset:passplan.alert.v1:0"] == "41"
+
+
+async def test_a_malformed_event_is_skipped_at_warn_and_its_offset_saved(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#48, TC-62: a task.execute without procedure_id is someone else's error."""
+    await rig.updater.load()
+
+    class Record:
+        topic, partition, offset = "passplan.task.v1", 0, 7
+
+    data = {"scid": "SC-1", "task_id": "T1", "execution_id": "x1", "activity_id": "a1"}
+    await rig.updater.handle(event(events.TASK_EXECUTE, data), Record())
+    assert rig.redis.strings["passplan-ui:offset:passplan.task.v1:0"] == "7"
+    rejected = [r for r in caplog.records if getattr(r, "event.action", "") == "event-rejected"]
+    assert [(r.levelname, getattr(r, "event.reason")) for r in rejected] == [
+        ("WARNING", "invalid-payload")
+    ]
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
 async def test_a_clock_change_is_named_once_it_takes_effect(rig: Rig) -> None:
@@ -1525,3 +1556,127 @@ async def test_operator_actions_and_approvals_reread_what_they_changed(rig: Rig)
 
 def test_times_are_rfc3339_with_milliseconds() -> None:
     assert format_time(datetime(2030, 1, 1, tzinfo=UTC)) == "2030-01-01T00:00:00.000Z"
+
+
+# ---------------------------------------------------------------------------- a big fleet (#45)
+
+FLEET = 200
+
+
+class Counted:
+    """Counts the Redis round trips and the status hashes written."""
+
+    def __init__(self, rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.calls = 0
+        self.hsets = 0
+        self.pipelines_before = rig.redis.pipelines
+        redis = rig.redis
+        for name in ("get", "set", "hgetall", "hget", "hset", "smembers", "sadd", "zrange"):
+            monkeypatch.setattr(redis, name, self._counted(getattr(redis, name)))
+        pipeline = type(redis).pipeline
+
+        def counted_pipeline(*args: Any, **kwargs: Any) -> Any:
+            pipe = pipeline(redis, *args, **kwargs)
+            hset = pipe.hset
+
+            def counted_hset(*a: Any, **k: Any) -> Any:
+                self.hsets += 1
+                return hset(*a, **k)
+
+            pipe.hset = counted_hset  # type: ignore[method-assign]
+            return pipe
+
+        monkeypatch.setattr(redis, "pipeline", counted_pipeline)
+
+    def _counted(self, call: Any) -> Any:
+        async def counted(*args: Any, **kwargs: Any) -> Any:
+            self.calls += 1
+            return await call(*args, **kwargs)
+
+        return counted
+
+    def trips(self, rig: Rig) -> int:
+        return self.calls + rig.redis.pipelines - self.pipelines_before
+
+
+async def test_a_status_refresh_of_a_big_fleet_takes_two_round_trips_and_writes_the_changes(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.executive.fleet = [status(f"zz-test-{n:03}") for n in range(FLEET)]
+    await rig.updater.load()
+    counted = Counted(rig, monkeypatch)
+    await rig.updater.apply_statuses(rig.executive.fleet)
+    assert (counted.trips(rig), counted.hsets) == (1, 0)  # nothing changed: one read
+    assert "spacecraft-list" not in rig.sent
+    rig.executive.fleet[7] = {**status("zz-test-007"), "passplan_mode": "paused"}
+    await rig.updater.apply_statuses(rig.executive.fleet)
+    assert (counted.trips(rig), counted.hsets) == (3, 1)  # one read, one write of one hash
+    assert {"spacecraft-zz-test-007", "spacecraft-list"} <= set(rig.sent)
+    assert "spacecraft-zz-test-008" not in rig.sent
+    assert (await rig.store.status("zz-test-007") or {})["passplan_mode"] == "paused"
+    statuses = await rig.store.statuses()
+    assert len(statuses) == FLEET
+    assert statuses[7]["passplan_mode"] == "paused"
+
+
+async def test_schedule_events_of_a_big_fleet_share_paced_fleet_reads(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The work per event doesn't grow with the fleet: forecasts for every spacecraft,
+    arriving over about 0.5 s, read /v1/spacecraft at most once per pacing interval."""
+    rig.executive.fleet = [status(f"zz-test-{n:03}") for n in range(FLEET)]
+    rig.updater.statuses_every_s = 0.2
+    await rig.updater.load()
+    rig.executive.calls.clear()
+    counted = Counted(rig, monkeypatch)
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+    for n in range(FLEET):
+        body = {"scid": f"zz-test-{n:03}", "computed_at": at(n), "contacts": []}
+        await rig.updater.handle(event(events.FORECAST_UPDATE, body), None)
+        if n % 20 == 19:
+            await asyncio.sleep(0.05)
+    await rig.updater.settle()
+    took = loop.time() - began
+    fleet_reads = [c for c in rig.executive.calls if c[0] == "spacecraft"]
+    assert 1 <= len(fleet_reads) <= took / 0.2 + 2
+    assert counted.hsets == 0  # no status changed
+    # per event: the upcoming list's read and write and the forecast's check, a few trips
+    assert counted.trips(rig) / FLEET < 8
+
+
+async def test_an_event_applied_late_is_logged_once_per_interval(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    await rig.updater.load()
+    wall = rig.clock.wall
+    assert isinstance(wall, ManualWallClock)
+
+    class Record:
+        topic, partition, offset = "passplan.alert.v1", 0, 1
+
+        def __init__(self, seconds_ago: float) -> None:
+            self.timestamp = int((wall.now().timestamp() - seconds_ago) * 1000)
+
+    def lagging() -> list[Any]:
+        return [r for r in caplog.records if getattr(r, "event.action", "") == "apply-lagging"]
+
+    wall.advance(5)
+    await rig.updater.handle(event("unknown.v1", {}), Record(0.5))
+    assert lagging() == []
+    await rig.updater.handle(event("unknown.v1", {}), Record(2.5))
+    assert len(lagging()) == 1
+    assert getattr(lagging()[0], "event.duration") == 2_500_000_000
+    assert lagging()[0].levelname == "WARNING"
+    await rig.updater.handle(event("unknown.v1", {}), Record(3))
+    assert len(lagging()) == 1  # within the interval: counted, not logged
+    wall.advance(11)
+    await rig.updater.handle(event("unknown.v1", {}), Record(1.5))
+    assert len(lagging()) == 2
+    assert lagging()[1].details["late"] == 2  # type: ignore[attr-defined]
+    # an event older than the start-up load counts from the load
+    wall.advance(11)
+    rig.updater._loaded_at = wall.now().timestamp()
+    await rig.updater.handle(event("unknown.v1", {}), Record(600))
+    assert len(lagging()) == 2

@@ -134,6 +134,8 @@ class OutboxRelay:
         delays = backoff_delays()
         failing = False
         while True:
+            # Cleared before reading: a commit's wake() while a batch is published isn't lost.
+            self._wake.clear()
             try:
                 while await self.publish_pending():
                     pass
@@ -164,7 +166,6 @@ class OutboxRelay:
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(self._poll_interval_s):
                     await self._wake.wait()
-            self._wake.clear()
 
     async def publish_pending(self) -> int:
         """Publish one batch of unsent rows in order; the number published (0 while held).

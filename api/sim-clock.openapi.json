@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "sim-clock",
-    "description": "sim-clock: owns simulated time. Publishes the clock anchor and serves ``PUT /v1/clock``.\n\nThe scenario runner comes in a later increment.\n",
+    "description": "sim-clock: owns simulated time. Publishes the clock anchor and serves ``PUT /v1/clock``.\n\nIts scenario runner posts the scenario's scripted faults to the emulators when simulated time\nreaches them; more can be added at run time with ``POST /v1/scenario/faults`` (design.md §6.8).\n",
     "version": "0.1.0"
   },
   "paths": {
@@ -164,6 +164,106 @@
           }
         }
       }
+    },
+    "/v1/scenario/faults": {
+      "post": {
+        "tags": [
+          "scenario"
+        ],
+        "summary": "Add a scripted fault to the scenario runner",
+        "description": "Appends the entry to the runner's list, kept in Redis so a restart keeps it. It is posted to the target's `POST /v1/faults` once simulated time reaches `at` (at once if it has). The fault body is checked by the target: a 4xx there makes the entry `rejected`.",
+        "operationId": "post_scenario_fault_v1_scenario_faults_post",
+        "parameters": [
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScenarioFault"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaultView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Bad entry (no `kind`, unknown target, ...)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not ready, or Redis unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "scenario"
+        ],
+        "summary": "The scenario runner's scripted faults and their state",
+        "operationId": "get_scenario_faults_v1_scenario_faults_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaultList"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -268,6 +368,91 @@
         "title": "ClockView",
         "description": "This application's view of simulated time."
       },
+      "FaultList": {
+        "properties": {
+          "faults": {
+            "items": {
+              "$ref": "#/components/schemas/FaultView"
+            },
+            "type": "array",
+            "title": "Faults"
+          }
+        },
+        "type": "object",
+        "required": [
+          "faults"
+        ],
+        "title": "FaultList",
+        "description": "Every entry, in index order."
+      },
+      "FaultView": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index",
+            "description": "0-based: the scenario's entries first, then added ones"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "scenario",
+              "added"
+            ],
+            "title": "Source"
+          },
+          "at": {
+            "type": "string",
+            "title": "At"
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "command-control",
+              "ground",
+              "spacecraft"
+            ],
+            "title": "Target"
+          },
+          "fault": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Fault"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "posted",
+              "rejected"
+            ],
+            "title": "State",
+            "description": "pending; posted (the target answered 2xx); rejected (the target refused it with a 4xx; not retried)"
+          },
+          "posted_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Posted At",
+            "description": "Simulated; null until the entry is posted"
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "source",
+          "at",
+          "target",
+          "fault",
+          "state"
+        ],
+        "title": "FaultView",
+        "description": "An entry of the scenario runner's list and what became of it."
+      },
       "Health": {
         "properties": {
           "status": {
@@ -337,6 +522,39 @@
           "checks"
         ],
         "title": "Readiness"
+      },
+      "ScenarioFault": {
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "command-control",
+              "ground",
+              "spacecraft"
+            ],
+            "title": "Target"
+          },
+          "fault": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Fault",
+            "description": "A design.md §6.7 fault body, with its `kind`"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "at",
+          "target",
+          "fault"
+        ],
+        "title": "ScenarioFault",
+        "description": "A scripted fault (design.md §6.8): ``fault`` is posted to the ``target`` emulator's\n``POST /v1/faults`` once simulated time reaches ``at``. The body is the emulator's to\ncheck: here it only needs a ``kind``."
       }
     }
   }

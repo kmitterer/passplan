@@ -140,6 +140,11 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD_SIM_CLOCK:?set in deploy/compose/.env}
       CONTENT_DIR: /content
       SCENARIO: ${PASSPLAN_SCENARIO:-default}
+      # The scenario runner posts scripted faults to these (design.md §6.8). It retries until
+      # they answer, so sim-clock doesn't wait for them to start.
+      COMMAND_CONTROL_URL: http://command-control:8080
+      GROUND_URL: http://ground:8080
+      SPACECRAFT_URL: http://spacecraft:8080
     volumes:
       - ../../content:/content:ro
     depends_on:
@@ -338,6 +343,8 @@ services:
       REDIS_PASSWORD_COMMAND_CONTROL: ${REDIS_PASSWORD_COMMAND_CONTROL:?set in deploy/compose/.env}
       REDIS_PASSWORD_GROUND: ${REDIS_PASSWORD_GROUND:?set in deploy/compose/.env}
       REDIS_PASSWORD_SPACECRAFT: ${REDIS_PASSWORD_SPACECRAFT:?set in deploy/compose/.env}
+      # The read-only "inspector" user (start.sh); off when empty
+      REDIS_PASSWORD_INSPECTOR: ${REDIS_PASSWORD_INSPECTOR:-}
     volumes:
       - redis-data:/data
       - ./redis/start.sh:/scripts/start.sh:ro

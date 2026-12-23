@@ -122,8 +122,7 @@ async def _send(
                 "Operator request not sent",
                 extra={
                     "event.action": actions.REQUEST_FAILED,
-                    **failure(exc),
-                    "labels": {"operator_action": action},
+                    **failure(exc, operator_action=action),
                 },
             )
         return _answer(request, action, what, exc)
@@ -136,8 +135,7 @@ async def _send(
                 "Operator request's answer not applied",
                 extra={
                     "event.action": actions.VIEW_NOT_LOADED,
-                    **failure(exc),
-                    "labels": {"operator_action": action},
+                    **failure(exc, operator_action=action),
                 },
             )
     return _answer(request, action, what, None)

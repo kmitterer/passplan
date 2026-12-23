@@ -48,7 +48,7 @@ application → stdout (ECS JSON) → Filebeat → Elasticsearch → Kibana
 | `http.request.method`, `http.response.status_code`, `url.path` | keyword, long, keyword | HTTP requests |
 | `error.type`, `error.message`, `error.stack_trace` | keyword, text, text | Exceptions. The whole stack trace is one field, so one exception is one entry |
 | `user.name`, `user.roles` | keyword | Operator actions. `user.name` is the demo user, never a real name or email |
-| `labels.*` | keyword | IDs only: `scid`, `contact_id`, `contact_execution_id`, `activity_id`, `task_id`, `execution_id`, `procedure_id`, `prompt_id`, `cloudevent_id`, `cloudevent_type`, `topic` |
+| `labels.*` | keyword | IDs only: `scid`, `contact_id`, `contact_execution_id`, `activity_id`, `task_id`, `execution_id`, `procedure_id`, `prompt_id`, `approval_id`, `cloudevent_id`, `cloudevent_type`, `topic`. Other IDs (such as `overlapped_contact_id`) go in `details` |
 | `details` | flattened | Anything free-form. Never searched by default |
 
 A new field is added here first. IDs are strings in every application, including SCID.
@@ -72,14 +72,41 @@ A new field is added here first. IDs are strings in every application, including
 - A message that isn't a CloudEvent is logged at `warn` with `event-ignored`; a CloudEvent
   whose payload doesn't validate, with `event-rejected` (design §6.6).
 - `LOG_LEVEL` sets the level for each application.
+- **A consumer's handler** never logs at `error`: a payload that doesn't validate is
+  `event-rejected` (warn); Redis or the network away for a moment is
+  `dependency-unavailable` and the event is handled again with backoff; any other failure
+  skips the event with `event-ignored`, `event.reason` `handler-failed` (warn, with the stack
+  trace in `error.*`).
+- `event.reason` is a code, never free text; an error's own text goes in `details.reason`
+  (passplan-ui's codes are in §3.4).
+
+### 3.0 Shared and early actions (increments 1 and 2)
+
+| `event.action` | Level | Application | When |
+|---|---|---|---|
+| `service-started`, `shutdown-requested`, `service-stopped` | info | every application | Lifecycle |
+| `dependency-connected`, `dependency-available` | info | every application | Kafka, Redis or PostgreSQL reached (again); `details.dependency` |
+| `dependency-unavailable` | warn the first time, then debug | every application | A dependency didn't answer; retried with backoff. `details.dependency`, `attempt`, `error` (the class) |
+| `migrations-applied` | info | passplan-executive, passplan-administrator | The database schema is current |
+| `outbox-published` | warn (failure), info (published again) | passplan-executive, passplan-administrator | The outbox relay couldn't publish, or could again |
+| `offset-not-committed` | warn | every application with a consumer group | A commit after the handler failed; the event may be read again (handlers are idempotent) |
+| `request-failed` | error (an unhandled exception in a request: 500), warn (passplan-ui: an operator request passplan-executive didn't take) | every application | passplan-ui's line has `event.reason` `status-<code>` |
+| `clock-received` | info | every application but sim-clock | A new clock anchor applied |
+| `clock-set`, `clock-restored` | info (warn if a change couldn't be saved) | sim-clock | The clock was changed, started from the scenario, or read back from Redis at start |
+| `scenario-loaded` | info (error if the scenario can't be read) | mission-planning, spacecraft | The scenario file was read |
+| `schedule-published`, `cycle-step-completed`, `load-file-written`, `activity-issued`, `activity-outcome-recorded` | info | mission-planning | The planning cycle's steps (design §6.1) |
+| `procedure-updated`, `procedure-retired`, `template-updated`, `template-retired` | info | passplan-administrator | A catalog change was committed and published |
+| `content-rejected` | warn | passplan-administrator | A content file didn't validate; the last good version stays |
+| `catalog-sync` | warn | passplan-administrator | The catalog couldn't be published; retried |
+| `activity-added`, `activity-moved`, `activity-removed` | info | passplan-administrator | A dynamic-list change was committed and published |
 
 ### 3.1 Actions of the emulators (increment 3)
 
 | `event.action` | Level | When |
 |---|---|---|
 | `event-ignored` | warn | A message isn't a CloudEvent (or has a type the topic doesn't carry); it is skipped. Every application |
-| `event-rejected` | warn | A CloudEvent's payload doesn't validate; it is skipped. Every application |
-| `event-loop-lag` | warn | The event loop woke more than 250 ms late (real) from a 100 ms sleep: something blocked it. `event.duration` is the lag. Every application (#27) |
+| `event-rejected` | warn | A CloudEvent's payload doesn't validate; it is skipped (and its offset saved). `event.reason` `invalid-payload`. Every application; never `error`, since a malformed event from outside isn't the consumer's failure (#48) |
+| `event-loop-lag` | warn | The event loop woke more than 250 ms late (real) from a 100 ms sleep: something blocked it. `event.duration` is the lag; `details.gc_ms` the part spent in the garbage collector (`details.gc_generation` the oldest generation collected, -1 for none) and `details.throttled_ms` how long the container's CPU cgroup was throttled meanwhile (left out where `cpu.stat` can't be read), to tell the causes apart (#44). Every application (#27) |
 | `execution-requested` | info | command-control accepted a `task.execute` |
 | `execution-duplicate` | info | A `task.execute` with an `execution_id` already known is ignored (REQ-030) |
 | `execution-begun` | info | The script loaded; `task.begin` published |
@@ -88,7 +115,7 @@ A new field is added here first. IDs are strings in every application, including
 | `execution-interrupted` | warn | command-control restarted while the execution ran |
 | `cancel-after-finish` | info | A `task.cancel` for an execution that already finished is ignored |
 | `step-verified`, `step-failed` | debug | A step's result |
-| `command-accepted`, `command-rejected` | info | The spacecraft received a telecommand |
+| `command-accepted`, `command-rejected` | info | The spacecraft received a telecommand. A rejection's `event.reason` is `unknown-command` or `bad-params`, or `command-rejected` for a `reject-command` fault, whose own text is in `details.reason` (#47) |
 | `fault-injected` | info | `POST /v1/faults` changed an emulator |
 | `fault-applied` | info | A fault on demand took effect (design.md §6.7): bound to an execution (command-control; `details.kind`, `details.fault_id`) or rejected a command (spacecraft) |
 | `faults-cleared` | info | `POST /v1/faults` `{"kind": "clear"}` removed an emulator's pending faults (`details.dropped`); faults already bound to an execution still apply |
@@ -177,6 +204,7 @@ Lead for pause, resume, grant and deny), 404 `<kind>-not-found`, 422 for a bad b
 |---|---|---|
 | `state-loaded` | info | The UI's Redis cache was filled from passplan-executive's API at start-up |
 | `view-not-loaded` | warn | A screen couldn't be rendered (passplan-executive or Redis unreachable; the page says so), the start-up load failed (retried every 1 to 2 s), or an event couldn't be applied because passplan-executive didn't answer or Redis failed (two messages: `Event not applied: passplan-executive didn't answer`, `Event not applied: Redis error`) |
+| `apply-lagging` | warn | An event, or the re-read it asked for, was applied more than 1 s (real) after it reached Kafka (its record's timestamp; events older than the start-up load count from the load). At most one line per 10 s: `event.duration` the longest lag since the last line, `details.late` how many were late, `details.applied` the last one's event type or re-read key, `details.jobs` the re-reads pending (#45) |
 
 `event.reason` codes of passplan-ui (on `view-not-loaded` and `request-failed`), with the
 error's own text in `details.reason`: `redis-error` (Redis failed, or no pool connection
@@ -189,7 +217,21 @@ Requests are logged as `request-handled` by the shared middleware; `/events` str
 logged once, when they end. Events the UI can't read are logged by the shared consumer as
 `event-ignored` (`invalid-envelope` or `handler-failed`).
 
-### 3.5 Actions of increment 8
+### 3.5 Actions of increment 7 (restarts, scenario faults)
+
+| `event.action` | Level | Application | When |
+|---|---|---|---|
+| `consumer-resumed` | info | every application but sim-clock | A consumer's partitions were assigned (at start, and again after a rebalance). One line per consumer: `details.consumer` (the consumer's name) and `details.offsets`, an object mapping `"<topic>:<partition>"` to the next offset the consumer reads there. `event.outcome` `unknown` (warn) if a group consumer couldn't read its positions within 5 s |
+| `consumer-replayed` | info | every application but sim-clock | Same fields as `consumer-resumed`, for a consumer with no saved position by design: it reads a compacted topic from the beginning at every start to rebuild what it keeps in memory (each application's clock follower; passplan-executive's catalog consumer of procedures and templates) |
+| `fault-posted` | info | sim-clock | The scenario runner posted a scripted fault and the target answered 2xx. `details`: `index`, `target`, `kind`, `at`, `posted_at` (simulated) and the target's `fault_id` |
+| `fault-not-posted` | warn the first time, then debug | sim-clock | A post failed (no answer, 5xx, 408, 409 or 429); it is retried with backoff. `event.reason` `no-answer` or `status-<code>`; `details` as above plus `attempt` and `error` |
+| `fault-rejected` | error | sim-clock | The target refused the fault with another 4xx (422: a bad body; 404: an unknown vehicle). Not retried; the entry is `rejected`. `event.reason` `status-<code>` |
+| `clock-recovered` | warn | sim-clock | Redis had no anchor at start, so sim-clock took the latest one from the compacted clock topic (design.md §6.8) |
+
+`details` is ECS `flattened`: values are strings, numbers, booleans, or objects and lists of
+them (`details.offsets`).
+
+### 3.6 Actions of increment 8
 
 | `event.action` | Level | Application | When |
 |---|---|---|---|

@@ -213,3 +213,11 @@ class SimClock:
     """sim-clock (redis-keys.md §6)."""
 
     CLOCK_ANCHOR: Final = _key(SIM_CLOCK, "clock", "anchor")
+    FAULTS_POSTED: Final = _key(SIM_CLOCK, "faults", "posted")
+    """Set: indices of the scenario runner's entries that were posted (design.md §6.8)."""
+    FAULTS_POSTED_AT: Final = _key(SIM_CLOCK, "faults", "posted-at")
+    """Hash: entry index -> when it was posted (simulated)."""
+    FAULTS_REJECTED: Final = _key(SIM_CLOCK, "faults", "rejected")
+    """Set: indices of entries the target refused with a 4xx (not retried)."""
+    FAULTS_ADDED: Final = _key(SIM_CLOCK, "faults", "added")
+    """List: entries added with ``POST /v1/scenario/faults`` (JSON), in order."""

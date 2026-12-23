@@ -28,11 +28,15 @@ def _base() -> list[str]:
     return cmd
 
 
-def run(*args: str, timeout: float = 120.0, check: bool = True) -> subprocess.CompletedProcess[str]:
-    """Run `docker compose <args>`. The command line is safe to show; the output may not be
-    (for example `config`), so it is never put in an exception message."""
+def run(
+    *args: str, timeout: float = 120.0, check: bool = True, input_text: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run `docker compose <args>` (with `input_text` on its standard input). The command line
+    is safe to show; the output may not be (for example `config`), so it is never put in an
+    exception message."""
     proc = subprocess.run(
         [*_base(), *args],
+        input=input_text,
         capture_output=True,
         text=True,
         encoding="utf-8",

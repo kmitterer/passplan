@@ -46,6 +46,7 @@ from passplan_executive.domain import (
     check_constraints,
     reason_code,
 )
+from pydantic import ValidationError
 
 T0 = datetime(2030, 1, 1, tzinfo=UTC)
 
@@ -2512,9 +2513,11 @@ def test_a_state_report_that_shows_the_load_not_active_is_checked_at_once(
 
 
 @pytest.mark.parametrize("handler", ["on_main", "on_state", "on_catalog"])
-def test_an_event_whose_payload_does_not_validate_is_rejected_and_skipped(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, handler: str
+def test_an_event_whose_payload_does_not_validate_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch, handler: str
 ) -> None:
+    """The handler raises ValidationError before any change; the shared consumer logs it as
+    event-rejected (invalid-payload) and skips it (logging.md §3, #48, REQ-065)."""
     executive = service.Executive(None, None, None)  # type: ignore[arg-type]
     executive.loaded.set()
     executive.ready.set()
@@ -2532,13 +2535,10 @@ def test_an_event_whose_payload_does_not_validate_is_rejected_and_skipped(
     }[handler]
     event = CloudEvent(source="test", type=event_type, time=T0, data={"scid": "101"})
     record = type("Record", (), {"topic": "t", "partition": 0, "offset": 1})()
-    with caplog.at_level(logging.WARNING):
+    with pytest.raises(ValidationError):
         asyncio.run(getattr(executive, handler)(event, record))
     assert calls == []
-    (logged,) = [r for r in caplog.records if r.getMessage() == "Event rejected"]
-    assert logged.levelno == logging.WARNING
-    assert getattr(logged, "event.action") == "event-rejected"
-    assert logged.labels["cloudevent_id"] == event.id  # type: ignore[attr-defined]
+    assert executive.catalog.templates == {}
 
 
 # ---------------------------------------------------------------- one command authority

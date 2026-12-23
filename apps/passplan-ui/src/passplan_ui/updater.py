@@ -29,7 +29,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
+import math
 import random
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -51,8 +53,10 @@ from contracts import (
     events,
     format_time,
 )
+from pydantic import ValidationError
 from redis.exceptions import RedisError
 from service_kit import actions
+from service_kit.kafka import INVALID_PAYLOAD
 from simclock import Anchor, SimClock
 
 from passplan_ui.executive import Executive, ExecutiveError, NotFoundError
@@ -61,6 +65,11 @@ from passplan_ui.hub import Hub
 from passplan_ui.store import UiStore
 
 log = logging.getLogger(__name__)
+
+_ARRIVED: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "ui_event_arrived", default=None
+)
+"""When the event being applied reached Kafka (real epoch seconds), for its re-reads."""
 
 CONTACT_EVENTS = (
     events.CONTACT_REJECT,
@@ -74,10 +83,24 @@ CONTACT_EVENTS = (
 TASK_EVENTS = (events.TASK_CANCEL, events.TASK_PROMPT, events.TASK_STALL, events.TASK_RECOVER)
 MODE_ACTIONS = ("passplan.pause", "passplan.resume", "dynamic-list-mode.set")
 SPACECRAFT_LIST = "spacecraft-list"
+"""The SSE name of the spacecraft index's rows."""
 READS_AT_ONCE = 4
 """Re-reads from passplan-executive that run at once; the others wait their turn. Each holds
 at most one Redis connection, so this bounds the connections they use (issue #40)."""
-"""The SSE name of the spacecraft index's rows."""
+STATUSES = "statuses"
+"""The re-read key of every spacecraft's status after a pause, resume or DynamicListMode
+change: one ``GET /v1/spacecraft`` serves all the events that asked for it meanwhile."""
+PACED_STATUSES = "statuses-paced"
+"""The re-read key of every status after a schedule or forecast, which changes one
+spacecraft's schedule version; only ``GET /v1/spacecraft`` lists it, so these re-reads start
+at most every :data:`STATUSES_EVERY_S` and their cost doesn't grow with the event rate (#45)."""
+STATUSES_EVERY_S = 0.5
+"""Real seconds between the starts of two paced status re-reads (REQ-053 allows 1 s)."""
+LAG_WARN_S = 1.0
+"""An event applied more than this (real seconds) after it reached Kafka is logged as
+``apply-lagging`` (#45)."""
+LAG_LOG_EVERY_S = 10.0
+"""At most one ``apply-lagging`` line per this many real seconds; it counts the others."""
 LOAD_RETRY_S = 1.0
 CLOCK_SETTLE_S = 0.05
 """Real seconds after a clock change takes effect before the pages are told."""
@@ -107,6 +130,15 @@ class Updater:
         self._jobs: dict[str, asyncio.Task[None]] = {}
         self._again: set[str] = set()
         self._reads = asyncio.Semaphore(READS_AT_ONCE)
+        self.statuses_every_s = STATUSES_EVERY_S
+        self._started: dict[str, float] = {}
+        """When each paced re-read key last started (the event loop's time)."""
+        self._asked: dict[str, float] = {}
+        """The earliest arrival of the events waiting for each re-read key."""
+        self._loaded_at = 0.0
+        self._late = 0
+        self._late_max = 0.0
+        self._late_logged = -math.inf
         self._handlers: dict[str, Callable[[CloudEvent], Awaitable[None]]] = {
             events.TASK_EXECUTE: self._on_execute,
             events.TASK_COMPLETE: self._on_task_complete,
@@ -158,8 +190,7 @@ class Updater:
     async def load(self) -> None:
         """Fill the store from passplan-executive's API."""
         fleet = await self.executive.spacecraft()
-        for view in fleet:
-            await self.store.put_status(view)
+        await self.store.put_statuses(fleet)
         everything = await self.executive.contacts()
         by_scid: dict[str, list[dict[str, Any]]] = {view["scid"]: [] for view in fleet}
         for item in everything:
@@ -169,6 +200,7 @@ class Updater:
         active = {item["contact_id"] for item in everything if item["state"] == "active"}
         for contact_id in sorted(active | await self.store.active_ids()):
             await self.refresh_contact(contact_id, notify=False)
+        self._loaded_at = self._real_now()
         self.loaded.set()
         log.info(
             "State loaded from passplan-executive",
@@ -184,10 +216,22 @@ class Updater:
     async def handle(self, event: CloudEvent, record: Any) -> None:
         """Apply one event, then save the consumer's position (redis-keys.md §4)."""
         await self.loaded.wait()
+        arrived = self._arrival(record)
+        _ARRIVED.set(arrived)
         handler = self._handlers.get(event.type)
         if handler is not None:
             try:
                 await handler(event)
+            except ValidationError:
+                # A malformed event from outside isn't passplan-ui's failure: skip it (#48).
+                log.warning(
+                    "Event rejected",
+                    extra={
+                        "event.action": actions.EVENT_REJECTED,
+                        "event.reason": INVALID_PAYLOAD,
+                        "labels": {"cloudevent_id": event.id, "cloudevent_type": event.type},
+                    },
+                )
             except ExecutiveError as exc:
                 log.warning(
                     "Event not applied: passplan-executive didn't answer",
@@ -197,28 +241,78 @@ class Updater:
                         "labels": {"cloudevent_type": event.type},
                     },
                 )
+        self._applied(arrived, event.type)
         if record is not None:
             await self.store.save_offset(record.topic, record.partition, record.offset)
 
+    def _real_now(self) -> float:
+        """Real time in epoch seconds (the clock's wall clock)."""
+        return self.clock.wall.now().timestamp()
+
+    def _arrival(self, record: Any) -> float:
+        """When the event reached Kafka (its record's timestamp, real time), or now without
+        one; never before the start-up load, which already read what came earlier."""
+        now = self._real_now()
+        stamp = getattr(record, "timestamp", None)
+        if not isinstance(stamp, int | float) or stamp <= 0:
+            return now
+        return min(now, max(stamp / 1000, self._loaded_at))
+
+    def _applied(self, arrived: float | None, what: str) -> None:
+        """Log ``apply-lagging`` when an event, or a re-read it asked for, was applied more
+        than :data:`LAG_WARN_S` after the event arrived (#45); one line per
+        :data:`LAG_LOG_EVERY_S` at most, counting the late ones since the last."""
+        if arrived is None:
+            return
+        lag = self._real_now() - arrived
+        if lag <= LAG_WARN_S:
+            return
+        self._late += 1
+        self._late_max = max(self._late_max, lag)
+        now = self._real_now()
+        if now - self._late_logged < LAG_LOG_EVERY_S:
+            return
+        log.warning(
+            "Event applied late",
+            extra={
+                "event.action": actions.APPLY_LAGGING,
+                "event.duration": int(self._late_max * 1e9),
+                "details": {"applied": what, "late": self._late, "jobs": len(self._jobs)},
+            },
+        )
+        self._late, self._late_max, self._late_logged = 0, 0.0, now
+
     # ------------------------------------------------------------------------ re-reads
 
-    def _later(self, key: str, read: Callable[[], Awaitable[None]]) -> None:
+    def _later(self, key: str, read: Callable[[], Awaitable[None]], *, every: float = 0.0) -> None:
         """Run a re-read from passplan-executive beside the consumer, so that one slow
         answer doesn't hold up the events behind it.
 
         Re-reads of the same thing coalesce: a key has at most one job, and the ones asked
         for while it waits or runs make it run once more (it reads the latest state), so at
         most one re-read per key is pending. At most :data:`READS_AT_ONCE` jobs read at once
-        (issue #40); the others wait without holding a connection."""
+        (issue #40); the others wait without holding a connection. A key with ``every``
+        starts at most once per that many real seconds; it waits without a slot (#45)."""
+        arrived = _ARRIVED.get()
+        if arrived is not None:
+            self._asked[key] = min(self._asked.get(key, arrived), arrived)
         if key in self._jobs:
             self._again.add(key)
             return
 
         async def run() -> None:
             try:
+                loop = asyncio.get_running_loop()
                 while True:
+                    if every > 0:
+                        wait = self._started.get(key, -math.inf) + every - loop.time()
+                        if wait > 0:
+                            await asyncio.sleep(wait)
+                        self._started[key] = loop.time()
                     async with self._reads:
                         self._again.discard(key)
+                        asked = self._asked.pop(key, None)
+                        _ARRIVED.set(asked)
                         try:
                             await read()
                         except RedisError as exc:
@@ -231,6 +325,7 @@ class Updater:
                                 "Event not applied: passplan-executive didn't answer",
                                 extra={"event.action": actions.VIEW_NOT_LOADED, **failure(exc)},
                             )
+                        self._applied(asked, key)
                     if key not in self._again:
                         return
             finally:
@@ -278,19 +373,15 @@ class Updater:
     async def refresh_spacecraft(self, scid: str) -> None:
         """Read the spacecraft's upcoming contacts and status again."""
         await self.store.put_upcoming(scid, await self.executive.contacts(scid=scid))
-        await self.apply_statuses(await self.executive.spacecraft())
         self.hub.send("upcoming")
+        self._later(PACED_STATUSES, self._refresh_statuses, every=self.statuses_every_s)
 
     async def apply_statuses(self, views: list[dict[str, Any]]) -> None:
         """Store spacecraft statuses as ``GET /v1/spacecraft`` lists them and tell the
         pages showing those that changed."""
-        changed = []
-        for view in views:
-            if await self.store.status(view["scid"]) != view:
-                changed.append(f"spacecraft-{view['scid']}")
-            await self.store.put_status(view)
+        changed = await self.store.put_statuses(views)
         if changed:
-            self.hub.send(*changed, SPACECRAFT_LIST)
+            self.hub.send(*(f"spacecraft-{scid}" for scid in changed), SPACECRAFT_LIST)
 
     async def apply_list(self, update: dict[str, Any]) -> None:
         """Store a dynamic list (``passplan.dynamic-list.update``'s body) and tell the
@@ -328,8 +419,9 @@ class Updater:
         complete = event.data_as(TaskComplete)
         self._contact_later(complete.contact_id)
         if complete.kind == "dynamic" and complete.result == "pass":
-            # it may have uploaded a load (REQ-011, BD-107): the status shows it
-            self._later("statuses", self._refresh_statuses)
+            # it may have uploaded a load (REQ-011, BD-107): the status shows it. Paced, as
+            # dynamic tasks pass often (#45).
+            self._later(PACED_STATUSES, self._refresh_statuses, every=self.statuses_every_s)
 
     async def _on_progress(self, event: CloudEvent) -> None:
         if event.type == events.TASK_BEGIN:
@@ -352,7 +444,8 @@ class Updater:
         await self.store.add_alert({**alert.to_wire(), "raised_at": format_time(event.time)})
         self.hub.send("alerts", "header")
         if alert.code == "load-at-risk":
-            self._later("statuses", self._refresh_statuses)
+            # perhaps an uploaded load that isn't active (BD-107)
+            self._later(PACED_STATUSES, self._refresh_statuses, every=self.statuses_every_s)
 
     async def _on_signal(self, event: CloudEvent) -> None:
         signal = event.data_as(ContactSignal)
@@ -382,7 +475,7 @@ class Updater:
         if record.contact_id:
             self._contact_later(record.contact_id)
         if record.action in MODE_ACTIONS:
-            self._later("statuses", self._refresh_statuses)
+            self._later(STATUSES, self._refresh_statuses)
 
     async def _refresh_statuses(self) -> None:
         await self.apply_statuses(await self.executive.spacecraft())

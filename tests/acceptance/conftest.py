@@ -15,7 +15,19 @@ from collections.abc import Iterator
 
 import pytest
 
-from support import admin, clock, compose, config, content, faults, names, procs, rf, simtime
+from support import (
+    admin,
+    clock,
+    compose,
+    config,
+    content,
+    faults,
+    hardening,
+    names,
+    procs,
+    rf,
+    simtime,
+)
 from support import executive as ex
 from support import http as web
 from support import operator as op
@@ -209,6 +221,22 @@ def fault_injector(stack_ready: None) -> Iterator[faults.Injector]:
         yield inj
     finally:
         inj.clear()
+
+
+@pytest.fixture
+def scenario_faults(stack_ready: None) -> Iterator[hardening.ScenarioFaults]:
+    """Entries a test adds to sim-clock's scenario runner (`POST /v1/scenario/faults`,
+    design.md §6.8). They can't be removed, so teardown waits until each is posted, then
+    clears the pending faults of every emulator they target (support/hardening.py)."""
+    added = hardening.ScenarioFaults()
+    try:
+        yield added
+    finally:
+        left = added.settle()
+        for target in sorted(added.targets):
+            faults.post(target, {"kind": "clear"})
+        if left:
+            pytest.fail(f"scenario faults never posted: {left}")
 
 
 @pytest.fixture

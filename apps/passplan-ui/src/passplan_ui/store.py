@@ -202,9 +202,21 @@ class UiStore:
 
     async def put_upcoming(self, scid: str, items: list[dict[str, Any]]) -> None:
         """Replace the spacecraft's upcoming contacts (scheduled and rejected) with
-        ``items`` as ``GET /v1/contacts`` lists them."""
+        ``items`` as ``GET /v1/contacts`` lists them.
+
+        A rejected contact is kept while it is listed; one no longer listed expires 1 h later
+        (redis-keys.md §4), like a finished one."""
         key = Keys.spacecraft_contacts(scid)
+        listed = {item["contact_id"] for item in items if item["state"] in UPCOMING}
+        dropped = [c for c in await self.redis.zrange(key, 0, -1) if c not in listed]
+        rejected = []
+        for contact_id in dropped:
+            state = await self.redis.hget(Keys.contact(contact_id), "state")
+            if state is not None and json.loads(state) == "rejected":
+                rejected.append(contact_id)
         async with self.redis.pipeline(transaction=True) as pipe:
+            for contact_id in rejected:
+                pipe.expire(Keys.contact(contact_id), KEEP_FINISHED_S)
             pipe.delete(key)
             pipe.sadd(Keys.SCIDS, scid)
             upcoming = [item for item in items if item["state"] in UPCOMING]
@@ -249,6 +261,46 @@ class UiStore:
     async def status(self, scid: str) -> dict[str, Any] | None:
         fields = await self.redis.hgetall(Keys.spacecraft_status(scid))
         return _decode(fields) if fields else None
+
+    async def put_statuses(self, views: list[dict[str, Any]]) -> list[str]:
+        """Store spacecraft statuses as ``GET /v1/spacecraft`` lists them and return the
+        SCIDs whose status changed. Only those are written: one pipeline reads the stored
+        ones and one writes the changes, whatever the size of the fleet (#45)."""
+        if not views:
+            return []
+        encoded = [(view["scid"], _encode(view)) for view in views]
+        async with self.redis.pipeline(transaction=False) as pipe:
+            for scid, _ in encoded:
+                pipe.hgetall(Keys.spacecraft_status(scid))
+            stored = await pipe.execute()
+        changed = [
+            (scid, fields)
+            for (scid, fields), before in zip(encoded, stored, strict=True)
+            if before != fields
+        ]
+        if changed:
+            async with self.redis.pipeline(transaction=True) as pipe:
+                for scid, fields in changed:
+                    pipe.delete(Keys.spacecraft_status(scid))
+                    pipe.hset(Keys.spacecraft_status(scid), mapping=fields)
+                pipe.sadd(Keys.SCIDS, *(scid for scid, _ in changed))
+                await pipe.execute()
+        return [scid for scid, _ in changed]
+
+    async def statuses(self) -> list[dict[str, Any]]:
+        """Every known spacecraft's status in SCID order, ``{"scid": ...}`` where none is
+        stored, in two round trips (#45)."""
+        scids = sorted(await self.scids())
+        if not scids:
+            return []
+        async with self.redis.pipeline(transaction=False) as pipe:
+            for scid in scids:
+                pipe.hgetall(Keys.spacecraft_status(scid))
+            stored = await pipe.execute()
+        return [
+            _decode(fields) if fields else {"scid": scid}
+            for scid, fields in zip(scids, stored, strict=True)
+        ]
 
     async def put_list(self, scid: str, update: dict[str, Any]) -> bool:
         """Store a dynamic list unless an older version than the one stored: an edit's

@@ -1,8 +1,12 @@
-"""TC-49 (REQ-701), for what exists in increment 1: one `docker compose up` brings every
-container up healthy; total use stays within 4 cores and 8 GB; the memory and image size of
-each container are reported against the targets of design.md §10.1 (at most 128 MB per
-emulator, 3 GB for the whole demo). "Contacts running" is a separate test, real from
-increment 4 (passplan-executive runs the scenario's contacts).
+"""TC-49 (REQ-701): one `docker compose up` brings every container up healthy; total use stays
+within 4 cores and 8 GB; the peak memory and image size of each container are reported
+against the targets of design.md §10.1 (at most 128 MB per emulator, 3 GB for the whole
+demo). From increment 7 (design.md §6.8) a container over its target is reported, not
+failed: the test fails only above the 4-core and 8 GB totals. "Contacts running" is a
+separate test, real from increment 4 (passplan-executive runs the scenario's contacts).
+
+Peak memory: the container's cgroup v2 `memory.peak` (support/hardening.py), or the highest
+of a few `docker stats` samples where that can't be read.
 
 Sizes: Docker reports memory in MiB and GiB, so the targets are read as 128 MiB and 3 GiB.
 A clean laptop can't be reproduced by the test; it runs `up` on the stack as it is.
@@ -15,18 +19,16 @@ from datetime import timedelta
 
 import pytest
 
-from support import compose, config, simtime
+from support import compose, config, hardening, simtime
 from support import executive as ex
 from support import http as web
 
 pytestmark = [pytest.mark.tc("TC-49"), pytest.mark.req("REQ-701")]
 
-MIB = 1024**2
-GIB = 1024**3
-EMULATOR_MEMORY_TARGET = 128 * MIB
-DEMO_MEMORY_TARGET = 3 * GIB
-LAPTOP_MEMORY = 8 * GIB
-LAPTOP_CORES = 4
+MIB = hardening.MIB
+GIB = hardening.GIB
+LAPTOP_MEMORY = hardening.LAPTOP_MEMORY
+LAPTOP_CORES = hardening.LAPTOP_CORES
 UP_TIMEOUT_S = 600.0
 HEALTHY_WAIT_S = 300.0
 ACTIVE_WITHIN_REAL_S = 10.0
@@ -73,22 +75,31 @@ def test_tc49_one_command_brings_up_a_healthy_stack(report: list[str]) -> None:
 
 
 def test_tc49_memory_cpu_and_image_sizes(stack_ready: None, report: list[str]) -> None:
+    """design.md §6.8: each container's peak memory and image size are reported against
+    §10.1's targets (128 MiB per emulator, 3 GiB for the demo); the test fails only above the
+    4-core and 8 GiB totals: the measured memory (peaks added up), the measured CPU, and the
+    sum of the CPU limits (§10.1: "CPU limits add up to at most 4 cores")."""
     states = compose.ps()
     running = {s: st for s, st in states.items() if st.state == "running"}
     by_name = {st.name: s for s, st in running.items()}
-    measured = compose.stats([st.container_id for st in running.values()])
+    sampled = hardening.sampled_memory([st.container_id for st in running.values()])
 
     problems: list[str] = []
+    notes: list[str] = []
     total_mem = 0
     total_cpu = 0.0
     limit_mem = 0
     limit_cpu = 0.0
-    report.append("TC-49 container        memory      target     mem limit  cpu limit  image size")
-    for row in sorted(measured, key=lambda r: by_name.get(r.name, r.name)):
-        service = by_name.get(row.name, row.name)
-        total_mem += row.mem_bytes
-        total_cpu += row.cpu_percent
-        info = compose.inspect(running[service].container_id)
+    report.append("TC-49 container        peak memory  target     mem limit  cpu limit  image size")
+    for name, (sampled_mem, cpu) in sorted(sampled.items(), key=lambda x: by_name.get(x[0], x[0])):
+        service = by_name.get(name, name)
+        cid = running[service].container_id
+        peak = hardening.peak_memory(cid)
+        mem = max(peak or 0, sampled_mem)
+        source = "" if peak is not None else " (sampled)"
+        total_mem += mem
+        total_cpu += cpu
+        info = compose.inspect(cid)
         host = info.get("HostConfig", {})
         mem_limit = int(host.get("Memory") or 0)
         cpu_limit = int(host.get("NanoCpus") or 0) / 1e9
@@ -96,31 +107,33 @@ def test_tc49_memory_cpu_and_image_sizes(stack_ready: None, report: list[str]) -
         limit_cpu += cpu_limit
         image = compose.inspect(info["Image"], kind="image")
         image_size = int(image.get("Size") or 0)
-        target = EMULATOR_MEMORY_TARGET if service in config.EMULATORS else None
+        target = hardening.EMULATOR_MEMORY_TARGET if service in config.EMULATORS else None
         report.append(
-            f"TC-49 {service:<22} {row.mem_bytes / MIB:7.1f} MiB "
+            f"TC-49 {service:<22} {mem / MIB:7.1f} MiB{source} "
             f"{(f'<= {target // MIB} MiB' if target else '-'):>10} "
             f"{(f'{mem_limit / MIB:.0f} MiB' if mem_limit else 'none'):>10} "
             f"{(f'{cpu_limit:.2f}' if cpu_limit else 'none'):>9} "
             f"{image_size / MIB:8.1f} MiB"
         )
-        if target and row.mem_bytes > target:
-            problems.append(
-                f"{service}: {row.mem_bytes / MIB:.1f} MiB, target <= {target // MIB} MiB"
-            )
+        if target and mem > target:
+            notes.append(f"{service}: peak {mem / MIB:.1f} MiB, target <= {target // MIB} MiB")
         if not mem_limit or not cpu_limit:
-            problems.append(f"{service}: no memory or CPU limit (design.md §10.1)")
+            notes.append(f"{service}: no memory or CPU limit (design.md §10.1)")
     report.append(
-        f"TC-49 total memory {total_mem / MIB:.0f} MiB (target <= {DEMO_MEMORY_TARGET // GIB} GiB, "
-        f"laptop {LAPTOP_MEMORY // GIB} GiB); CPU {total_cpu:.0f}% of {LAPTOP_CORES * 100}%; "
-        f"sum of limits {limit_mem / GIB:.2f} GiB, {limit_cpu:.2f} cores"
+        f"TC-49 total peak memory {total_mem / MIB:.0f} MiB (target <= "
+        f"{hardening.DEMO_MEMORY_TARGET // GIB} GiB, laptop {LAPTOP_MEMORY // GIB} GiB); CPU "
+        f"{total_cpu:.0f}% of {LAPTOP_CORES * 100}%; sum of limits {limit_mem / GIB:.2f} GiB, "
+        f"{limit_cpu:.2f} cores"
     )
-    if total_mem > DEMO_MEMORY_TARGET:
-        problems.append(f"total memory {total_mem / MIB:.0f} MiB > {DEMO_MEMORY_TARGET // MIB} MiB")
+    if total_mem > hardening.DEMO_MEMORY_TARGET:
+        notes.append(f"total peak memory {total_mem / MIB:.0f} MiB above the 3 GiB target")
+    report += [f"TC-49 over target (reported, not failed): {n}" for n in notes]
     if total_mem > LAPTOP_MEMORY:
         problems.append(f"total memory {total_mem / MIB:.0f} MiB > {LAPTOP_MEMORY // MIB} MiB")
     if total_cpu > LAPTOP_CORES * 100:
         problems.append(f"total CPU {total_cpu:.0f}% > {LAPTOP_CORES * 100}%")
+    if limit_cpu > LAPTOP_CORES:
+        problems.append(f"CPU limits add up to {limit_cpu:.2f} cores > {LAPTOP_CORES}")
     assert not problems, "\n".join(problems)
 
 

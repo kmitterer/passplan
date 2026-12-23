@@ -10,8 +10,21 @@ cd tests/acceptance
 uv sync
 uv run pytest            # the stack must be up: make up
 uv run pytest -m "not destructive"   # skip the tests that stop or signal containers
-uv run pytest -m "not slow"          # skip the checks that wait for simulated 12:00
+uv run pytest -m "not slow"          # the quick run: skip the tests over about 3 min real
+ACC_MAX_SPEED=5 uv run pytest        # never run the clock above 5x (default 10x, D-34)
 ```
+
+**Speeds (D-34).** Tests run the clock at 1x to 10x only (the demo runs at 1x):
+`support/config.py` `MAX_TEST_SPEED`, from `ACC_MAX_SPEED` (default 10, never above the
+system's 30x, BD-99). `simtime.set_speed` lowers any running speed above it, and the
+helpers that run the clock ahead (`simtime.advance_to`, `simtime.run_until`) use it. Tests
+still check that `PUT /v1/clock` accepts exactly 30 (paused) and refuses more.
+
+**`slow` (#49):** tests that take more than about 3 min real at 10x: the daily-schedule
+checks (about 72 min from a fresh scenario), TC-11's changing-speed runs, TC-09's
+arguments test, TC-18, TC-23, TC-31, TC-32, TC-38, TC-46, TC-51, TC-62, TC-64, and the
+approval-while-held, spacecraft command-table and ground downlink-gating checks. The full
+verification runs everything.
 
 Every test is marked `req("REQ-nnn")` and either `tc("TC-nn")` or, for a supporting check
 of the spec that is not a test case, `spec("design §5.3")`; collection fails if one isn't.
@@ -33,7 +46,7 @@ Since increment 3 the tests drive command-control directly with `task.execute` a
 own (`support/procs.py`, written once per session as `zz-test-cc-*`). Contacts at chosen
 times come from stand-in schedule snapshots for SCIDs of the tests' own (`zz-test-*`, never a
 scenario spacecraft; each ends with an empty snapshot) or from Mission Planning's real
-schedules, which the tests reach by running the clock at 30x (`support/rf.py`). Load files
+schedules, which the tests reach by running the clock at 10x (`support/rf.py`). Load files
 are written to `data/loads/zz-test-loads-*/`. Values set on a vehicle with
 `POST /v1/faults` are put back, and a transmitter turned on is turned off again.
 
@@ -48,8 +61,8 @@ stand-in contact's type is `zz-test-no-template` unless a test names one, so the
 the ground and command-control checks are rejected (REQ-004) and nothing runs for them.
 `support/executive.py` also holds the response shapes assumed for passplan-executive's read
 routes, which design.md leaves open. `kafka.Ticker` stands in for a steady producer
-(telemetry, TC-15) and `kafka.Echo` delivers events twice (TC-48). The clock never runs
-above 30x (BD-99); the tests run at 10x unless they say otherwise.
+(telemetry, TC-15) and `kafka.Echo` delivers events twice (TC-48). The tests run at 10x
+unless they say otherwise, and never above `MAX_TEST_SPEED` (D-34).
 
 Since increment 5 the tests also read passplan-ui (port 8100) as a browser would: they fetch
 its pages and parse the HTML with the standard library, listen to its SSE stream (`/events`)
@@ -74,6 +87,22 @@ and judge real `nominal` contacts (TC-18, TC-23, TC-31, TC-32), as TC-11 does. N
 procedures in `support/executive.py` step every 10 s until cancelled, take 5 s to unwind a
 cancel, are hazardous (one also constrained, TC-64), or ignore a cancel and keep running
 (`ignorer`, TC-63: the cancel guarantee of REQ-064, not the `ignore-cancel` fault).
+
+Since increment 7 the tests harden the stack (design.md §6.8). `support/hardening.py` holds
+the routes, fields and log codes for it, and what the spec leaves open (its `ASSUMED`):
+sim-clock's scenario faults (`POST`/`GET /v1/scenario/faults`; the fixture
+`scenario_faults` waits until none of a test's entries is pending, then clears the
+emulators), the `consumer-resumed` offsets (`consumer-replayed` is exempt), Kafka end
+offsets, listing every Redis key as the read-only `inspector` user (its password read from
+the compose .env file and passed on stdin; an older .env needs `REDIS_PASSWORD_INSPECTOR`
+from .env.example), redis-keys.md read as patterns, the compared
+`(contact_id, activity_id, procedure_id, result, grade)` tuples, peak memory, clean
+restarts of the stack, and seeded speed plans. TC-44, TC-46 and TC-47 kill, stop or restart
+applications and TC-51 removes the stack's volumes twice (`destructive`; TC-51 is also
+`slow`, about 14 to 18 minutes). TC-62 runs five seeds of speed changes (1x to 10x) against
+a steady 10x run (14 to 17 minutes, `slow`); the TC-56 and TC-59 checks that read what TC-62 left behind are in the
+same file, after it. A new procedure steps every 10 s until cancelled and takes 5 s to
+unwind (`tickc`).
 
 Overrides: `PASSPLAN_COMPOSE_FILE`, `PASSPLAN_COMPOSE_ENV_FILE`, `PASSPLAN_COMPOSE_PROJECT`,
 `PASSPLAN_HOST`, `PASSPLAN_KAFKA_BOOTSTRAP`, `PASSPLAN_CONTENT_DIR`, `PASSPLAN_LOADS_DIR`.
