@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
@@ -529,6 +530,25 @@ async def test_offsets_are_saved_after_each_event(rig: Rig) -> None:
 
     await rig.updater.handle(event("unknown.v1", {}), Record())
     assert rig.redis.strings["passplan-ui:offset:passplan.alert.v1:0"] == "41"
+
+
+async def test_a_malformed_event_is_skipped_at_warn_and_its_offset_saved(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#48, TC-62: a task.execute without procedure_id is someone else's error."""
+    await rig.updater.load()
+
+    class Record:
+        topic, partition, offset = "passplan.task.v1", 0, 7
+
+    data = {"scid": "SC-1", "task_id": "T1", "execution_id": "x1", "activity_id": "a1"}
+    await rig.updater.handle(event(events.TASK_EXECUTE, data), Record())
+    assert rig.redis.strings["passplan-ui:offset:passplan.task.v1:0"] == "7"
+    rejected = [r for r in caplog.records if getattr(r, "event.action", "") == "event-rejected"]
+    assert [(r.levelname, getattr(r, "event.reason")) for r in rejected] == [
+        ("WARNING", "invalid-payload")
+    ]
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
 async def test_a_clock_change_is_named_once_it_takes_effect(rig: Rig) -> None:

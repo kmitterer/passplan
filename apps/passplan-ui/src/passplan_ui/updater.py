@@ -51,8 +51,10 @@ from contracts import (
     events,
     format_time,
 )
+from pydantic import ValidationError
 from redis.exceptions import RedisError
 from service_kit import actions
+from service_kit.kafka import INVALID_PAYLOAD
 from simclock import Anchor, SimClock
 
 from passplan_ui.executive import Executive, ExecutiveError, NotFoundError
@@ -188,6 +190,16 @@ class Updater:
         if handler is not None:
             try:
                 await handler(event)
+            except ValidationError:
+                # A malformed event from outside isn't passplan-ui's failure: skip it (#48).
+                log.warning(
+                    "Event rejected",
+                    extra={
+                        "event.action": actions.EVENT_REJECTED,
+                        "event.reason": INVALID_PAYLOAD,
+                        "labels": {"cloudevent_id": event.id, "cloudevent_type": event.type},
+                    },
+                )
             except ExecutiveError as exc:
                 log.warning(
                     "Event not applied: passplan-executive didn't answer",

@@ -36,6 +36,8 @@ leaves partitions with buffered records out of the next fetch, so events for the
 for the fetch in flight: its wait bounds the latency, and at 30x 500 ms is 15 s simulated."""
 LINGER_MS = 0
 """Producers send at once (design.md §6.6)."""
+INVALID_PAYLOAD = "invalid-payload"
+"""``event.reason`` of an ``event-rejected``: the CloudEvent's data doesn't validate."""
 TRANSIENT_ERRORS: tuple[type[BaseException], ...] = (
     OSError,
     RedisConnectionError,
@@ -410,7 +412,11 @@ class EventConsumer:
             except ValidationError:
                 log.warning(
                     "Event rejected: its payload doesn't validate",
-                    extra={"event.action": actions.EVENT_REJECTED, "labels": labels},
+                    extra={
+                        "event.action": actions.EVENT_REJECTED,
+                        "event.reason": INVALID_PAYLOAD,
+                        "labels": labels,
+                    },
                 )
             except TRANSIENT_ERRORS as exc:
                 attempt += 1

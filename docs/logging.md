@@ -105,7 +105,7 @@ A new field is added here first. IDs are strings in every application, including
 | `event.action` | Level | When |
 |---|---|---|
 | `event-ignored` | warn | A message isn't a CloudEvent (or has a type the topic doesn't carry); it is skipped. Every application |
-| `event-rejected` | warn | A CloudEvent's payload doesn't validate; it is skipped. Every application |
+| `event-rejected` | warn | A CloudEvent's payload doesn't validate; it is skipped (and its offset saved). `event.reason` `invalid-payload`. Every application; never `error`, since a malformed event from outside isn't the consumer's failure (#48) |
 | `event-loop-lag` | warn | The event loop woke more than 250 ms late (real) from a 100 ms sleep: something blocked it. `event.duration` is the lag. Every application (#27) |
 | `execution-requested` | info | command-control accepted a `task.execute` |
 | `execution-duplicate` | info | A `task.execute` with an `execution_id` already known is ignored (REQ-030) |
