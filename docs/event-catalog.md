@@ -148,7 +148,7 @@ The last column names a diagram in `docs/sequences.md` that shows the events.
 | Execution begun and step progress (k of N) | `command-control.task.begin`, `advance` | NominalContact |
 | Dynamic list of each spacecraft | `passplan.dynamic-list.update` | AddActivity, NominalContact |
 | PassplanMode, DynamicListMode, and who did what | `passplan.operator-action.record` | ManualDynamicList, PauseAndResume |
-| Approvals to give, alerts | `passplan.approval.request`, `passplan.alert.raise` | OverlapRejection (alert) |
+| Approvals to give, alerts | `passplan.approval.request`, `passplan.alert.raise` | ApproveHazardousActivity, OverlapRejection (alert) |
 | Active `schedule_version`, ground AOS and LOS | `command-control.spacecraft-state.report`, `ground.signal.acquire`, `lose` | none |
 | Simulated time and countdowns | `sim-clock.clock.set` | none |
 

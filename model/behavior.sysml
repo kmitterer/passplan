@@ -1,7 +1,7 @@
 package PassPlanBehavior {
     doc /* Behavior of contact and task execution: the events that drive the system,
          * the state machines that react to them, and the key sequences. Written from
-         * docs/behavior-decisions.md (BD-01 to BD-98) and CONOPS rev. 7.
+         * docs/behavior-decisions.md (BD-01 to BD-111) and CONOPS rev. 8.
          * Terms (BD-35): a procedure is the static script in command-control (C2);
          * a task is an instance of a procedure call (procedure, arguments,
          * constraints, timing); a task execution is one attempt by C2 to execute a
@@ -28,11 +28,13 @@ package PassPlanBehavior {
     }
     item def TemplateUpdate :> ContactTemplate {
         doc /* template.update: passplan-administrator created or changed a contact template
-             * (BD-61). */
+             * (BD-61). passplan-executive applies the latest one for a contact type, even
+             * if its version is lower than the one it holds (BD-111). */
     }
     item def ProcedureUpdate :> ProcedureCatalogChange {
         doc /* procedure.update: passplan-administrator created or changed a procedure
-             * (BD-61). */
+             * (BD-61). passplan-executive applies the latest one for a procedure, even if
+             * its version is lower than the one it holds (BD-111). */
     }
     item def ActivityAdd :> DynamicActivity {
         doc /* activity.add: Mission Planning adds one dynamic activity for one
@@ -435,10 +437,16 @@ package PassPlanBehavior {
              * REQ-040, REQ-041, REQ-043, REQ-044, REQ-047. */
 
         attribute checksPass : Boolean {
-            doc /* Pre-start checks pass: constraints, approval, scope bounds and
-                 * time fit (REQ-021 to REQ-023, REQ-026), including the late-start fit
-                 * (BD-17); and for scope spacecraft, SpacecraftCommanding is free
-                 * (REQ-028). */
+            doc /* Pre-start checks pass: constraints, scope bounds and time fit
+                 * (REQ-021, REQ-022, REQ-026), including the late-start fit (BD-17); and
+                 * for scope spacecraft, SpacecraftCommanding is free (REQ-028). The
+                 * approval is the separate guard approved. */
+        }
+        attribute approved : Boolean {
+            doc /* The activity is not hazardous, or an Ops Lead granted its approval for
+                 * this contact (REQ-023, BD-101). Without it the activity doesn't start:
+                 * automation cancels it at its earliest start, and an Operator's start is
+                 * refused with approval-missing (design.md section 4.5, D-30). */
         }
         attribute spacecraftOperating : Boolean {
             doc /* The PassplanMode of the activity's spacecraft is operating. While it
@@ -461,13 +469,13 @@ package PassPlanBehavior {
                  * ignored; it is raised again when the pause or hold ends. */
         }
         transition due first planned accept ActivityDue
-            if spacecraftOperating and contactAutomated and checksPass
+            if spacecraftOperating and contactAutomated and approved and checksPass
             do action executeOnDue : TaskExecuteAction then executing;
         transition dueFailsChecks first planned accept ActivityDue
-            if spacecraftOperating and contactAutomated and not checksPass
+            if spacecraftOperating and contactAutomated and not (approved and checksPass)
             then complete.cancelled;
         transition operatorStart first planned accept ActivityStartCommand
-            if spacecraftOperating and checksPass
+            if spacecraftOperating and approved and checksPass
             do action executeOnCommand : TaskExecuteAction then executing;
         transition operatorCancel first planned accept CancelCommand then complete.cancelled;
         // A hazardous activity's approval deadline (its earliest start) is absolute
@@ -1448,5 +1456,49 @@ package PassPlanBehavior {
         first advance then finish;
         first recoverForUi then completeForUi;
         first finish then completeForUi;
+    }
+
+    occurrence def ApproveHazardousActivity {
+        doc /* OS-07, UC-07, BD-101: approvals are per contact (REQ-023). Contact 1 has a
+             * hazardous template activity: passplan-executive requests approval at contact
+             * 1's contact.start minus the approval lead time (15 min), the Ops Lead grants
+             * it before the deadline (the activity's earliest start), and the activity
+             * starts when it falls due. Contact 2 is the spacecraft's next contact, with a
+             * hazardous dynamic activity listed: its request gets no decision by contact 2's
+             * contact.start, so an alert approval-missing is raised and the activity stays
+             * on the list without starting in contact 2; contact 3 gets a new request. A
+             * deny would cancel a template activity at once, and keep a dynamic one from
+             * starting in that contact (design.md section 4.5). */
+        part opsLead : OpsLead;
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
+
+        message request1ForUi of ApprovalRequest from passplanExecutive to ui;
+        message showRequest1 of PassplanView from ui to opsLead;
+        message askGrant1 of ApprovalDecision from opsLead to ui;
+        message grant1 of ApprovalDecision from ui to passplanExecutive;
+        message grantedForUi of OperatorActionRecord from passplanExecutive to ui;
+        message open1 of ContactStart from passplanExecutive to passplanExecutive;
+        message due1 of ActivityDue from passplanExecutive to passplanExecutive;
+        message execute1 of TaskExecute from passplanExecutive to commandControl;
+        message execute1ForUi of TaskExecute from passplanExecutive to ui;
+        message request2ForUi of ApprovalRequest from passplanExecutive to ui;
+        message deadline2 of ApprovalDeadline from passplanExecutive to passplanExecutive;
+        message alert2ForUi of AlertRaise from passplanExecutive to ui;
+        message showAlert2 of PassplanView from ui to opsLead;
+
+        first request1ForUi then showRequest1;
+        first showRequest1 then askGrant1;
+        first askGrant1 then grant1;
+        first grant1 then grantedForUi;
+        first grant1 then open1;
+        first open1 then due1;
+        first due1 then execute1;
+        first due1 then execute1ForUi;
+        first execute1 then request2ForUi;
+        first request2ForUi then deadline2;
+        first deadline2 then alert2ForUi;
+        first alert2ForUi then showAlert2;
     }
 }

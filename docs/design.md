@@ -196,6 +196,8 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
 
 ### 4.1 Structure (ports and adapters)
 
+[components.md](components.md) draws these components from `model/components.sysml`.
+
 ```
   adapters in:  Kafka consumers (schedule, procedures, templates, dynamic lists,
                 command-control tasks, spacecraft state, ground signals, clock)
@@ -215,11 +217,15 @@ sim_now = sim_epoch + (wall_now - wall_anchor) * speed      (frozen while paused
 The **state machines in `behavior.sysml`** (contact execution, template activity, dynamic
 activity, task, task execution, PassplanMode, DynamicListMode, SpacecraftCommanding) become
 table-driven code: one table per machine, one unit test per transition, refused transitions
-included. Names of states and events are those of the model. The task execution machine
+included. Names of states and events are those of the model, and
+[state-machines.md](state-machines.md) draws each one from it. The task execution machine
 belongs to command-control, which runs it (§6.3); passplan-executive keeps a copy of each
 execution's state, driven by command-control's events.
 
 ### 4.2 Building contact executions (REQ-001 to REQ-009)
+
+[activities.md](activities.md) draws the decision flows of this section, §4.4 and grading
+from `model/activities.sysml`.
 
 On each `contact-schedule.update`, ContactBuilder compares the contacts with the existing
 contact executions of that spacecraft (BD-08):
@@ -379,6 +385,8 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
 - **Settled with the builder:** procedures and templates are not stored in PostgreSQL;
   passplan-executive reads their compacted topics from the start on every start-up and is
   ready once it has caught up (the `procedure` and `template` tables above are dropped).
+  The latest event for a procedure or template wins, even with a lower `version`, so that
+  reverting a content file takes effect (BD-111, D-31).
   Telemetry is kept in Redis and memory, not PostgreSQL. A missing value counts as false.
   Until increment 6 a hazardous activity is refused with `approval-missing`. A rejected or
   cancelled contact that comes back in a later schedule gets a new contact execution. A
@@ -1020,6 +1028,16 @@ when command-control reports `task.finish`. If command-control breaks its cancel
 raise `contact-held-up` (REQ-028). v1 has no Ops Lead action to release commanding by hand;
 it is deferred to v2.
 
+**Known risks, deferred to v2 (platform).** Both come with running on Kubernetes:
+- **No fencing of the single instance.** `replicas: 1` with `Recreate` (ADR 0006) can still
+  let two passplan-executive pods overlap. v2: a Lease-based leader election, with an epoch
+  carried in the outbox events and checked by command-control when it accepts
+  `task.execute`.
+- **Bounds pass while passplan-executive is down.** A bound that passed is applied at the
+  first evaluation after a restart, so a spacecraft task can run past LOS until then. v2:
+  `task.execute` carries `not_after`, and command-control cancels the execution itself when
+  it passes.
+
 ---
 
 ## 9. Observability
@@ -1039,6 +1057,9 @@ it is deferred to v2.
 ## 10. Deployment
 
 ### 10.1 Compose (`deploy/compose/docker-compose.yml`)
+
+[deployment.md](deployment.md) draws the containers, storage and mounts from
+`model/deployment.sysml`; a unit test keeps that model and the Compose file in step.
 
 | Container | Image | Host port (127.0.0.1 only) |
 |---|---|---|
@@ -1072,9 +1093,9 @@ it is deferred to v2.
   bursty, multi-threaded services for about 100 ms at a time even at under 1% average use:
   ground made telemetry stale and failed TC-11 at 30x (#26), and sim-clock answered
   `GET /v1/clock` after 2 s (#27). See the build log, D-24 and D-25.
-- **Mounts:** `content/` read-only into passplan-administrator, mission-planning and
-  sim-clock (scenarios); `data/loads/` read-write into mission-planning and read-only into
-  command-control, at the same path (ADR 0010).
+- **Mounts:** `content/` read-only into passplan-administrator, mission-planning,
+  sim-clock and spacecraft (both for the scenario); `data/loads/` read-write into mission-planning and
+  read-only into command-control, at the same path (ADR 0010).
 - **Memory targets** (measured in TC-49): at most 128 MB per emulator and 3 GB for the
   whole demo. Total use within 4 cores and 8 GB (REQ-701).
 - **Small images:** one `Dockerfile` for all eight applications, with a build argument
