@@ -490,11 +490,16 @@ class RedisKey:
 
 
 def redis_keys() -> list[RedisKey]:
-    """Every key in Redis now, with its type and PTTL, listed by `inspector`."""
+    """Every key in Redis now, with its type and PTTL, listed by `inspector`. A key that SCAN
+    listed but that was gone by the time TYPE and PTTL were asked (type `none`, PTTL -2:
+    deleted or expired meanwhile; listing thousands of keys takes minutes) is left out: it no
+    longer exists, so there is nothing to check."""
     out = []
     for line in as_inspector().splitlines():
         parts = line.split("\t")
         if len(parts) == 3 and parts[2].lstrip("-").isdigit():
+            if parts[1] == "none" and parts[2] == "-2":
+                continue
             out.append(RedisKey(parts[0], parts[1], int(parts[2])))
     return out
 
