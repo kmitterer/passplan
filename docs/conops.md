@@ -125,8 +125,8 @@ requests. The demo's shared clock is left out.
 flowchart TB
     OL(["Ops Lead"])
     OP(["Spacecraft Operator"])
-    UI["passplan UI"]
     subgraph passplan["passplan"]
+        UI["passplan UI"]
         ADM["passplan-administrator"]
         PE["passplan-executive"]
     end
