@@ -96,6 +96,7 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | TC-56 (test) | `approval_id` added to the allowed labels | logging.md §2 lists it since increment 6 |
 | TC-59 (test) | Keys that expired between SCAN and TYPE are left out | Listing about 5,700 keys takes minutes on an aged stack |
 | TC-47 (test) | The keys to delete are listed with one SCAN, without asking each key's type | Asking each one took minutes at 10x, so the contacts ended while the executive was stopped |
+| TC-65 | The second case uses a `stall` fault on `finish` instead of `ignore-cancel` | With `ignore-cancel` command-control never publishes the old execution's `task.finish` (§6.7), so "when the old execution finishes" never comes (verifier, increment 8) |
 
 ## Increment 6 results and open points (2026-12-22)
 
