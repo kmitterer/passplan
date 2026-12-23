@@ -5,17 +5,21 @@ REQ-703. The daily cycle at 12:00 is in test_spec_mission_planning_daily.py.
   ("101" to "112"), two sites with three antennas each, initial modes, the clock, planning
   settings, three days of visibilities.
 - Every `mission-planning.contact-schedule.update.v1` on the topic (all versions still there):
-  envelope; fields; contact IDs `C-<scid>-<nnnn>`, numbered per spacecraft in AOS order
-  without gaps (numbers count scheduled contacts only); no two contacts of one spacecraft
-  overlap (LOS1 > AOS2 is an overlap, LOS1 = AOS2 is not); on every antenna, across
-  spacecraft, at least the turnaround (240 s) from LOS to the next AOS; every contact on an
-  antenna of its scenario's sites; contacts in the horizon (LOS after its start, AOS before
-  its end); `schedule_version` counting from 1.
+  envelope; fields; contact IDs in the form support/planning.py selects (#28, BD-106):
+  `c-<16 hex>` from increment 8, or, with PASSPLAN_CONTACT_IDS=numbered, the old
+  `C-<scid>-<nnnn>` numbered per spacecraft in AOS order without gaps (numbers count
+  scheduled contacts only; the "no gaps" check goes with the old form); no two contacts of
+  one spacecraft overlap (LOS1 > AOS2 is an overlap, LOS1 = AOS2 is not); on every
+  antenna, across spacecraft, at least the turnaround (240 s) from LOS to the next AOS;
+  every contact on an antenna of its scenario's sites; contacts in the horizon (LOS after
+  its start, AOS before its end); `schedule_version` counting from 1.
 - Determinism (REQ-703): the first schedule (scenario start to the end of that day) is
   recomputed from the visibility CSV with §6.1's rule and must be the same, contact for
   contact, including a contact that runs past the end of the horizon (its AOS is before
-  the end). The number of a spacecraft's first contact isn't specified, so contact IDs are
-  checked as consecutive in AOS order, not against a fixed first number.
+  the end). The number of a spacecraft's first contact isn't specified, so numbered contact
+  IDs are checked as consecutive in AOS order, not against a fixed first number. Identity
+  IDs are checked against §6.1's derivation (SHA-256 over
+  `<scenario>|<scid>|<site>|<visibility AOS>`).
 - After a restart, Mission Planning doesn't publish again what it already published for the
   current cycle (destructive: restarts mission-planning).
 """
@@ -145,11 +149,11 @@ def _schedule_problems(rec: kafka.Record, scid: str, sites: dict[str, list[str]]
     numbers: list[int] = []
     for c in sorted(contacts, key=lambda c: str(c.get("aos"))):
         cid = str(c.get("contact_id"))
-        m = planning.CONTACT_ID.match(cid)
-        if not m or m.group("scid") != scid:
-            problems.append(f"{where}: contact_id {cid!r} is not C-{scid}-<nnnn>")
-        else:
-            numbers.append(int(m.group("n")))
+        bad = planning.contact_id_problems(cid, scid)
+        problems += [f"{where}: {x}" for x in bad]
+        n = planning.contact_number(cid)
+        if not bad and n is not None:
+            numbers.append(n)
         try:
             aos, los = simtime.parse(str(c["aos"])), simtime.parse(str(c["los"]))
         except (KeyError, ValueError):
@@ -306,6 +310,45 @@ def test_spec_first_schedule_is_computed_from_the_visibilities(
         f"first schedule differs from §6.1's rule applied to the visibilities "
         f"({len(missing)} missing, {len(extra)} not expected):\n" + "\n".join(lines)
     )
+
+
+@pytest.mark.spec("design §6.1")
+@pytest.mark.skipif(not planning.IDENTITY, reason="numbered contact IDs (PASSPLAN_CONTACT_IDS)")
+def test_spec_contact_ids_are_derived_from_the_visibility(
+    scenario: dict[str, Any], schedules: dict[str, list[kafka.Record]]
+) -> None:
+    """Every contact of Mission Planning's schedules has, where it first appears, the ID §6.1
+    derives for its visibility: `c-` + the first 16 hex of SHA-256 over
+    `<scenario>|<scid>|<site>|<visibility AOS>`; no ID twice in one schedule, nor for two
+    spacecraft. (A later version may move a contact under the same ID, so only the first
+    appearance is derived.) [assumed: `<scenario>` is the scenario's name, `default`, and the
+    visibility AOS is the contact's AOS, as §6.1's rule doesn't trim it]"""
+    site_of = {a: site for site, ants in planning.sites_of(scenario).items() for a in ants}
+    owner: dict[str, str] = {}
+    problems: list[str] = []
+    for scid, recs in schedules.items():
+        for rec in sorted(recs, key=lambda r: int(r.data.get("schedule_version") or 0)):
+            where = f"{scid} v{rec.data.get('schedule_version')}"
+            cids = [str(c.get("contact_id")) for c in rec.data.get("contacts") or []]
+            problems += [f"{where}: {x} twice" for x, n in Counter(cids).items() if n > 1]
+            for c in rec.data.get("contacts") or []:
+                cid = str(c.get("contact_id"))
+                if cid in owner:
+                    if owner[cid] != scid:
+                        problems.append(f"{where}: {cid} is {owner[cid]}'s too")
+                    continue
+                owner[cid] = scid
+                site = site_of.get(str(c.get("antenna")))
+                if site is None:
+                    continue  # reported by the well-formed check
+                want = planning.derived_contact_id(
+                    "default", scid, site, simtime.parse(str(c.get("aos")))
+                )
+                if cid != want:
+                    problems.append(
+                        f"{where} {c.get('antenna')} {c.get('aos')}: {cid}, derived {want}"
+                    )
+    assert not problems, "\n".join(problems[:50])
 
 
 ACT_ID = re.compile(r"^act-(?P<scid>[A-Za-z0-9._]+)-\d{4}$")

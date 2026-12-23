@@ -28,7 +28,7 @@ from typing import Any
 
 import pytest
 
-from support import cc, config, kafka, logs, names, procs, rf, simtime
+from support import cc, config, kafka, logs, names, planning, procs, rf, simtime
 
 pytestmark = [pytest.mark.spec("design §6.3")]
 
@@ -219,13 +219,13 @@ def _load_contacts(scid: str) -> list[rf.Contact]:
     return [
         rf.Contact(
             scid,
-            f"C-{scid}-{n}",
+            planning.new_contact_id(),
             ant,
             day + timedelta(hours=h),
             day + timedelta(hours=h, minutes=m),
             "nominal",
         )
-        for n, ant, h, m in ((9001, "SVB-1", 1, 8), (9002, "FBK-2", 3, 9))
+        for ant, h, m in (("SVB-1", 1, 8), ("FBK-2", 3, 9))
     ]
 
 

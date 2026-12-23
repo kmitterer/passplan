@@ -239,7 +239,7 @@ class StandIn:
         contact_id: str | None = None,
     ) -> Contact:
         self._n += 1
-        cid = contact_id or f"C-{self.scid}-{self._n:04d}"
+        cid = contact_id or planning.new_contact_id()  # #28: valid as old and new IDs
         return Contact(self.scid, cid, antenna, aos, los, contact_type)
 
     def publish(self, contacts: list[Contact], *, again: dict[str, Any] | None = None) -> dict:
