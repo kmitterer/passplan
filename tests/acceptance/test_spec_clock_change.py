@@ -7,7 +7,8 @@ keeps the current anchor until `wall_anchor` and then switches, all at the same 
 `PUT /v1/clock` returns the new anchor; `GET /v1/clock` shows the old speed until it takes
 effect.
 
-For 1x -> 30x, 30x -> 1x, a pause at 30x and a resume at 30x:
+For 1x -> 10x, 10x -> 1x, a pause at 10x and a resume at 10x (D-34: tests run at 1x to
+10x; the cap is config.MAX_TEST_SPEED):
 
 - The PUT returns the new anchor (`sim_epoch`, `wall_anchor`, `speed`, `paused`,
   `clock_version`).
@@ -25,7 +26,7 @@ For 1x -> 30x, 30x -> 1x, a pause at 30x and a resume at 30x:
   application at once shows the new speed, pause state and clock_version, and any two
   agree as TC-50 requires (within 50 ms real; while paused, the same frozen time). Reading
   all of them at once, with no waiting, is what checks that they switched at the same
-  instant: at 30x an application 80 ms late is more than 2 s (simulated) off.
+  instant: at 10x an application 200 ms late is 2 s (simulated) off.
 
 A PUT that asks for the speed and pause state already in the latest anchor changes
 nothing: it returns that anchor and publishes nothing, so every application keeps its
@@ -50,11 +51,12 @@ ANCHOR_FIELDS = ("sim_epoch", "wall_anchor", "speed", "paused", "clock_version")
 EARLY_APPS = ("sim-clock", "command-control")
 
 # (from speed, from paused) -> (to speed, to paused)
+_TOP = config.MAX_TEST_SPEED
 CHANGES = [
-    pytest.param((1.0, False), (30.0, False), id="1x-to-30x"),
-    pytest.param((30.0, False), (1.0, False), id="30x-to-1x"),
-    pytest.param((30.0, False), (30.0, True), id="pause-at-30x"),
-    pytest.param((30.0, True), (30.0, False), id="resume-at-30x"),
+    pytest.param((1.0, False), (_TOP, False), id=f"1x-to-{_TOP:g}x"),
+    pytest.param((_TOP, False), (1.0, False), id=f"{_TOP:g}x-to-1x"),
+    pytest.param((_TOP, False), (_TOP, True), id=f"pause-at-{_TOP:g}x"),
+    pytest.param((_TOP, True), (_TOP, False), id=f"resume-at-{_TOP:g}x"),
 ]
 
 

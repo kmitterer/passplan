@@ -1,7 +1,7 @@
 """TC-62 (REQ-702, REQ-703, REQ-031): three contacts without faults while the clock speed
-changes at arbitrary moments between 1x and 30x, with five seeds, give the same results and
-grades as at a steady 10x; no false stall, no task started or cancelled at the wrong
-simulated time, no `error` log line, no restart.
+changes at arbitrary moments between 1x and 10x (D-34: config.MAX_TEST_SPEED), with five
+seeds, give the same results and grades as at a steady 10x; no false stall, no task started
+or cancelled at the wrong simulated time, no `error` log line, no restart.
 
 Then, on what TC-62 left behind (test-cases.md: "All log lines from TC-62", "After TC-62"):
 - **TC-56** (REQ-905): every line the applications logged during TC-62 is one JSON object
@@ -25,12 +25,14 @@ contacts of 240 s, AOS 150 s, 187 s and 221 s ahead, on three antennas:
 One run at a steady 10x, then one per seed (`SEEDS`, recorded here): the speed changes
 every 3 to 40 s (simulated) at random, and also a few seconds before and after every AOS,
 LOS and the moment each cancel is pending (support/hardening.py `SpeedPlan`), each speed
-drawn from 1x to 30x. Compared per contact (1, 2, 3) on (activity_id, procedure_id, result,
+drawn from 1x to 10x. Compared per contact (1, 2, 3) on (activity_id, procedure_id, result,
 grade) with design.md §6.8's tuple, contact IDs left out; every `task.execute` within 2 s
 of its activity's time and `cx`'s `task.cancel` within 2 s of LOS; no `passplan.task.stall`;
 no line at level `error` from any application; no container restarted.
 
-About 1 minute real for the 10x run and 1 to 1.5 minutes per seed: 7 to 9 minutes in all.
+About 1 minute real for the 10x run and 2.5 to 3 minutes per seed (590 s simulated at speeds
+drawn from 1x to 10x): 14 to 17 minutes in all, so TC-62 is `slow`. TC-56 and TC-59 are not;
+run without TC-62 they check everything logged so far.
 """
 
 from __future__ import annotations
@@ -140,6 +142,7 @@ def _run(
 
 @pytest.mark.tc("TC-62")
 @pytest.mark.req("REQ-702", "REQ-703", "REQ-031")
+@pytest.mark.slow
 def test_tc62_speed_changes_change_no_result(
     at_10x: None,
     ex_procs: ex.ExecProcedures,

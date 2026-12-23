@@ -3,9 +3,9 @@ grades (design.md §6.8: compared on `(contact_id, activity_id, procedure_id, re
 grade)`; IDs of executions and wall times may differ).
 
 Each run starts from clean, as `make clean` and `make up` do (`docker compose down -v`, then
-`up -d`, then every application ready), and runs the default scenario at 30x for 45
-simulated minutes from the moment the stack is ready. The events are then read from
-passplan-executive's topics (whole topics: the stack is new).
+`up -d`, then every application ready), and runs the default scenario at 10x (D-34:
+config.MAX_TEST_SPEED) for 45 simulated minutes from the moment the stack is ready. The
+events are then read from passplan-executive's topics (whole topics: the stack is new).
 
 Compared: the real contacts whose `contact.start` (AOS - 2 min) comes at least 2 minutes
 (simulated) after the later of the two runs' ready times and whose `contact.stop` (LOS +
@@ -15,8 +15,8 @@ window. For each, every task as `(contact_id, activity_id, procedure_id, result,
 every template activity that never became a task, and the contact's grade.
 
 **Destructive and slow:** it removes the stack's volumes twice (every earlier state is
-lost) and takes about 8 to 12 minutes real (two clean starts of 2 to 4 minutes, two runs
-of 90 s at 30x, reading the topics). It leaves the stack running, fresh, at 10x.
+lost) and takes about 14 to 18 minutes real (two clean starts of 2 to 4 minutes, two runs
+of 4.5 min at 10x, reading the topics). It leaves the stack running, fresh, at 10x.
 """
 
 from __future__ import annotations
@@ -26,8 +26,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from support import config, hardening, kafka, names, rf, simtime
 from support import executive as ex
-from support import hardening, kafka, names, rf, simtime
 
 pytestmark = [
     pytest.mark.tc("TC-51"),
@@ -45,7 +45,11 @@ MIN_CONTACTS = 3
 def _run(label: str, report: list[str]) -> tuple[datetime, datetime, list[kafka.Record]]:
     took = hardening.clean_up()
     ready = simtime.now()
-    simtime.advance_to(ready + timedelta(seconds=RUN_SIM_S), then_speed=10, max_real_s=300)
+    simtime.advance_to(
+        ready + timedelta(seconds=RUN_SIM_S),
+        then_speed=10,
+        max_real_s=RUN_SIM_S / config.MAX_TEST_SPEED + 60,
+    )
     time.sleep(ex.SETTLE_REAL_S)
     end = simtime.now()
     records = kafka.read_topic(names.CONTACT_TOPIC) + kafka.read_topic(names.TASK_TOPIC)

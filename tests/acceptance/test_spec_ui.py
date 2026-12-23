@@ -98,7 +98,7 @@ def test_clock_changes_reach_the_page_within_1_s(
     problems: list[str] = []
     with ui.SseListener() as sse, ui.PagePoller(ui.ACTIVE) as poller:
         time.sleep(0.5)
-        for speed, paused in ((20.0, False), (20.0, True)):
+        for speed, paused in ((5.0, False), (5.0, True)):  # D-34: was 20x
             simtime.set_speed(speed, paused)
             effect = time.monotonic()
 
