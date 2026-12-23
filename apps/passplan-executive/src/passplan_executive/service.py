@@ -33,6 +33,7 @@ from contracts import (
     TemplateUpdate,
     events,
 )
+from pydantic import ValidationError
 from service_kit import actions
 from service_kit.outbox import OutboxRelay, first_delivery
 from service_kit.postgres import Database
@@ -286,7 +287,9 @@ class Executive:
         if handler is None:
             return
         model, apply = handler
-        payload = event.data_as(model)
+        payload = _read(event, model, record.topic)
+        if payload is None:
+            return
         scid: str = payload.scid  # type: ignore[attr-defined]
         await self.change(
             scid, partial(_apply_then_evaluate, apply, payload), inbound=(event, record.topic)
@@ -296,7 +299,11 @@ class Executive:
         """Procedures and templates: compacted topics read from the beginning at each start,
         kept in memory (the topics are the copy)."""
         await self.loaded.wait()
-        procedure_id, contact_type = self._catalog_change(event)
+        try:
+            procedure_id, contact_type = self._catalog_change(event)
+        except ValidationError:
+            _rejected(event, record.topic)
+            return
         if (procedure_id is None and contact_type is None) or not self.ready.is_set():
             return  # while starting, contacts are checked once the catalog is read
         for scid in sorted(self.fleet):
@@ -353,7 +360,9 @@ class Executive:
         raises ``load-at-risk`` at once."""
         if event.type != events.SPACECRAFT_STATE_REPORT:
             return
-        report = event.data_as(SpacecraftStateReport)
+        report = _read(event, SpacecraftStateReport, record.topic)
+        if report is None:
+            return
         values: dict[str, Any] = dict(report.values)
         values.update(
             tx_state=report.tx_state,
@@ -404,6 +413,28 @@ def _rebuild_stale_templates(ctx: Ctx) -> None:
     }
     for contact_type in sorted(stale):
         engine.apply_catalog(ctx, contact_type=contact_type)
+
+
+def _read[P: Payload](event: CloudEvent, model: type[P], topic: str) -> P | None:
+    """The event's payload, or ``None`` if it doesn't validate (logged; design.md §2.4)."""
+    try:
+        return event.data_as(model)
+    except ValidationError:
+        _rejected(event, topic)
+        return None
+
+
+def _rejected(event: CloudEvent, topic: str) -> None:
+    """A CloudEvent whose payload doesn't validate is skipped: ``event-rejected``, warn
+    (logging.md §3), e.g. a schedule with an old-form contact ID (REQ-065)."""
+    log.warning(
+        "Event rejected",
+        extra={
+            "event.action": actions.EVENT_REJECTED,
+            "event.reason": "invalid-payload",
+            "labels": {"topic": topic, "cloudevent_id": event.id, "cloudevent_type": event.type},
+        },
+    )
 
 
 def _duplicate(event: CloudEvent, topic: str) -> None:

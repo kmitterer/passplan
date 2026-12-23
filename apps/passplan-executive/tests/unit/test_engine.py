@@ -2403,6 +2403,36 @@ def test_a_state_report_that_shows_the_load_not_active_is_checked_at_once(
     assert calls == [("101", engine.load_not_active)] * changes
 
 
+@pytest.mark.parametrize("handler", ["on_main", "on_state", "on_catalog"])
+def test_an_event_whose_payload_does_not_validate_is_rejected_and_skipped(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, handler: str
+) -> None:
+    executive = service.Executive(None, None, None)  # type: ignore[arg-type]
+    executive.loaded.set()
+    executive.ready.set()
+    calls: list[Any] = []
+
+    async def change(scid: str, fn: Any, **_: Any) -> bool:
+        calls.append(scid)
+        return True
+
+    monkeypatch.setattr(executive, "change", change)
+    event_type = {
+        "on_main": events.CONTACT_SCHEDULE_UPDATE,
+        "on_state": events.SPACECRAFT_STATE_REPORT,
+        "on_catalog": events.TEMPLATE_UPDATE,
+    }[handler]
+    event = CloudEvent(source="test", type=event_type, time=T0, data={"scid": "101"})
+    record = type("Record", (), {"topic": "t", "partition": 0, "offset": 1})()
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(getattr(executive, handler)(event, record))
+    assert calls == []
+    (logged,) = [r for r in caplog.records if r.getMessage() == "Event rejected"]
+    assert logged.levelno == logging.WARNING
+    assert getattr(logged, "event.action") == "event-rejected"
+    assert logged.labels["cloudevent_id"] == event.id  # type: ignore[attr-defined]
+
+
 # ---------------------------------------------------------------- one command authority
 
 
