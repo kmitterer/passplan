@@ -691,18 +691,29 @@ numbered from 1 in the order they start. A verified step publishes `task.advance
 step raises `ctx.StepFailed` (attributes `step`, `message`) in the script, which may catch it
 and carry on (the model's `recover`) or prompt.
 
-**How an execution ends:**
+**How an execution ends** (each row is a transition of `TaskExecutionStates`, BD-104):
 
-| What happens | `task.finish` |
-|---|---|
-| `run` returns and step `STEPS` was verified | `pass`, message `completed <N> steps` |
-| `run` returns otherwise | `fail`, `ended after step <k> of <N>`, no `failed_step` |
-| A step past `STEPS` starts | `fail`, `more steps than STEPS`, no `failed_step` |
-| `StepFailed` isn't caught | `fail`, `failed_step` and the step's message |
-| Any other exception | `fail`, `script error: <exception class name>`, no `failed_step` |
-| `task.cancel` while requested, running or prompting | `cancelled`, `cancelled: <reason>`, once the run has ended (command-control waits at most 2 s real for the script to unwind) |
-| `task.cancel` after `task.finish` | Nothing; logged at `info` with `cancel-after-finish`. A pass published first stands (TC-17) |
-| `task.cancel` for an unknown `execution_id` | `cancelled`, `cancelled before execute`; the ID is recorded, so a later `task.execute` with it is ignored |
+| What happens | `task.finish` | Transition (trigger) |
+|---|---|---|
+| Fetching or checking the script fails (steps 2, 3 above) | `fail`, as in step 2 or 3 | `unavailable` (`ScriptFail`) |
+| `run` returns and step `STEPS` was verified | `pass`, message `completed <N> steps` | `lastStepVerified` (`StepVerify`, `lastStep`) |
+| `run` returns otherwise | `fail`, `ended after step <k> of <N>`, no `failed_step` | `endedEarly` (`RunEnd`) |
+| A step past `STEPS` starts | `fail`, `more steps than STEPS`, no `failed_step` | `tooManySteps` (`StepOverrun`) |
+| `StepFailed` isn't caught | `fail`, `failed_step` and the step's message | `failed` (`StepFail`, neither guard) |
+| Any other exception | `fail`, `script error: <exception class name>`, no `failed_step` | `scriptError` (`ScriptError`) |
+| `task.cancel` while requested, running or prompting | `cancelled`, `cancelled: <reason>`, once the run has ended (command-control waits at most 2 s real for the script to unwind) | `cancelledEarly` or `cancelledRunning` (`TaskCancel`) |
+| `task.cancel` after `task.finish` | Nothing; logged at `info` with `cancel-after-finish`. A pass published first stands (TC-17) | None: `complete` accepts nothing |
+| `task.cancel` for an unknown `execution_id` | `cancelled`, `cancelled before execute`; the ID is recorded, so a later `task.execute` with it is ignored | The machine is created in `requested`, then `cancelledEarly` |
+| command-control restarts while the execution isn't complete | `fail`, `interrupted by restart` (**Restart** below) | `interruptedRequested` or `interruptedRunning` (`ExecutorRestart`) |
+
+A failed step the script catches is `recover` (`StepFail`, `recoverable`); a prompt after a
+failed step is `prompt` (`StepFail`, `promptDefined`), and `ctx.prompt` with no failed step
+is `promptWithoutFailure` (`ScriptPrompt`). Whether a failed step was recoverable or had a
+prompt is known only from what the script does next, so the runner fires `StepFail` then.
+passplan-executive's copy of the machine sees only the task events: it fires
+`ScriptPrompt` for a `task.prompt` without `failed_step` and `StepFail` (`promptDefined`)
+for one with it, and records every `fail` finish after `task.begin` as `failed`, and before
+it as `unavailable` (the message says which path it was).
 
 **The cancel guarantee (REQ-064, BD-102).** passplan-executive releases a spacecraft for its
 next task of scope spacecraft only on `task.finish` (`SpacecraftCommanding`, REQ-028), so
@@ -745,7 +756,7 @@ every timeout.
   as the condition holds, and fails with `condition not met within <t> s` at the timeout, or
   `invalid condition` if it doesn't parse.
 - `await ctx.prompt(text)`: not a step. Publishes `task.prompt` and moves the execution to
-  `prompting`. It never returns: in v1 every prompt response cancels the execution (BD-20,
+  `prompting` (`prompt` after a failed step, else `promptWithoutFailure`). It never returns: in v1 every prompt response cancels the execution (BD-20,
   BD-56).
 - `await ctx.sleep(seconds)`: not a step.
 - `ctx.log(text)`: not a step. Appends to the execution's log (at most 50 entries of 200

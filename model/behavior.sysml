@@ -354,6 +354,24 @@ package PassPlanBehavior {
     item def ScriptFail { doc /* The procedure script is missing or invalid. */ }
     item def StepVerify { doc /* Telemetry verified a step. */ }
     item def StepFail { doc /* A step's verification failed. */ }
+    item def ScriptPrompt {
+        doc /* The script called ctx.prompt(text) while no step had failed (BD-104);
+             * task.prompt carries no failed_step. */
+    }
+    item def RunEnd {
+        doc /* The script's run returned before step N was verified (BD-104). */
+    }
+    item def StepOverrun {
+        doc /* The script started a step past N, the STEPS it declared (BD-104). */
+    }
+    item def ScriptError {
+        doc /* The script raised an exception other than an uncaught StepFailed
+             * (BD-104). */
+    }
+    item def ExecutorRestart {
+        doc /* command-control started again and found the execution not complete; its
+             * script can't continue (BD-104, design.md section 6.3). */
+    }
 
     // ==================================================================
     // State machines
@@ -665,7 +683,13 @@ package PassPlanBehavior {
              * sends a new task.execute only after this execution's
              * task.finish (BD-56). The machine runs in command-control, which owns task
              * executions; passplan-executive keeps a copy of each execution's state,
-             * driven by command-control's events (design.md sections 4.1 and 6.3). */
+             * driven by command-control's events (design.md sections 4.1 and 6.3).
+             * Every path command-control takes is a transition (BD-104): a prompt with
+             * or without a failed step, a run that ends early, too many steps, a script
+             * error and a restart. A task.cancel for an execution ID command-control
+             * doesn't know creates the machine in requested and fires cancelledEarly at
+             * once (message "cancelled before execute"); the ID is kept, so a later
+             * task.execute with it is a duplicate and is ignored. */
 
         attribute lastStep : Boolean { doc /* The verified step was step N. */ }
         attribute recoverable : Boolean { doc /* The procedure can recover from the failed step itself. */ }
@@ -675,11 +699,14 @@ package PassPlanBehavior {
 
         state requested {
             doc /* task.execute accepted; fetching the procedure script from
-                 * passplan-administrator. */
+                 * passplan-administrator. Also the first state of an execution that
+                 * command-control learns of from a task.cancel (cancelledEarly). */
         }
         transition loaded first requested accept ScriptLoad then running;
         transition unavailable first requested accept ScriptFail then complete.fail;
         transition cancelledEarly first requested accept TaskCancel then complete.cancelled;
+        transition interruptedRequested first requested accept ExecutorRestart
+            then complete.fail;
 
         state running {
             entry; then executing;
@@ -695,12 +722,21 @@ package PassPlanBehavior {
                 if recoverable then executing;
             transition prompt first executing accept StepFail
                 if not recoverable and promptDefined then prompting;
+            transition promptWithoutFailure first executing accept ScriptPrompt
+                then prompting;
         }
         transition lastStepVerified first running accept StepVerify
             if lastStep then complete.pass;
         transition failed first running accept StepFail
             if not recoverable and not promptDefined then complete.fail;
+        transition endedEarly first running.executing accept RunEnd then complete.fail;
+        transition tooManySteps first running.executing accept StepOverrun
+            then complete.fail;
+        transition scriptError first running.executing accept ScriptError
+            then complete.fail;
         transition cancelledRunning first running accept TaskCancel then complete.cancelled;
+        transition interruptedRunning first running accept ExecutorRestart
+            then complete.fail;
 
         state complete {
             doc /* task.finish published with pass, fail or cancelled and a message. */
