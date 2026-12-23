@@ -50,6 +50,8 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | D-31 | 6 | (BD-111) The latest event for a compacted key wins: passplan-executive applies a template or procedure update even when its `version` is lower than the one it holds, so reverting a content file (e.g. a `git revert`) takes effect. Before, it kept the higher version, and a test that restored `nominal.yaml` left tx-off 10 s early for the rest of the session | apps (passplan-executive); BD-111, design §4.8 |
 | D-32 | 6 | (Owner, 2026-12-22) The increment 6 retest was shortened and then stopped: after one full run, the destructive suite and TC-11 at 30x ×3 on the fixed build, the second full run on the same stack was cut, and increment 6 merged. Increment 7 is not merged for the Wednesday demo; it and the open issues move to v1.5 | this log, milestone `v1.5` |
 | D-33 | 6 | Misses only by timing under load are test-case concerns, not product bugs, unless they recur; the measured numbers are recorded below | test-case corrections |
+| D-34 | 7, 8 | (Owner, 2026-12-22) The demo runs at 1x, so acceptance tests run at 1x to 10x only (`ACC_MAX_SPEED`, default 10) and 30x-only timing problems are out of scope. The product keeps its 30x limit (BD-99); TC-50 still checks that 30 is accepted, with the clock paused | tests/acceptance/support/config.py |
+| D-44 | 7 | `set-telemetry` keeps its increment 3 answer, 200 with `{scid, values{}}`; every other fault kind answers 202 `{fault_id, kind}`. sim-clock's scenario runner counts any 2xx as posted | design.md §6.7, §6.8 |
 
 ## Test case corrections
 
@@ -69,6 +71,9 @@ without the owner (2026-12-22). The owner reviews them in the morning. Newest la
 | TC-41 (test) | The poller's longest gap is held to 1 s, TC-41's own limit, not 0.5 s | A 0.52 s gap came from the test host; passplan-ui answered under 0.3 s |
 | Watchdog spec (test) | `task.recover` after a command-control restart may come up to 5 s simulated after `task.begin`, not 2 s | Missed by 2.3 s and 2.4 s: command-control works off its backlog after the restart |
 | TC-08, spacecraft spec (test) | Use the tests' own `zz-test-` SCIDs, or a date not on board | From increment 6, scenario spacecraft run real contacts and daily SPC loads, so tests collided with them |
+| TC-11, TC-50 and the clock, command-control, ground and UI specs (tests) | Speeds capped at 10x (D-34): TC-11's 30x case dropped and its cycle is 10/4/6/8; TC-50 runs at 1x and 10x and PUTs 30 while paused; budgets scaled to the cap | The owner's demo runs at 1x |
+| TC-49 (test) | Checks total CPU use against 4 cores, not the sum of the limits | design.md §10.1, D-25: limits are caps |
+| TC-44 (test) | A contact time that passed while passplan-executive was down is checked against the restart time, not the first ready `/readyz` | The executive applies passed times during start-up, up to 2 s before its first ready check |
 
 ## Increment 6 results and open points (2026-12-22)
 
