@@ -321,8 +321,11 @@ TASK = Table(
 # ---------------------------------------------------------------- TaskExecutionStates
 # passplan-executive's mirror of command-control's execution, from its task events:
 # task.begin is ScriptLoad, task.advance a StepVerify that isn't the last, task.prompt a
-# StepFail with a prompt, and task.finish the ending (pass: lastStepVerified; fail:
-# failed, or unavailable before any begin; cancelled: cancelledEarly or cancelledRunning).
+# StepFail with a prompt when it has a failed_step and a ScriptPrompt when it hasn't (BD-104),
+# and task.finish the ending (pass: lastStepVerified; fail: failed, or unavailable before any
+# begin, whichever path command-control took; cancelled: cancelledEarly or cancelledRunning).
+# RunEnd, StepOverrun, ScriptError and ExecutorRestart are command-control's own: no task
+# event tells them apart from failed.
 
 TASK_EXECUTION = Table(
     "TaskExecutionStates",
@@ -332,6 +335,7 @@ TASK_EXECUTION = Table(
         T("loaded", "requested", "ScriptLoad", "running"),
         T("unavailable", "requested", "ScriptFail", "complete.fail"),
         T("cancelledEarly", "requested", "TaskCancel", "complete.cancelled"),
+        T("interruptedRequested", "requested", "ExecutorRestart", "complete.fail"),
         T(
             "nextStep",
             "running.executing",
@@ -356,6 +360,7 @@ TASK_EXECUTION = Table(
             all_of(flag("recoverable", False), flag("promptDefined")),
             "not recoverable and promptDefined",
         ),
+        T("promptWithoutFailure", "running.executing", "ScriptPrompt", "running.prompting"),
         T(
             "lastStepVerified",
             "running",
@@ -372,7 +377,11 @@ TASK_EXECUTION = Table(
             all_of(flag("recoverable", False), flag("promptDefined", False)),
             "not recoverable and not promptDefined",
         ),
+        T("endedEarly", "running.executing", "RunEnd", "complete.fail"),
+        T("tooManySteps", "running.executing", "StepOverrun", "complete.fail"),
+        T("scriptError", "running.executing", "ScriptError", "complete.fail"),
         T("cancelledRunning", "running", "TaskCancel", "complete.cancelled"),
+        T("interruptedRunning", "running", "ExecutorRestart", "complete.fail"),
     ),
 )
 

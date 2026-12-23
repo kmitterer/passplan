@@ -16,7 +16,7 @@ from command_control.api import ExecutionView, get_execution
 from command_control.faults import FaultRequest
 from command_control.main import SERVICE, create_app
 from command_control.procedures import ProcedureUnknownError, ScriptUnavailableError
-from command_control.runner import Runner
+from command_control.runner import Runner, restarted
 from command_control.store import KEEP_FINISHED_S
 from contracts import (
     CloudEvent,
@@ -50,6 +50,20 @@ async def run(ctx, args):
     await ctx.send("TX_ON")
     await ctx.wait_for("tx_state == 'on'", 10)
 """
+
+
+@pytest.fixture
+def histories(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
+    """The transitions of each execution's TaskExecutionStates, kept when it is forgotten."""
+    kept: dict[str, list[str]] = {}
+    forget = Runner._forget
+
+    def keep(self: Runner, ex: Any) -> None:
+        kept[ex.execution_id] = list(ex.machine.history)
+        forget(self, ex)
+
+    monkeypatch.setattr(Runner, "_forget", keep)
+    return kept
 
 
 def script(body: str, steps: int = 1) -> bytes:
@@ -238,18 +252,21 @@ async def test_events_carry_scid_key_and_the_execute_traceparent() -> None:
 
 
 @pytest.mark.parametrize(
-    ("body", "steps", "message"),
+    ("body", "steps", "message", "history"),
     [
-        ("await ctx.send('NOOP')", 3, "ended after step 1 of 3"),
-        ("return", 2, "ended after step 0 of 2"),
+        ("await ctx.send('NOOP')", 3, "ended after step 1 of 3", ["loaded", "nextStep"]),
+        ("return", 2, "ended after step 0 of 2", ["loaded"]),
         (
             "try:\n    await ctx.wait_for('x == 1', 1)\nexcept ctx.StepFailed:\n    pass",
             2,
             "ended after step 1 of 2",
+            ["loaded", "recover"],
         ),
     ],
 )
-async def test_run_returns_early(body: str, steps: int, message: str) -> None:
+async def test_run_returns_early(
+    body: str, steps: int, message: str, history: list[str], histories: dict[str, list[str]]
+) -> None:
     h = await started({"p": script(body, steps)})
     await h.execute("p")
     if "NOOP" in body:
@@ -258,10 +275,11 @@ async def test_run_returns_early(body: str, steps: int, message: str) -> None:
     await h.run_for(1.5)
     finish = h.finish()
     assert (finish.result, finish.message, finish.failed_step) == ("fail", message, None)
+    assert histories["e-1"] == [*history, "endedEarly"]  # RunEnd
     await h.stop()
 
 
-async def test_a_step_past_steps_fails() -> None:
+async def test_a_step_past_steps_fails(histories: dict[str, list[str]]) -> None:
     h = await started({"p": script("await ctx.send('NOOP')\nawait ctx.send('NOOP')", 1)})
     await h.execute("p")
     await until(lambda: len(h.uplinked()) == 1)
@@ -271,10 +289,13 @@ async def test_a_step_past_steps_fails() -> None:
     assert (finish.result, finish.step, finish.message) == ("fail", 1, "more steps than STEPS")
     assert finish.failed_step is None
     assert len(h.uplinked()) == 1
+    assert histories["e-1"][-1] == "tooManySteps"  # StepOverrun
     await h.stop()
 
 
-async def test_uncaught_step_failure_carries_failed_step_and_message() -> None:
+async def test_uncaught_step_failure_carries_failed_step_and_message(
+    histories: dict[str, list[str]],
+) -> None:
     h = await started({"p": script("await ctx.send('NOOP')\nawait ctx.wait_for('x == 1', 2.5)", 2)})
     await h.execute("p")
     await until(lambda: len(h.uplinked()) == 1)
@@ -283,6 +304,7 @@ async def test_uncaught_step_failure_carries_failed_step_and_message() -> None:
     finish = h.finish()
     assert (finish.result, finish.step, finish.failed_step) == ("fail", 1, 2)
     assert finish.message == "condition not met within 2.5 s"
+    assert histories["e-1"] == ["loaded", "nextStep", "failed"]
     await h.stop()
 
 
@@ -304,7 +326,9 @@ async def test_uncaught_step_failure_carries_failed_step_and_message() -> None:
         ),
     ],
 )
-async def test_any_other_exception_is_a_script_error(body: str, name: str) -> None:
+async def test_any_other_exception_is_a_script_error(
+    body: str, name: str, histories: dict[str, list[str]]
+) -> None:
     source = b"import asyncio\n" + script(body)
     h = await started({"p": source})
     await h.execute("p")
@@ -317,6 +341,10 @@ async def test_any_other_exception_is_a_script_error(body: str, name: str) -> No
         None,
     )
     assert h.runner.executions == {}
+    expected = (
+        ["loaded", "recover", "scriptError"] if "StepFailed" in body else ["loaded", "scriptError"]
+    )
+    assert histories["e-1"] == expected  # ScriptError
     # The service carries on: the next execution runs.
     h.scripts["q"] = script("await ctx.send('NOOP')")
     await h.execute("q", "e-2")
@@ -722,7 +750,7 @@ async def run(ctx, args):
 """
 
 
-async def test_prompt_after_failure_then_cancel() -> None:
+async def test_prompt_after_failure_then_cancel(histories: dict[str, list[str]]) -> None:
     h = await started({"p": THRUSTER_BURN})
     await h.execute("p")
     await until(lambda: len(h.uplinked()) == 1)
@@ -748,6 +776,7 @@ async def test_prompt_after_failure_then_cancel() -> None:
     record = await h.record()
     assert record["state"] == "complete"
     assert "prompt" not in record
+    assert histories["e-1"] == ["loaded", "nextStep", "prompt", "cancelledRunning"]
     await h.stop()
 
 
@@ -770,6 +799,7 @@ async def test_a_prompt_without_a_failure_has_no_failed_step() -> None:
     await until(lambda: bool(h.recorder.of_type(events.TASK_PROMPT_REQUEST)))
     prompt = h.recorder.of_type(events.TASK_PROMPT_REQUEST)[0].data_as(TaskPrompt)
     assert prompt.failed_step is None
+    assert h.runner.executions["e-1"].machine.history == ["loaded", "promptWithoutFailure"]
     await h.stop()
 
 
@@ -924,9 +954,12 @@ async def test_cancel_after_finish_is_ignored(caplog: pytest.LogCaptureFixture) 
     await h.stop()
 
 
-async def test_cancel_for_an_unknown_execution_is_recorded() -> None:
+async def test_cancel_for_an_unknown_execution_is_recorded(
+    histories: dict[str, list[str]],
+) -> None:
     h = await started({"p": script("await ctx.send('NOOP')")})
     await h.cancel("e-9", "early")
+    assert histories["e-9"] == ["cancelledEarly"]  # created in requested (D-37)
     finish = h.finish()
     assert (finish.result, finish.step, finish.message) == (
         "cancelled",
@@ -1041,8 +1074,21 @@ async def test_invalid_task_events_are_rejected_and_skipped(
 # ---------------------------------------------------------------------- restart
 
 
+@pytest.mark.parametrize(
+    ("state", "transition"),
+    [
+        ("requested", "interruptedRequested"),
+        ("running", "interruptedRunning"),
+        ("prompting", "interruptedRunning"),
+    ],
+)
+def test_a_restart_fires_executor_restart(state: str, transition: str) -> None:
+    assert restarted(state) == transition
+
+
 @pytest.mark.req("REQ-064")
-async def test_restart_finishes_incomplete_executions() -> None:
+async def test_restart_finishes_incomplete_executions(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO")
     h = await started({"p": script("await ctx.send('NOOP')\nawait ctx.wait_for('x == 1', 60)", 2)})
     await h.execute("p")
     await until(lambda: len(h.uplinked()) == 1)
@@ -1062,6 +1108,10 @@ async def test_restart_finishes_incomplete_executions() -> None:
         "interrupted by restart",
     )
     assert h.redis.ttls[CommandControl.execution("e-1")] == KEEP_FINISHED_S
+    interrupted = [
+        r for r in caplog.records if r.getMessage() == "Execution interrupted by restart"
+    ]
+    assert [r.details for r in interrupted] == [{"transition": "interruptedRunning"}]
     # A second restart doesn't finish it again.
     h.runner = h.new_runner(Path("."))
     await h.start()
@@ -1325,7 +1375,11 @@ await ctx.send('NOOP')
     await until(lambda: bool(h.recorder.of_type(events.TASK_PROMPT_REQUEST)))
     prompt = h.recorder.of_type(events.TASK_PROMPT_REQUEST)[0].data_as(TaskPrompt)
     assert prompt.failed_step is None
-    assert h.runner.executions["e-1"].machine.history == ["loaded", "recover", "prompt"]
+    assert h.runner.executions["e-1"].machine.history == [
+        "loaded",
+        "recover",
+        "promptWithoutFailure",
+    ]
     await h.stop()
 
 

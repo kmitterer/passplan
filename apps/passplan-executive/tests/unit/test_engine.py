@@ -1001,6 +1001,35 @@ def test_a_prompt_is_published_and_the_task_isnt_stalled_while_prompting(
     assert task.state == "running.prompting"
 
 
+@pytest.mark.parametrize("case", [(1, "StepFail"), (None, "ScriptPrompt")])
+def test_the_execution_copy_prompts_with_or_without_a_failed_step(
+    sc: Spacecraft,
+    catalog: Catalog,
+    new_id: Callable[[], str],
+    monkeypatch: pytest.MonkeyPatch,
+    case: tuple[int | None, str],
+) -> None:
+    """BD-104: task.prompt with failed_step is ``prompt``, without it
+    ``promptWithoutFailure``."""
+    failed_step, trigger = case
+    sim = nominal_run(sc, catalog, new_id)
+    sim.hang.add("gep-check")
+    sim.run(_gep_start() + timedelta(seconds=5))
+    task = only_contact(sc).tasks[0]
+    fired: list[str] = []
+    mirror = engine._mirror
+
+    def spy(execution: Any, name: str, **guards: Any) -> None:
+        fired.append(name)
+        mirror(execution, name, **guards)
+
+    monkeypatch.setattr(engine, "_mirror", spy)
+    prompt = TaskPrompt(**_base(task), prompt_id="P-1", failed_step=failed_step, text="Go on?")
+    sim._apply(lambda fx: engine.on_prompt(sim.ctx(fx), prompt))
+    assert fired == [trigger]
+    assert only_contact(sc).executions[task.current_execution_id].state == "running.prompting"
+
+
 @pytest.mark.req("REQ-031")
 def test_a_prompt_after_a_stall_recovers_it(
     sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]

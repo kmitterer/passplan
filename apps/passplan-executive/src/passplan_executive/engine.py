@@ -596,7 +596,10 @@ def on_prompt(ctx: Ctx, prompt: TaskPrompt) -> None:
     if found is None:
         return
     contact, task, execution = found
-    _mirror(execution, "StepFail", promptDefined=True)
+    if prompt.failed_step is None:
+        _mirror(execution, "ScriptPrompt")  # promptWithoutFailure (BD-104)
+    else:
+        _mirror(execution, "StepFail", promptDefined=True)  # prompt
     execution.last_progress_at = ctx.now
     since = task.watch_since
     name = _task_fire(contact, task, "TaskPrompt")
