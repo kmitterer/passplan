@@ -12,13 +12,14 @@ scenario that starts at 11:50 (simulated), so its first daily cycle comes at 12:
   (the start and the 12:00 cycle);
 - both runs give the same IDs for the same contacts, and the same contacts.
 
-"A copy of the default scenario": compose runs the scenario named `default`
-(`SCENARIO: default`), and tests edit only tests/acceptance, so the test replaces
-`content/scenarios/default.yaml` for the two runs (support/content.py keeps the original
-and puts it back) with the same file but `start_time` 11:50 on the first day and the clock
-paused at start, so a slow start-up doesn't run past 12:00; the scenario's name (part of
-the derivation) stays `default`. After the runs it puts the file back and starts from clean
-once more, so the stack is left as `make clean` + `make up` leaves it.
+The copy is the test's own git-ignored file `content/scenarios/zz-test-tc67-<hex>.yaml`
+(the tracked default.yaml is never edited): default.yaml with `scenario:` set to that name,
+`start_time` 11:50 on the first day, and the clock paused at start so a slow start-up
+doesn't run past 12:00. Both runs start with `PASSPLAN_SCENARIO=<that name>` (Compose's
+`SCENARIO: ${PASSPLAN_SCENARIO:-default}`), so both use the same name, and every ID is also
+checked against §6.1's derivation with it (SHA-256 over `<scenario>|<scid>|<site>|<AOS>`,
+where each contact first appears). Afterwards the test deletes the file and runs clean +
+up without the variable, so the stack is left as `make clean` + `make up` leaves it.
 
 Second test, quick, on a stand-in spacecraft of the tests' own (the TC's "stand-in
 schedule"; its SCID is a `zz-test-…` one, not 101):
@@ -37,11 +38,13 @@ from __future__ import annotations
 
 import re
 import time
+import uuid
 from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
+import yaml
 
 from support import config, content, hardening, kafka, logs, names, planning, rf, simtime
 from support import executive as ex
@@ -49,7 +52,8 @@ from support import executive as ex
 pytestmark = [pytest.mark.tc("TC-67"), pytest.mark.req("REQ-065", "REQ-003")]
 
 ID = re.compile(r"^c-[0-9a-f]{16}$")  # TC-67's own pattern, whatever the switch says
-SCENARIO = "scenarios/default.yaml"
+DEFAULT = "default"
+SCENARIO_VAR = "PASSPLAN_SCENARIO"  # Compose: SCENARIO: ${PASSPLAN_SCENARIO:-default}
 START = "2027-01-04T11:50:00.000Z"
 CYCLE = "2027-01-04T12:00:00.000Z"
 PAST_CYCLE = timedelta(seconds=90)  # simulated: run this far past 12:00
@@ -60,18 +64,22 @@ REJECTED_WITHIN_REAL_S = 10.0  # a bound on waiting for the log line, not a tole
 Key = tuple[str, str, str, str]  # (scid, antenna, aos, los)
 
 
-def _copy_of_default() -> str:
-    text = (content.content_dir() / SCENARIO).read_text(encoding="utf-8")
-    start = re.compile(r'^(\s*start_time:\s*)"[^"]*"', re.M)
-    paused = re.compile(r"^(\s*paused:\s*)\w+", re.M)
-    assert start.search(text), f"{SCENARIO}: no clock start_time"
-    assert paused.search(text), f"{SCENARIO}: no clock paused"
-    text = start.sub(lambda m: f'{m.group(1)}"{START}"', text, count=1)
-    return paused.sub(lambda m: f"{m.group(1)}true", text, count=1)
+def _copy_of_default(name: str) -> str:
+    """default.yaml as `name`, starting at 11:50, paused."""
+    text = content.scenario_path(DEFAULT).read_text(encoding="utf-8")
+    subs = (
+        (re.compile(r"^(scenario:\s*)\S+", re.M), name),
+        (re.compile(r'^(\s*start_time:\s*)"[^"]*"', re.M), f'"{START}"'),
+        (re.compile(r"^(\s*paused:\s*)\w+", re.M), "true"),
+    )
+    for pattern, value in subs:
+        assert pattern.search(text), f"default.yaml: nothing matches {pattern.pattern}"
+        text = pattern.sub(lambda m, v=value: f"{m.group(1)}{v}", text, count=1)
+    return text
 
 
-def _run(label: str, report: list[str]) -> list[kafka.Record]:
-    took = hardening.clean_up()
+def _run(label: str, name: str, report: list[str]) -> list[kafka.Record]:
+    took = hardening.clean_up(env={SCENARIO_VAR: name})
     at = simtime.now()
     assert simtime.fmt(at) <= CYCLE, f"{label}: the clock is at {simtime.fmt(at)}, past 12:00"
     target = simtime.parse(CYCLE) + PAST_CYCLE
@@ -91,7 +99,9 @@ def _run(label: str, report: list[str]) -> list[kafka.Record]:
     return recs
 
 
-def _ids(label: str, recs: list[kafka.Record]) -> tuple[dict[Key, str], list[str]]:
+def _ids(
+    label: str, recs: list[kafka.Record], name: str, site_of: dict[str, str]
+) -> tuple[dict[Key, str], list[str]]:
     """Every contact's ID in the run, and the problems of the run on its own."""
     problems: list[str] = []
     by_key: dict[Key, str] = {}
@@ -114,6 +124,12 @@ def _ids(label: str, recs: list[kafka.Record]) -> tuple[dict[Key, str], list[str
                 problems.append(f"{where}: {key} is {cid} here and {by_key[key]} before")
             if owner.setdefault(cid, key) != key:
                 problems.append(f"{where}: {cid} names {key} and {owner[cid]}")
+            elif key[1] in site_of and by_key[key] == cid and ID.match(cid):
+                want = planning.derived_contact_id(
+                    name, scid, site_of[key[1]], simtime.parse(key[2])
+                )
+                if cid != want:
+                    problems.append(f"{where}: {key} is {cid}, §6.1 derives {want}")
     few = sorted(s for s in planning.SCIDS if len(versions.get(s, set())) < 2)
     if few:
         problems.append(f"{label}: fewer than two schedule versions for {few} (no 12:00 cycle?)")
@@ -125,16 +141,21 @@ def _ids(label: str, recs: list[kafka.Record]) -> tuple[dict[Key, str], list[str
 def test_tc67_contact_ids_are_identities_and_the_same_in_two_clean_runs(
     report: list[str],
 ) -> None:
-    content.backup_and_replace(SCENARIO, _copy_of_default())
+    name = f"{content.TEST_PREFIX}tc67-{uuid.uuid4().hex[:8]}"
+    path = content.scenario_path(name)
+    text = _copy_of_default(name)
+    scenario = yaml.safe_load(text)
+    site_of = {a: s for s, ants in planning.sites_of(scenario).items() for a in ants}
+    path.write_text(text, encoding="utf-8", newline="\n")
     try:
-        recs1 = _run("run 1", report)
-        recs2 = _run("run 2", report)
+        recs1 = _run("run 1", name, report)
+        recs2 = _run("run 2", name, report)
     finally:
-        content.restore_backups()
-        hardening.clean_up()
+        path.unlink(missing_ok=True)
+        hardening.clean_up()  # without PASSPLAN_SCENARIO: the default scenario again
         simtime.set_speed(10)
-    ids1, problems = _ids("run 1", recs1)
-    ids2, p = _ids("run 2", recs2)
+    ids1, problems = _ids("run 1", recs1, name, site_of)
+    ids2, p = _ids("run 2", recs2, name, site_of)
     problems += p
     for key in sorted(set(ids1) | set(ids2)):
         a, b = ids1.get(key), ids2.get(key)

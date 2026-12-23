@@ -120,7 +120,8 @@ Contact IDs (#28, BD-106): Mission Planning's IDs are checked in the form
 `support/planning.py` selects, `PASSPLAN_CONTACT_IDS=identity` (`c-<16 hex>`, the default)
 or `numbered` (the old `C-<scid>-<nnnn>`, if #28 is cut); stand-ins always use a random
 `c-<16 hex>`, which both contracts accept. TC-67 (`test_tc67_contact_ids.py`, the only file
-that needs #28) runs a copy of the default scenario from 11:50 twice from clean
+that needs #28) runs its own git-ignored copy of the default scenario (`zz-test-tc67-<hex>`,
+started with `PASSPLAN_SCENARIO`) from 11:50 twice from clean
 (`destructive`, `slow`) and checks a moved contact and an old-form ID on a stand-in.
 
 Overrides: `PASSPLAN_COMPOSE_FILE`, `PASSPLAN_COMPOSE_ENV_FILE`, `PASSPLAN_COMPOSE_PROJECT`,

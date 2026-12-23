@@ -4,6 +4,7 @@ state, logs and resource use. Nothing here reads an application's internals."""
 from __future__ import annotations
 
 import json
+import os
 import queue
 import re
 import subprocess
@@ -29,13 +30,19 @@ def _base() -> list[str]:
 
 
 def run(
-    *args: str, timeout: float = 120.0, check: bool = True, input_text: str | None = None
+    *args: str,
+    timeout: float = 120.0,
+    check: bool = True,
+    input_text: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run `docker compose <args>` (with `input_text` on its standard input). The command line
+    """Run `docker compose <args>` (with `input_text` on its standard input, and `env` added
+    to this process's environment for Compose's variable substitution). The command line
     is safe to show; the output may not be (for example `config`), so it is never put in an
     exception message."""
     proc = subprocess.run(
         [*_base(), *args],
+        env=None if env is None else {**os.environ, **env},
         input=input_text,
         capture_output=True,
         text=True,

@@ -701,12 +701,13 @@ DOWN_TIMEOUT_S = 300.0
 HEALTHY_WAIT_S = 300.0
 
 
-def clean_up() -> float:
+def clean_up(env: dict[str, str] | None = None) -> float:
     """`make clean` then `make up`: the stack and its volumes removed, then started again and
-    waited for until every application is ready. Returns the real seconds it took."""
+    waited for until every application is ready. `env` is added to Compose's environment
+    (TC-67: `PASSPLAN_SCENARIO`). Returns the real seconds it took."""
     t0 = time.monotonic()
-    compose.run("down", "-v", timeout=DOWN_TIMEOUT_S)
-    compose.run("up", "-d", timeout=UP_TIMEOUT_S)
+    compose.run("down", "-v", timeout=DOWN_TIMEOUT_S, env=env)
+    compose.run("up", "-d", timeout=UP_TIMEOUT_S, env=env)
     statuses = web.wait_until_ready(config.APPS, timeout=HEALTHY_WAIT_S)
     assert web.all_ready(statuses), f"not ready {HEALTHY_WAIT_S:.0f} s after up: {statuses}"
     return time.monotonic() - t0
