@@ -202,7 +202,8 @@ def test_tc02_a_contact_that_comes_back_gets_a_new_execution_and_runs(
         seen = ex.Seen(tap, s.scid)
         s.publish([q, p_])
         ok, first = ex.wait_contact(q.contact_id, lambda x: ex.state_of(x) == "scheduled", 5)
-        assert ok and first is not None, f"{q.contact_id} not scheduled: {first!r}"
+        assert ok, f"{q.contact_id} not scheduled: {first!r}"
+        assert first is not None
         old_ce = first.get("contact_execution_id")
         s.publish([p_])
         ok, gone = ex.wait_contact(
@@ -230,9 +231,7 @@ def test_tc02_a_contact_that_comes_back_gets_a_new_execution_and_runs(
             problems.append(f"Q ran as {ce_id}, expected the new execution {new_ce}")
         if ce_id == old_ce:
             problems.append("Q ran as the cancelled contact execution")
-        problems += ex.grade_problems(
-            seen, q, "pass", {"gep-check": "pass", "sc-first": "pass"}
-        )
+        problems += ex.grade_problems(seen, q, "pass", {"gep-check": "pass", "sc-first": "pass"})
         about_q = [
             r.describe()
             for r in seen.of(names.CONTACT_REJECT, names.ALERT_RAISE)

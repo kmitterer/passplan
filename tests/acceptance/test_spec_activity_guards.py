@@ -93,7 +93,9 @@ def test_spec_operator_start_while_paused_is_409_paused(
             activity_id="tmpl",
         )
         if len(seen.execute_of(ce_id, "tmpl")) != 1:
-            problems.append(f"tmpl after resume: {len(seen.execute_of(ce_id, 'tmpl'))} task.execute")
+            problems.append(
+                f"tmpl after resume: {len(seen.execute_of(ce_id, 'tmpl'))} task.execute"
+            )
         ex.run_past(c)
         _, p = ex.lifecycle_problems(seen, c)
         problems += p

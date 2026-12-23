@@ -35,8 +35,8 @@ import time
 
 import pytest
 
-from support import executive as ex
 from support import cc, faults, kafka, names, prompting, rf, simtime, ui
+from support import executive as ex
 from support import operator as op
 
 pytestmark = [pytest.mark.tc("TC-65"), pytest.mark.req("REQ-040", "REQ-042")]

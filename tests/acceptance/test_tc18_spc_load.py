@@ -70,8 +70,7 @@ def _bd107_alerts(seen: ex.Seen) -> list[str]:
     return [
         str(a.data)
         for a in seen.alerts("load-at-risk")
-        if "reported_schedule_version" in ex.refs(a)
-        or "uploaded but" in str(a.data.get("message"))
+        if "reported_schedule_version" in ex.refs(a) or "uploaded but" in str(a.data.get("message"))
     ]
 
 
