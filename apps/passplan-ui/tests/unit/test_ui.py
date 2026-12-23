@@ -13,12 +13,13 @@ import pytest
 from contracts import CloudEvent, events, format_time
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from passplan_ui.executive import NotFoundError
+from passplan_ui.executive import ExecutiveError, NotFoundError
 from passplan_ui.hub import Hub
 from passplan_ui.main import SERVICE, create_app
 from passplan_ui.store import UiStore
-from passplan_ui.updater import CLOCK_SETTLE_S, Updater
+from passplan_ui.updater import CLOCK_SETTLE_S, READS_AT_ONCE, Updater
 from passplan_ui.upstream import UpstreamError, problem_error
+from redis.exceptions import ConnectionError as RedisConnectionError
 from service_kit.fakes import FakeRedis
 from service_kit.testing import offline_settings
 from simclock import Anchor, ManualWallClock, SimClock
@@ -355,6 +356,91 @@ async def test_reads_run_beside_the_consumer_and_coalesce(rig: Rig) -> None:
     await rig.updater.settle()
     assert 1 <= reads <= 2
     assert "contact-C1" in rig.sent
+
+
+@pytest.mark.req("REQ-053")
+async def test_reads_coalesce_per_contact_and_stay_bounded(rig: Rig) -> None:
+    """Issue #40: a burst of events about many contacts starts at most one pending re-read
+    per contact, and at most READS_AT_ONCE of them read at once (each may hold a Redis
+    connection); the others wait their turn."""
+    await rig.updater.load()
+    ids = [f"C{n}" for n in range(20)]
+    for contact_id in ids:
+        rig.executive.add(contact(contact_id))
+    gate = asyncio.Event()
+    running = peak = 0
+    reads: dict[str, int] = {}
+    real = rig.executive.contact
+
+    async def slow(contact_id: str, *, user: Mapping[str, str] | None = None) -> dict[str, Any]:
+        nonlocal running, peak
+        reads[contact_id] = reads.get(contact_id, 0) + 1
+        running += 1
+        peak = max(peak, running)
+        try:
+            await gate.wait()
+            return await real(contact_id, user=user)
+        finally:
+            running -= 1
+
+    rig.executive.contact = slow  # type: ignore[method-assign]
+    for _ in range(5):
+        for contact_id in ids:
+            ref = {"scid": "SC-1", "contact_execution_id": f"ce-{contact_id}"}
+            ref["contact_id"] = contact_id
+            await asyncio.wait_for(rig.updater.handle(event(events.CONTACT_HOLD, ref), None), 0.1)
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert len(rig.updater._jobs) == len(ids)  # one job per contact, whatever the burst
+    assert running == peak == READS_AT_ONCE
+    gate.set()
+    await rig.updater.settle()
+    assert peak == READS_AT_ONCE
+    assert all(1 <= reads[contact_id] <= 2 for contact_id in ids)
+    assert rig.updater._jobs == {}
+    assert {f"contact-{contact_id}" for contact_id in ids} <= set(rig.sent)
+
+
+async def test_a_redis_error_in_a_read_is_logged_as_one(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issues #40 and #41: a Redis error is logged as a Redis error, and ``event.reason`` is
+    a code; the error's text is in ``details.reason``."""
+    await rig.updater.load()
+    rig.executive.add(contact("C1"))
+
+    async def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RedisConnectionError("No connection available.")
+
+    rig.store.put_contact = broken  # type: ignore[method-assign]
+    ref = {"scid": "SC-1", "contact_execution_id": "ce-C1", "contact_id": "C1"}
+    with caplog.at_level("WARNING"):
+        await rig.updater.handle(event(events.CONTACT_HOLD, ref), None)
+        await rig.updater.settle()
+    logged = [r for r in caplog.records if r.message.startswith("Event not applied")]
+    assert [r.message for r in logged] == ["Event not applied: Redis error"]
+    assert getattr(logged[0], "event.reason") == "redis-error"
+    assert logged[0].details == {"reason": "No connection available."}
+
+
+async def test_an_unanswered_read_logs_a_code_not_the_error_text(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue #41: ``event.reason`` is a short code; the upstream error text goes in
+    ``details.reason``."""
+    await rig.updater.load()
+
+    async def down(contact_id: str, *, user: Mapping[str, str] | None = None) -> dict[str, Any]:
+        raise ExecutiveError("passplan-executive answered 503: Service Unavailable")
+
+    rig.executive.contact = down  # type: ignore[method-assign]
+    ref = {"scid": "SC-1", "contact_execution_id": "ce-C1", "contact_id": "C1"}
+    with caplog.at_level("WARNING"):
+        await rig.updater.handle(event(events.CONTACT_HOLD, ref), None)
+        await rig.updater.settle()
+    logged = [r for r in caplog.records if r.message.startswith("Event not applied")]
+    assert [getattr(r, "event.reason") for r in logged] == ["executive-unavailable"]
+    assert logged[0].details["reason"].startswith("passplan-executive answered 503")
 
 
 async def test_progress_before_the_execute_reaches_the_ui(rig: Rig) -> None:

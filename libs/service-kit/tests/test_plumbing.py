@@ -12,11 +12,13 @@ from types import SimpleNamespace
 
 import pytest
 from contracts import ClockSet, CloudEvent, events
+from redis.asyncio import BlockingConnectionPool
 from service_kit import actions, kafka, redis_keys
 from service_kit.backoff import backoff_delays, retry_with_backoff
 from service_kit.clock import clock_follower
 from service_kit.loop_lag import watch_loop_lag
-from service_kit.settings import Settings
+from service_kit.redis_store import MAX_CONNECTIONS, POOL_TIMEOUT_S, RedisStore
+from service_kit.settings import RedisSettings, Settings
 from simclock import ManualWallClock, SimClock
 
 
@@ -274,3 +276,18 @@ async def test_loop_lag_is_logged_when_the_loop_was_blocked(
     assert len(lags) == 1
     assert lags[0].levelno == logging.WARNING
     assert getattr(lags[0], "event.duration") > 0.09e9
+
+
+async def test_redis_connections_come_from_a_bounded_blocking_pool() -> None:
+    """Issue #40: a burst of commands waits for a free connection instead of opening more
+    than MAX_CONNECTIONS (redis-py's default pool allows 100 and then fails)."""
+    store = RedisStore(RedisSettings(username="passplan-ui"), "passplan-ui")
+    try:
+        assert isinstance(store.pool, BlockingConnectionPool)
+        assert store.client.connection_pool is store.pool
+        assert store.pool.max_connections == MAX_CONNECTIONS == 20
+        assert store.pool.timeout == POOL_TIMEOUT_S
+        assert store.pool.connection_kwargs["client_name"] == "passplan-ui"
+        assert store.pool.connection_kwargs["retry_on_error"]
+    finally:
+        await store.stop()

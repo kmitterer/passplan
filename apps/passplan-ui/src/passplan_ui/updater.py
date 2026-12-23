@@ -56,6 +56,7 @@ from service_kit import actions
 from simclock import Anchor, SimClock
 
 from passplan_ui.executive import Executive, ExecutiveError, NotFoundError
+from passplan_ui.failures import failure
 from passplan_ui.hub import Hub
 from passplan_ui.store import UiStore
 
@@ -73,6 +74,9 @@ CONTACT_EVENTS = (
 TASK_EVENTS = (events.TASK_CANCEL, events.TASK_PROMPT, events.TASK_STALL, events.TASK_RECOVER)
 MODE_ACTIONS = ("passplan.pause", "passplan.resume", "dynamic-list-mode.set")
 SPACECRAFT_LIST = "spacecraft-list"
+READS_AT_ONCE = 4
+"""Re-reads from passplan-executive that run at once; the others wait their turn. Each holds
+at most one Redis connection, so this bounds the connections they use (issue #40)."""
 """The SSE name of the spacecraft index's rows."""
 LOAD_RETRY_S = 1.0
 CLOCK_SETTLE_S = 0.05
@@ -102,6 +106,7 @@ class Updater:
         self._task: asyncio.Task[None] | None = None
         self._jobs: dict[str, asyncio.Task[None]] = {}
         self._again: set[str] = set()
+        self._reads = asyncio.Semaphore(READS_AT_ONCE)
         self._handlers: dict[str, Callable[[CloudEvent], Awaitable[None]]] = {
             events.TASK_EXECUTE: self._on_execute,
             events.TASK_COMPLETE: self._on_task_complete,
@@ -146,11 +151,7 @@ class Updater:
             except (ExecutiveError, RedisError, OSError) as exc:
                 log.warning(
                     "State not loaded; trying again",
-                    extra={
-                        "event.action": actions.VIEW_NOT_LOADED,
-                        "event.outcome": "failure",
-                        "event.reason": str(exc),
-                    },
+                    extra={"event.action": actions.VIEW_NOT_LOADED, **failure(exc)},
                 )
                 await asyncio.sleep(LOAD_RETRY_S * (1 + random.random()))
 
@@ -192,8 +193,7 @@ class Updater:
                     "Event not applied: passplan-executive didn't answer",
                     extra={
                         "event.action": actions.VIEW_NOT_LOADED,
-                        "event.outcome": "failure",
-                        "event.reason": str(exc),
+                        **failure(exc),
                         "labels": {"cloudevent_type": event.type},
                     },
                 )
@@ -204,8 +204,12 @@ class Updater:
 
     def _later(self, key: str, read: Callable[[], Awaitable[None]]) -> None:
         """Run a re-read from passplan-executive beside the consumer, so that one slow
-        answer doesn't hold up the events behind it. Re-reads of the same thing coalesce:
-        one asked for while it runs runs once more afterwards (it reads the latest state)."""
+        answer doesn't hold up the events behind it.
+
+        Re-reads of the same thing coalesce: a key has at most one job, and the ones asked
+        for while it waits or runs make it run once more (it reads the latest state), so at
+        most one re-read per key is pending. At most :data:`READS_AT_ONCE` jobs read at once
+        (issue #40); the others wait without holding a connection."""
         if key in self._jobs:
             self._again.add(key)
             return
@@ -213,18 +217,20 @@ class Updater:
         async def run() -> None:
             try:
                 while True:
-                    self._again.discard(key)
-                    try:
-                        await read()
-                    except (ExecutiveError, RedisError, OSError) as exc:
-                        log.warning(
-                            "Event not applied: passplan-executive didn't answer",
-                            extra={
-                                "event.action": actions.VIEW_NOT_LOADED,
-                                "event.outcome": "failure",
-                                "event.reason": str(exc),
-                            },
-                        )
+                    async with self._reads:
+                        self._again.discard(key)
+                        try:
+                            await read()
+                        except RedisError as exc:
+                            log.warning(
+                                "Event not applied: Redis error",
+                                extra={"event.action": actions.VIEW_NOT_LOADED, **failure(exc)},
+                            )
+                        except (ExecutiveError, OSError) as exc:
+                            log.warning(
+                                "Event not applied: passplan-executive didn't answer",
+                                extra={"event.action": actions.VIEW_NOT_LOADED, **failure(exc)},
+                            )
                     if key not in self._again:
                         return
             finally:

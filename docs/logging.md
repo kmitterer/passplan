@@ -143,7 +143,7 @@ A new field is added here first. IDs are strings in every application, including
 | `approval-lapsed` | info | passplan-executive | At contact.stop, a dynamic activity's grant for that contact lapsed because the activity didn't run in it (BD-101) |
 | `contact-requested` | info | passplan-executive | `contact.request` published for an `spc-load` at risk (REQ-045), once per load |
 | `alert-raised` | warn | passplan-executive | New `event.reason` codes: `approval-missing` (a hazardous template activity reached its earliest start, or a hazardous dynamic activity its contact's contact.start, undecided), `load-at-risk` (critical), `contact-held-up` (BD-90) |
-| `contact-request-received` | warn | mission-planning | A `contact.request` arrived; the demo plans from its scenario files and adds no contact |
+| `contact-request-received` | warn | mission-planning | A `contact.request` arrived; the demo plans from its scenario files and adds no contact. `event.reason` `not-planned`; the request's own reason (free text) is in `details.reason`, its window in `details.window_start` and `details.window_end` |
 
 **409 reason codes.** A refused request answers `409 application/problem+json` with
 `type` `urn:passplan:problem:<code>`, `detail` `"<code>: <text>"` and `code` (design.md §4.9).
@@ -176,7 +176,14 @@ Lead for pause, resume, grant and deny), 404 `<kind>-not-found`, 422 for a bad b
 | `event.action` | Level | When |
 |---|---|---|
 | `state-loaded` | info | The UI's Redis cache was filled from passplan-executive's API at start-up |
-| `view-not-loaded` | warn | A screen couldn't be rendered (passplan-executive or Redis unreachable; the page says so), the start-up load failed (retried every 1 to 2 s), or an event couldn't be applied because passplan-executive didn't answer |
+| `view-not-loaded` | warn | A screen couldn't be rendered (passplan-executive or Redis unreachable; the page says so), the start-up load failed (retried every 1 to 2 s), or an event couldn't be applied because passplan-executive didn't answer or Redis failed (two messages: `Event not applied: passplan-executive didn't answer`, `Event not applied: Redis error`) |
+
+`event.reason` codes of passplan-ui (on `view-not-loaded` and `request-failed`), with the
+error's own text in `details.reason`: `redis-error` (Redis failed, or no pool connection
+came free within 5 s), `executive-unavailable` (passplan-executive didn't answer or answered
+with an error), `not-found`, `upstream-unavailable` (an application answered 5xx or didn't
+answer), `upstream-refused` (4xx), `connection-failed` and `answer-invalid` (an answer that
+couldn't be applied).
 
 Requests are logged as `request-handled` by the shared middleware; `/events` streams are
 logged once, when they end. Events the UI can't read are logged by the shared consumer as

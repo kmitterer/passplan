@@ -23,6 +23,7 @@ from fastapi.responses import Response
 from redis.exceptions import RedisError
 from service_kit import actions
 
+from passplan_ui.failures import failure
 from passplan_ui.updater import Updater
 from passplan_ui.upstream import Upstream, UpstreamError, quote
 from passplan_ui.views import ID, TEMPLATES, read_form, user_headers
@@ -119,8 +120,7 @@ async def _send(
                 "Operator request not sent",
                 extra={
                     "event.action": actions.REQUEST_FAILED,
-                    "event.outcome": "failure",
-                    "event.reason": exc.detail,
+                    **failure(exc),
                     "labels": {"operator_action": action},
                 },
             )
@@ -134,8 +134,7 @@ async def _send(
                 "Operator request's answer not applied",
                 extra={
                     "event.action": actions.VIEW_NOT_LOADED,
-                    "event.outcome": "failure",
-                    "event.reason": str(exc),
+                    **failure(exc),
                     "labels": {"operator_action": action},
                 },
             )
