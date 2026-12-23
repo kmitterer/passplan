@@ -20,7 +20,7 @@ import logging
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from contracts import (
@@ -273,6 +273,11 @@ def apply_schedule(ctx: Ctx, update: ContactScheduleUpdate) -> None:
             # Back in the schedule, or changed after its rejection: a new contact execution.
             _replace(ctx, existing, item, update.schedule_version)
             built += 1
+        elif existing.phase == "rejected":
+            # Unchanged and still rejected: in the latest schedule (BD-105).
+            existing.schedule_version = update.schedule_version
+            ctx.touch(existing)
+    built += recheck_overlap_rejections(ctx)
     reject_overlaps(ctx)
     log.info(
         "Schedule applied",
@@ -368,7 +373,7 @@ def _reject(
 ) -> None:
     contact.state = m.CONTACT.fire(contact.state, "ContactReject")[1]
     contact.reason = (
-        f"overlaps contact {overlapped.contact_id}"
+        f"{OVERLAP_REASON}{overlapped.contact_id}"
         if overlapped is not None
         else f"no template for contact type {contact.contact_type}"
     )
@@ -386,6 +391,56 @@ def _reject(
         refs["overlapped_contact_id"] = overlapped.contact_id
     code = "contact-rejected" if overlapped is not None else "template-missing"
     _alert(ctx, code, f"Contact {contact.contact_id} rejected: {contact.reason}", refs)
+
+
+OVERLAP_REASON = "overlaps contact "
+"""The start of the reason of a contact rejected for an overlap (BD-09)."""
+MIN_GAP = timedelta(0)
+"""REQ-009's minimum gap from one contact's LOS to the next one's AOS (a gap equal to it is
+accepted)."""
+
+
+def _overlap(a: ContactExecution, b: ContactExecution) -> bool:
+    """The later AOS minus the earlier LOS is less than the minimum gap (REQ-009)."""
+    first, second = sorted((a, b), key=lambda c: (c.aos, c.contact_id))
+    return second.aos - first.los < MIN_GAP
+
+
+def recheck_overlap_rejections(ctx: Ctx) -> int:
+    """BD-105 (RecheckOverlapRejection, REQ-009): a rejection for an overlap holds only while
+    the overlap does. Each contact rejected for an overlap, in the latest schedule, whose
+    contact.start is ahead and which no scheduled, active or complete contact of the
+    spacecraft overlaps (other rejected ones don't count) gets a new scheduled contact
+    execution; nothing is published for it. Run before :func:`reject_overlaps`, which
+    rejects the later of two restored contacts that overlap each other again. How many
+    came back."""
+    sc = ctx.sc
+    kept = [c for c in sc.contacts.values() if c.phase in ("scheduled", "active", "complete")]
+    back = [
+        c
+        for c in sc.contacts.values()
+        if c.phase == "rejected"
+        and (c.reason or "").startswith(OVERLAP_REASON)
+        and c.schedule_version == sc.schedule_version
+        and c.start_at > ctx.now
+        and not any(_overlap(c, k) for k in kept)
+    ]
+    for contact in sorted(back, key=lambda c: (c.aos, c.contact_id)):
+        item = ScheduledContact(
+            contact_id=contact.contact_id,
+            antenna=contact.antenna,
+            aos=contact.aos,
+            los=contact.los,
+            contact_type=contact.contact_type,
+        )
+        _replace(ctx, contact, item, contact.schedule_version)
+        _info(
+            "Contact accepted again: its overlap is gone",
+            actions.CONTACTS_BUILT,
+            {"scid": sc.scid, "contact_id": contact.contact_id},
+            reason="overlap-gone",
+        )
+    return len(back)
 
 
 def reject_overlaps(ctx: Ctx) -> None:
@@ -436,6 +491,7 @@ def apply_catalog(
             )
             _replace(ctx, contact, item, contact.schedule_version)
     if contact_type is not None:
+        recheck_overlap_rejections(ctx)
         reject_overlaps(ctx)
     if procedure_id is not None:
         for activity in ctx.sc.dynamic:

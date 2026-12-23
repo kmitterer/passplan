@@ -380,6 +380,111 @@ def test_an_overlapping_contact_is_rejected_and_one_at_los_accepted(
     assert [a.code for a in alerts] == ["contact-rejected"]
 
 
+# ---------------------------------------------------------------- overlap re-check (BD-105)
+
+
+def overlapped(sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]) -> ScheduledContact:
+    """Schedule 1: contact 1, and contact 2 rejected for overlapping it. Contact 2."""
+    first = contact(1, AOS)
+    second = contact(2, first.los - timedelta(minutes=1))
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id), schedule(first, second))
+    assert only_contact(sc, "C-101-0002").state == "rejected"
+    return second
+
+
+@pytest.mark.req("REQ-009")
+def test_a_contact_rejected_for_an_overlap_comes_back_when_the_overlap_is_gone(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    second = overlapped(sc, catalog, new_id)
+    old = only_contact(sc, "C-101-0002").contact_execution_id
+    fx = engine.Effects()
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id, fx), schedule(second, version=2))
+    back = only_contact(sc, "C-101-0002")
+    assert (back.state, back.schedule_version) == ("scheduled", 2)
+    assert back.contact_execution_id != old
+    assert back.activities  # built from the template
+    assert old in fx.deleted
+    assert fx.events == []  # nothing is published for the replacement
+
+
+@pytest.mark.req("REQ-009")
+def test_a_contact_that_still_overlaps_stays_rejected(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    second = overlapped(sc, catalog, new_id)
+    old = only_contact(sc, "C-101-0002").contact_execution_id
+    fx = engine.Effects()
+    engine.apply_schedule(
+        engine.Ctx(sc, catalog, T0, new_id, fx), schedule(contact(1, AOS), second, version=2)
+    )
+    still = only_contact(sc, "C-101-0002")
+    assert (still.contact_execution_id, still.state) == (old, "rejected")
+    assert still.schedule_version == 2  # in the latest schedule
+    assert old in fx.contacts
+    assert payloads(fx, events.CONTACT_REJECT) == []  # rejected once
+    assert only_contact(sc, "C-101-0001").state == "scheduled"  # never flipped
+
+
+@pytest.mark.req("REQ-009")
+def test_a_contact_whose_start_has_passed_stays_rejected(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    second = overlapped(sc, catalog, new_id)
+    old = only_contact(sc, "C-101-0002").contact_execution_id
+    late = second.aos - timedelta(minutes=2) + timedelta(seconds=1)  # after its contact.start
+    engine.apply_schedule(engine.Ctx(sc, catalog, late, new_id), schedule(second, version=2))
+    still = only_contact(sc, "C-101-0002")
+    assert (still.contact_execution_id, still.state) == (old, "rejected")
+
+
+@pytest.mark.req("REQ-009")
+def test_two_restored_contacts_that_overlap_leave_the_later_rejected_again(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    long = contact(1, AOS, minutes=30)
+    b = contact(2, AOS + timedelta(minutes=5))
+    c = contact(3, AOS + timedelta(minutes=10))
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id), schedule(long, b, c))
+    assert [only_contact(sc, f"C-101-000{n}").state for n in (2, 3)] == ["rejected"] * 2
+    fx = engine.Effects()
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id, fx), schedule(b, c, version=2))
+    assert only_contact(sc, "C-101-0002").state == "scheduled"
+    assert only_contact(sc, "C-101-0003").state == "rejected"
+    rejects = payloads(fx, events.CONTACT_REJECT)
+    assert [(r.contact_id, r.overlapped_contact_id) for r in rejects] == [
+        ("C-101-0003", "C-101-0002")
+    ]
+
+
+@pytest.mark.req("REQ-009")
+def test_a_contact_left_out_of_the_latest_schedule_is_not_restored(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    overlapped(sc, catalog, new_id)
+    old = only_contact(sc, "C-101-0002").contact_execution_id
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id), schedule(version=2))
+    assert only_contact(sc, "C-101-0002").contact_execution_id == old
+    assert only_contact(sc, "C-101-0002").state == "rejected"
+
+
+@pytest.mark.req("REQ-009")
+def test_a_catalog_change_rechecks_overlap_rejections(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    later = TemplateUpdate.model_validate(NOMINAL | {"contact_type": "later"})
+    catalog.templates["later"] = Template("later", 1, later)
+    first = contact(1, AOS)
+    second = contact(2, first.los - timedelta(minutes=1), contact_type="later")
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id), schedule(first, second))
+    assert only_contact(sc, "C-101-0002").state == "rejected"
+    catalog.templates["nominal"].retired = True  # contact 1 is rejected: template-missing
+    fx = engine.Effects()
+    engine.apply_catalog(engine.Ctx(sc, catalog, T0, new_id, fx), contact_type="nominal")
+    assert only_contact(sc, "C-101-0001").state == "rejected"
+    assert only_contact(sc, "C-101-0002").state == "scheduled"
+
+
 @pytest.mark.req("REQ-004")
 def test_a_contact_type_without_template_is_rejected_with_an_alert(
     sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
