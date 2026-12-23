@@ -20,8 +20,9 @@ passplan-executive is killed with SIGKILL and started again 20 s (real) later. D
 - one `task.execute` each for A's and B's `run` and C's `ask`, before the kill: each running
   task is matched to its execution (REQ-062); no second `contact.start` for A, B or C;
 - the prompt is still open: the operator's `cancel` answer is accepted (200);
-- D: one `contact.start`, after the restart (its time passed meanwhile); `early` starts once,
-  late, and passes.
+- D: one `contact.start`, after the container is started again (its time passed meanwhile;
+  the executive applies it during start-up, before its first ready /readyz); `early` starts
+  once, late, and passes.
 
 About 2 minutes real.
 """
@@ -85,6 +86,10 @@ def test_tc44_executive_killed_mid_contact_carries_on_as_it_was(
             compose.kill(names.EXECUTIVE, "SIGKILL")
             killed = simtime.now()
             time.sleep(DOWN_REAL_S)
+            # D's contact.start is checked against this, not the first ready /readyz: the
+            # executive applies contact times that passed while it was down during start-up,
+            # up to about 2 s before its first ready check.
+            restarted = simtime.now()
             compose.start(names.EXECUTIVE)
             statuses = web.wait_until_ready([names.EXECUTIVE], timeout=config.RECOVERY_S)
             assert web.all_ready(statuses), f"passplan-executive not ready again: {statuses}"
@@ -113,7 +118,7 @@ def test_tc44_executive_killed_mid_contact_carries_on_as_it_was(
         starts = seen[d.scid].of(names.CONTACT_START, contact_id=d.contact_id)
         if len(starts) != 1:
             problems.append(f"D: {len(starts)} contact.start, expected one")
-        elif ex.at(starts[0]) < back - timedelta(seconds=ex.TOL_S):
+        elif ex.at(starts[0]) < restarted - timedelta(seconds=ex.TOL_S):
             problems.append(f"D: contact.start at {ex.at(starts[0])}, while the executive was down")
         early = seen[d.scid].of(names.TASK_EXECUTE, activity_id="early")
         if len(early) != 1:

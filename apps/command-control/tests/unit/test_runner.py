@@ -140,12 +140,15 @@ class Harness:
             TaskCancel(scid=SCID, task_id="t-1", execution_id=execution_id, reason=reason),
         )
 
-    async def run_for(self, seconds: float, tick: float = 0.25) -> None:
-        """Let ``seconds`` of simulated (and fake real) time pass in small ticks."""
+    async def run_for(self, seconds: float, tick: float = 0.25, frames: bool = False) -> None:
+        """Let ``seconds`` of fake real time pass in small ticks; with ``frames``, an empty
+        frame arrives at each tick (the SCID's frames are flowing)."""
         elapsed = 0.0
         while elapsed < seconds:
             self.wall.advance(tick)
             elapsed += tick
+            if frames:
+                self.frame()
             await settle()
 
     def frame(self, acks: list[CommandAck] | None = None, **values: Any) -> None:
@@ -1591,7 +1594,8 @@ async def test_a_frame_sampled_before_the_deadline_that_arrives_after_it_still_v
     await h.execute("p")
     await until(lambda: len(h.recorder.of_type(events.TASK_BEGIN)) == 1)
     sampled = h.clock.now() + timedelta(seconds=9.5)
-    await h.run_for(10.25)
+    await h.run_for(9.75, frames=True)
+    await h.run_for(0.5)  # past the deadline; the last frame arrived 0.5 s ago
     assert h.finishes() == []  # waiting for the frames in flight
     h.runner.on_frame(SCID, sampled, {"x": 1}, [])
     await until(lambda: len(h.finishes()) == 1)
@@ -1604,7 +1608,8 @@ async def test_a_frame_sampled_after_the_deadline_ends_the_wait_without_verifyin
     h.runner.frame_grace_real_s = 5.0
     await h.execute("p")
     await until(lambda: len(h.recorder.of_type(events.TASK_BEGIN)) == 1)
-    await h.run_for(10.25)
+    await h.run_for(9.75, frames=True)
+    await h.run_for(0.5)
     assert h.finishes() == []
     h.frame(x=1)  # sampled after the deadline: it doesn't count, and nothing is in flight
     await until(lambda: len(h.finishes()) == 1)
@@ -1617,7 +1622,8 @@ async def test_without_frames_the_wait_fails_once_the_grace_has_passed() -> None
     h.runner.frame_grace_real_s = 0.05
     await h.execute("p")
     await until(lambda: len(h.recorder.of_type(events.TASK_BEGIN)) == 1)
-    await h.run_for(10.25)
+    await h.run_for(9.75, frames=True)
+    await h.run_for(0.5)
     await until(lambda: len(h.finishes()) == 1)
     assert h.finish().message == "condition not met within 10 s"
     await h.stop()
@@ -1629,10 +1635,87 @@ async def test_an_ack_in_a_frame_sampled_before_the_deadline_still_verifies_the_
     await h.execute("p")
     await until(lambda: len(h.uplinked()) == 1)
     sampled = h.clock.now() + timedelta(seconds=29.9)
-    await h.run_for(30.25)
+    await h.run_for(29.75, frames=True)
+    await h.run_for(0.5)
     assert h.finishes() == []
     command_id = h.uplinked()[-1].command_id
     h.runner.on_frame(SCID, sampled, {}, [CommandAck(command_id=command_id, result="accepted")])
     await until(lambda: len(h.finishes()) == 1)
     assert h.finish().result == "pass"
+    await h.stop()
+
+
+# D-45 (#52): no grace when the SCID's frames aren't flowing; at most 1.5 s simulated.
+
+
+async def test_no_frame_grace_for_a_scid_whose_frames_never_came() -> None:
+    h = await started({})
+    h.runner.frame_grace_real_s = 5.0
+    assert h.runner.frame_grace_s(SCID) == 0.0
+    await h.stop()
+
+
+async def test_no_frame_grace_once_the_frames_stopped_for_more_than_a_second() -> None:
+    h = await started({})
+    h.runner.frame_grace_real_s = 5.0
+    h.frame()
+    h.wall.advance(1.0)
+    assert h.runner.frame_grace_s(SCID) == 1.5  # still flowing, capped at 1.5 s simulated
+    h.wall.advance(0.25)
+    assert h.runner.frame_grace_s(SCID) == 0.0
+    assert h.runner.frame_grace_s("SC-OTHER") == 0.0  # per SCID
+    await h.stop()
+
+
+async def test_the_frame_grace_is_the_real_limit_when_that_is_shorter() -> None:
+    h = await started({})
+    h.runner.frame_grace_real_s = 0.3
+    h.frame()
+    assert h.runner.frame_grace_s(SCID) == 0.3  # 1x: 1.5 s simulated is 1.5 s real
+    await h.stop()
+
+
+async def test_at_10x_the_frame_grace_is_capped_at_1_5_s_simulated() -> None:
+    h = await started({})
+    h.runner.frame_grace_real_s = 0.3
+    h.clock.set_anchor(h.clock.anchor.reanchor(h.wall.now(), speed=10))  # type: ignore[union-attr]
+    h.frame()
+    assert h.runner.frame_grace_s(SCID) == pytest.approx(0.15)
+    await h.stop()
+
+
+async def test_a_wait_without_frames_fails_at_its_deadline_without_a_grace() -> None:
+    h = await started({"p": script("await ctx.wait_for('x == 1', 10)")})
+    h.runner.frame_grace_real_s = 5.0
+    await h.execute("p")
+    await until(lambda: len(h.recorder.of_type(events.TASK_BEGIN)) == 1)
+    await h.run_for(10.25)  # no frames: the transmitter is off
+    await until(lambda: len(h.finishes()) == 1, seconds=1)
+    assert h.finish().message == "condition not met within 10 s"
+    await h.stop()
+
+
+async def test_a_send_without_frames_is_not_verified_at_its_timeout_without_a_grace() -> None:
+    h = await started({"p": script("await ctx.send('NOOP')")})
+    h.runner.frame_grace_real_s = 5.0
+    await h.execute("p")
+    await until(lambda: len(h.uplinked()) == 1)
+    await h.run_for(30.25)
+    await until(lambda: len(h.finishes()) == 1, seconds=1)
+    assert h.finish().result == "fail"
+    await h.stop()
+
+
+async def test_at_10x_a_wait_with_frames_in_flight_ends_within_1_5_s_simulated() -> None:
+    h = await started({"p": script("await ctx.wait_for('x == 1', 10)")})
+    h.runner.frame_grace_real_s = 5.0
+    h.clock.set_anchor(h.clock.anchor.reanchor(h.wall.now(), speed=10))  # type: ignore[union-attr]
+    await h.execute("p")
+    await until(lambda: len(h.recorder.of_type(events.TASK_BEGIN)) == 1)
+    await h.run_for(0.75, frames=True)  # 7.5 s simulated
+    await h.run_for(0.5)  # past the deadline; the frames are still flowing
+    began = asyncio.get_running_loop().time()
+    await until(lambda: len(h.finishes()) == 1, seconds=2)
+    assert asyncio.get_running_loop().time() - began < 1.0  # 0.15 s real, not 5 s
+    assert h.finish().message == "condition not met within 10 s"
     await h.stop()

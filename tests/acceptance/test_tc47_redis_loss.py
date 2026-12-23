@@ -124,13 +124,13 @@ def test_tc47_redis_emptied_while_executive_and_ui_are_stopped(
         with hardening.running_again(*STOPPED):
             for app in STOPPED:
                 compose.stop(app)
-            keys = [k.name for k in hardening.redis_keys()]
+            # Names only (one SCAN each): the clock runs on at 10x meanwhile, and listing
+            # each key's type and PTTL takes minutes on a stack with thousands of keys.
             for app in STOPPED:
-                mine = [k for k in keys if k.startswith(f"{app}:")]
+                mine = hardening.key_names(f"{app}:")
                 report.append(f"TC-47 deleting {len(mine)} keys of {app}")
                 hardening.as_app(app, keys=mine)
-            prefixes = tuple(f"{app}:" for app in STOPPED)
-            left = [k.name for k in hardening.redis_keys() if k.name.startswith(prefixes)]
+            left = [k for app in STOPPED for k in hardening.key_names(f"{app}:")]
             assert not left, f"{len(left)} keys of the stopped applications are still there"
             for app in STOPPED:
                 compose.start(app)
@@ -144,7 +144,7 @@ def test_tc47_redis_emptied_while_executive_and_ui_are_stopped(
         if not _forecast_has(se.scid, e.contact_id, listed):
             problems.append("after: E's forecast lost the listed activity")
         problems += _ui_until_ok(ui_args, "after")
-        rebuilt = {k.name for k in hardening.redis_keys()}
+        rebuilt = {k for app in STOPPED for k in hardening.key_names(f"{app}:")}
         for app in STOPPED:
             if f"{app}:contacts:active" not in rebuilt:
                 problems.append(f"after: {app} has not rebuilt {app}:contacts:active")
