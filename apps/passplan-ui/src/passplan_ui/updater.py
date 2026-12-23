@@ -88,8 +88,14 @@ READS_AT_ONCE = 4
 """Re-reads from passplan-executive that run at once; the others wait their turn. Each holds
 at most one Redis connection, so this bounds the connections they use (issue #40)."""
 STATUSES = "statuses"
-"""The re-read key of every spacecraft's status: one ``GET /v1/spacecraft`` serves all the
-events that asked for it meanwhile (#45)."""
+"""The re-read key of every spacecraft's status after a pause, resume or DynamicListMode
+change: one ``GET /v1/spacecraft`` serves all the events that asked for it meanwhile."""
+PACED_STATUSES = "statuses-paced"
+"""The re-read key of every status after a schedule or forecast, which changes one
+spacecraft's schedule version; only ``GET /v1/spacecraft`` lists it, so these re-reads start
+at most every :data:`STATUSES_EVERY_S` and their cost doesn't grow with the event rate (#45)."""
+STATUSES_EVERY_S = 0.5
+"""Real seconds between the starts of two paced status re-reads (REQ-053 allows 1 s)."""
 LAG_WARN_S = 1.0
 """An event applied more than this (real seconds) after it reached Kafka is logged as
 ``apply-lagging`` (#45)."""
@@ -124,6 +130,9 @@ class Updater:
         self._jobs: dict[str, asyncio.Task[None]] = {}
         self._again: set[str] = set()
         self._reads = asyncio.Semaphore(READS_AT_ONCE)
+        self.statuses_every_s = STATUSES_EVERY_S
+        self._started: dict[str, float] = {}
+        """When each paced re-read key last started (the event loop's time)."""
         self._asked: dict[str, float] = {}
         """The earliest arrival of the events waiting for each re-read key."""
         self._loaded_at = 0.0
@@ -275,14 +284,15 @@ class Updater:
 
     # ------------------------------------------------------------------------ re-reads
 
-    def _later(self, key: str, read: Callable[[], Awaitable[None]]) -> None:
+    def _later(self, key: str, read: Callable[[], Awaitable[None]], *, every: float = 0.0) -> None:
         """Run a re-read from passplan-executive beside the consumer, so that one slow
         answer doesn't hold up the events behind it.
 
         Re-reads of the same thing coalesce: a key has at most one job, and the ones asked
         for while it waits or runs make it run once more (it reads the latest state), so at
         most one re-read per key is pending. At most :data:`READS_AT_ONCE` jobs read at once
-        (issue #40); the others wait without holding a connection."""
+        (issue #40); the others wait without holding a connection. A key with ``every``
+        starts at most once per that many real seconds; it waits without a slot (#45)."""
         arrived = _ARRIVED.get()
         if arrived is not None:
             self._asked[key] = min(self._asked.get(key, arrived), arrived)
@@ -292,7 +302,13 @@ class Updater:
 
         async def run() -> None:
             try:
+                loop = asyncio.get_running_loop()
                 while True:
+                    if every > 0:
+                        wait = self._started.get(key, -math.inf) + every - loop.time()
+                        if wait > 0:
+                            await asyncio.sleep(wait)
+                        self._started[key] = loop.time()
                     async with self._reads:
                         self._again.discard(key)
                         asked = self._asked.pop(key, None)
@@ -358,7 +374,7 @@ class Updater:
         """Read the spacecraft's upcoming contacts and status again."""
         await self.store.put_upcoming(scid, await self.executive.contacts(scid=scid))
         self.hub.send("upcoming")
-        self._later(STATUSES, self._refresh_statuses)
+        self._later(PACED_STATUSES, self._refresh_statuses, every=self.statuses_every_s)
 
     async def apply_statuses(self, views: list[dict[str, Any]]) -> None:
         """Store spacecraft statuses as ``GET /v1/spacecraft`` lists them and tell the
