@@ -463,7 +463,8 @@ package PassPlanRequirements {
              * projected into its dynamic window marked distinctly from template activities,
              * and the current dynamic list allocated to each spacecraft (BD-39).
              * The UI lists upcoming contacts from the contact schedule and reads the
-             * forecast only when an Operator opens a contact (BD-75, BD-76). */
+             * forecast only when an Operator opens a contact (BD-75, BD-76), or for the
+             * contacts the contact timeline shows (REQ-066, BD-112). */
         @ConopsTrace { refs = "CAP-10"; }
     }
 
@@ -515,6 +516,31 @@ package PassPlanRequirements {
              * The UI shall show predictions visibly differently from as-run results
              * (BD-76). */
         @ConopsTrace { refs = ("CAP-10", "CAP-11"); }
+    }
+
+    requirement <'REQ-066'> contactTimeline : ServiceRequirement {
+        doc /* The UI shall offer a contact timeline, "Active (beta)", for shared
+             * situational awareness on a wall display (BD-112). It lists, in one table
+             * grouped as completed, active and upcoming, each group in AOS order, the
+             * contacts in a window around now: by default those that ended
+             * in the last hour and those whose AOS is in the next hour, either side
+             * settable in hours or in number of contacts. Every active contact is shown
+             * whatever the window; the window limits only the completed and upcoming
+             * contacts. A contact keeps its row from scheduled through active to complete,
+             * so rows don't appear and vanish as contacts start and end; a line below the
+             * active contacts marks now. Each row shows the spacecraft,
+             * contact, antenna, AOS and LOS; a state (scheduled, active, paused or
+             * complete); the number of activities run or running out of those planned
+             * (k/N); its activities as marks on a time track of the contact window, at
+             * their actual times where they ran and their forecast times otherwise,
+             * marked forecast, running, pass, fail or not run; the running activity's
+             * procedure and step (k/N); and once complete its result, with the reason
+             * when it is not pass. A fail, cancelled or skipped result and a failed
+             * activity are told apart by shape as well as colour. In v1 a held contact
+             * and an active contact of a paused spacecraft both show paused (#55). The
+             * timeline updates from the same events as the other views (REQ-053) and
+             * offers no operator actions. */
+        @ConopsTrace { refs = "CAP-10"; }
     }
 
     // ---------------- Recording and state (CAP-11) ----------------

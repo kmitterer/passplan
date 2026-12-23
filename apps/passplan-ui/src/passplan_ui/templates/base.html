@@ -8,11 +8,12 @@
 <script src="/static/htmx.min.js"></script>
 <script src="/static/sse.js"></script>
 </head>
-<body hx-ext="sse" sse-connect="/events">
+<body hx-ext="sse" sse-connect="/events"{% block body_attrs %}{% endblock %}>
 <header id="header">
   <div class="brand">passplan</div>
   <nav id="nav">
     <a href="/"{% if path == "/" %} class="current"{% endif %}>Active</a>
+    <a href="/active-beta"{% if path == "/active-beta" %} class="current"{% endif %}>Active <sup>beta</sup></a>
     <a href="/upcoming"{% if path.startswith("/upcoming") %} class="current"{% endif %}>Upcoming</a>
     <a href="/spacecraft"{% if path.startswith("/spacecraft") %} class="current"{% endif %}>Spacecraft</a>
     <a href="/history"{% if path.startswith("/history") %} class="current"{% endif %}>History</a>
@@ -33,13 +34,16 @@
   </form>
 </header>
 <main>
+{% block action_bar %}
 <section id="action-bar" class="action-bar">
   <label for="action-reason">Reason</label>
   <input id="action-reason" name="reason" maxlength="{{ reason_max }}" placeholder="optional, sent with every request">
   <div id="action-status" class="action-status" aria-live="polite"></div>
 </section>
+{% endblock %}
 {% block main %}{% endblock %}
 </main>
 <script src="/static/app.js"></script>
+{% block scripts %}{% endblock %}
 </body>
 </html>

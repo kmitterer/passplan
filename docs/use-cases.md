@@ -119,7 +119,7 @@ flowchart LR
 - **UC-09 Pause and resume.** Pause passplan for a selection of spacecraft (no task starts for them), then resume cleanly (BD-44).
 - **UC-10 Apply schedule change.** Update, keep or cancel contact executions when a revised schedule arrives; active ones finish under the old schedule.
 - **UC-11 Handle missed or short contact.** Keep to the scheduled times when the link doesn't come up or drops early; record task failures and ground AOS/LOS; grade the contact fail.
-- **UC-12 Provide situational awareness.** Serve the passplan to the operator UI: upcoming, active and as-executed contact executions.
+- **UC-12 Provide situational awareness.** Serve the passplan to the operator UI: upcoming, active and as-executed contact executions, and the contact timeline that shows them together around now (REQ-066).
 - **UC-13 Track catalog changes.** Keep a copy of the procedure and template catalog and re-validate affected contact executions when it changes.
 - **UC-14 Run demo scenario.** Bring up the whole demo with Docker Compose and run a scenario on the simulated clock, with scripted faults.
 - **UC-15 Respond to prompt.** Publish a procedure's prompt and apply the response (retry or cancel) from an operator; the contact's task sequence waits meanwhile.

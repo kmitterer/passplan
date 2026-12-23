@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Active (beta){% endblock %}
+{% block body_attrs %} class="timeline-page"{% endblock %}
+{% block action_bar %}{% endblock %}
+{% block main %}
+<form id="timeline-window" class="timeline-window" method="get" action="/active-beta">
+  <h1>Contacts <span class="beta">beta</span></h1>
+  <label>Before now <input id="tl-before" name="before" type="number" min="0" max="50" value="{{ window.before }}"></label>
+  <select id="tl-before-unit" name="before_unit" aria-label="Before now, in">
+    <option value="h"{% if window.before_unit == "h" %} selected{% endif %}>hours</option>
+    <option value="n"{% if window.before_unit == "n" %} selected{% endif %}>contacts</option>
+  </select>
+  <label>After now <input id="tl-after" name="after" type="number" min="0" max="50" value="{{ window.after }}"></label>
+  <select id="tl-after-unit" name="after_unit" aria-label="After now, in">
+    <option value="h"{% if window.after_unit == "h" %} selected{% endif %}>hours</option>
+    <option value="n"{% if window.after_unit == "n" %} selected{% endif %}>contacts</option>
+  </select>
+  <button type="submit">Apply</button>
+  <label class="follow"><input id="tl-follow" type="checkbox" checked> Keep now in view</label>
+</form>
+<section id="timeline" hx-get="/fragments/timeline{% if query %}?{{ query }}{% endif %}" hx-trigger="sse:timeline throttle:1s, every 5s" hx-swap="innerHTML">
+{% include "_timeline.html" %}
+</section>
+<p class="legend" id="timeline-legend">
+  <span><i class="mark forecast"></i> forecast</span>
+  <span><i class="mark running"></i> running</span>
+  <span><i class="mark pass"></i> passed</span>
+  <span><i class="mark fail"></i> failed</span>
+  <span><i class="mark notrun"></i> not run</span>
+  <span><span class="pill paused">paused</span> held contact or paused spacecraft</span>
+  <span>status: <span class="res pass">pass</span> · <span class="resbox fail">fail</span> · <span class="resbox cancelled">cancelled</span> · <span class="resbox skipped">skipped</span></span>
+</p>
+{% endblock %}
+{% block scripts %}<script src="/static/timeline.js"></script>{% endblock %}

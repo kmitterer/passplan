@@ -1,0 +1,14 @@
+{%- if r.group == "past" -%}
+  {%- if r.result == "pass" -%}<span class="res pass">pass</span>
+  {%- else -%}<span class="resbox {{ r.result }}"><span class="res {{ r.result }}">{% if r.result == "fail" %}<span class="xmark" aria-hidden="true">✕</span> {% endif %}{{ r.result }}</span>{% if r.reason %}<span class="note">: {{ r.reason }}</span>{% endif %}</span>
+  {%- endif -%}
+{%- elif r.group == "upcoming" -%}
+  {%- if r.label == "rejected" -%}<span class="note">rejected{% if r.reason %}: {{ r.reason }}{% endif %}</span>
+  {%- else -%}<span class="note">AOS in <span class="countdown-to" data-to="{{ r.aos | t }}"></span></span>{%- endif -%}
+{%- elif r.running -%}
+  <span class="proc">{{ r.running.procedure }}</span>{% if r.running.steps %} <span class="step">{{ r.running.step or 0 }}/{{ r.running.steps }}</span>{% endif %}{% if r.label == "paused" %} <span class="note">(paused)</span>{% endif %}
+{%- elif r.next -%}
+  <span class="note">{% if r.label == "paused" %}paused; {% endif %}next: <span class="proc">{{ r.next.procedure }}</span></span>
+{%- else -%}
+  <span class="note">{% if r.known %}all activities done; {% endif %}LOS in <span class="countdown-to" data-to="{{ r.los | t }}"></span></span>
+{%- endif -%}

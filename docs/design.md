@@ -1109,9 +1109,31 @@ by version with their SHA-256 in a comment, from the projects' official releases
 - **History** (`/history?scid=`): completed contacts newest first with grade; opening one
   shows every task's result and reason (REQ-052). passplan-executive keeps completed contacts
   for 7 simulated days and then deletes them.
+- **Active (beta)** (`/active-beta?before=&before_unit=h|n&after=&after_unit=h|n`, default
+  1 h either side; REQ-066, BD-112): the contact timeline, dark, for a wall display. One
+  table `#timeline-table`: completed contacts, then the active ones (all of them,
+  whatever the window), then a now line (`#timeline-now`), then the upcoming ones, each
+  group in AOS order; a contact keeps its row
+  (`#tl-{contact_id}`, with `data-group` `past|active|upcoming`, `data-state`,
+  `data-result`, `data-ran`, `data-total`) from scheduled to complete; its last cell,
+  `td.status`, holds the contact status, and a step reads `step k/N`. Columns: SCID, contact, antenna, AOS, LOS,
+  state (`scheduled`, `active`, `paused`, `complete`, `rejected`), procedures run or
+  running / planned (k/N), a track of the contact window with one mark per activity
+  (`i.mark` with `data-state` `forecast|running|pass|fail|notrun` and `data-procedure`;
+  a failure is a cross, not only red) and the contact status (`pass`; otherwise the result
+  in a box with its reason, e.g. "health-check failed at step 3/4"; the running procedure
+  and step; or the next procedure). Held and paused both show `paused` until issue #55
+  settles them. No buttons. The window is read with one `GET /v1/contacts?from=&to=`; an
+  active or completed contact's detail comes from the cache (passplan-executive on a miss,
+  cached if finished); the forecast of each spacecraft with an upcoming or active row is
+  read while the view is open and cached for 5 min (BD-112 amends BD-75 here). The table is
+  the fragment `/fragments/timeline`, reloaded on the SSE event `timeline` (throttled to
+  1 s) and every 5 s; `static/timeline.js` moves the now marks and keeps the now line in
+  view. Active (`/`) stays the start page.
 - **Live updates** (REQ-053, within 1 s real): passplan-ui's consumers update Redis
   ([redis-keys.md §4](redis-keys.md)) and send an SSE event named after the fragment that
-  changed (`contact-{contact_id}`, `contacts-active`, `alerts`, `clock`). The page's HTMX
+  changed (`contact-{contact_id}`, `contacts-active`, `alerts`, `clock`; and `timeline`
+  whenever a contact, the upcoming list, a forecast or a spacecraft changes). The page's HTMX
   elements reload that fragment on the event. A browser that reconnects reloads the page.
 - **Loading.** On start, and on a cache miss, passplan-ui reads passplan-executive's API and
   then follows events. Pages render from Redis.

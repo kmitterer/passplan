@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>passplan: Active (beta) sketch</title>
+<style>
+/* Same palette and type as passplan-ui's app.css. */
+:root {
+  --ink: #1b1f24; --muted: #5b6470; --line: #c9ced6; --panel: #ffffff; --page: #f3f4f6;
+  --accent: #1f5fbf; --pass: #1d7a3a; --fail: #b3261e; --warn: #a15c00;
+  --forecast: #b8bec7; --running: #1f6fe0; --paused: #6b4fa8; --cancelled: #7a8088;
+  --active-row: #e8f1ff; --now: #1f5fbf;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 18px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--page); }
+header#header { display: flex; flex-wrap: wrap; align-items: center; gap: 1.2rem; padding: 0.6rem 1.2rem; background: #17324d; color: #fff; }
+#top { position: sticky; top: 0; z-index: 5; }
+#controls { background: var(--page); padding: 0.5rem 1.2rem 0.3rem; border-bottom: 1px solid var(--line); }
+header a { color: #fff; }
+.brand { font-weight: 700; font-size: 1.3rem; }
+nav a { margin-right: 1rem; text-decoration: none; padding: 0.2rem 0.4rem; border-radius: 4px; }
+nav a.current { background: rgba(255,255,255,0.2); }
+.beta { font-size: 0.7rem; vertical-align: super; color: #ffd479; margin-left: 0.15rem; }
+.clock { font-family: ui-monospace, Consolas, monospace; font-size: 1.2rem; }
+.clock .speed { margin-left: 0.5rem; color: #ffd479; }
+.counts span { margin-right: 0.8rem; }
+main { padding: 1rem 1.2rem 40vh; }
+h1 { margin: 0.2rem 0 0.6rem; font-size: 1.6rem; display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; }
+h1 .summary { font-size: 1rem; font-weight: 400; color: var(--muted); }
+
+.sketchbar { background: #ffd54f; color: #1b1f24; border: 2px solid var(--warn); border-radius: 6px; padding: 0.4rem 0.8rem; margin-bottom: 0.5rem; display: flex; flex-wrap: wrap; gap: 0.6rem 1.4rem; align-items: center; font-size: 0.95rem; }
+.sketchbar b { color: #1b1f24; }
+.sketchbar label { white-space: nowrap; }
+.settings { display: flex; flex-wrap: wrap; gap: 0.6rem 1.4rem; align-items: center; margin: 0; font-size: 1rem; }
+.settings input[type=number] { width: 4rem; font-size: 1rem; }
+.settings select, .sketchbar select, .sketchbar button { font-size: 0.95rem; }
+
+table { width: 100%; border-collapse: collapse; background: var(--panel); }
+th, td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--line); vertical-align: middle; }
+th { color: var(--muted); font-weight: 600; position: sticky; top: var(--top-h, 9rem); background: var(--panel); z-index: 2; }
+td.mono, .mono { font-family: ui-monospace, Consolas, monospace; }
+a.cid { color: var(--accent); }
+tr.row { transition: background 0.6s, opacity 0.6s; }
+tr.row.past { color: var(--muted); }
+tr.row.past a.cid { color: #6a83b0; }
+tr.row.active { background: var(--active-row); box-shadow: inset 6px 0 0 var(--running); font-weight: 600; }
+tr.row.active.paused { box-shadow: inset 6px 0 0 var(--warn); background: #fff3e0; }
+
+.res.skipped { color: var(--muted); }
+.resbox { display: inline-block; border: 2px solid; border-radius: 4px; padding: 0 0.4rem; }
+.resbox.fail { border-color: var(--fail); }
+.resbox.cancelled { border-color: var(--warn); }
+.resbox.skipped { border-color: var(--muted); }
+tr.row.entering { opacity: 0; }
+tr.nowline td { padding: 0; border-bottom: none; }
+tr.nowline .bar { position: relative; height: 0; border-top: 3px solid var(--now); margin: 0.35rem 0; }
+tr.nowline .tag { position: absolute; left: 0; top: -0.85rem; background: var(--now); color: #fff; font: 700 0.85rem ui-monospace, Consolas, monospace; padding: 0.05rem 0.5rem; border-radius: 3px; }
+
+.pill { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.05rem 0.55rem; border-radius: 999px; font-size: 0.85rem; font-weight: 700; letter-spacing: 0.02em; border: 2px solid transparent; white-space: nowrap; }
+.pill.scheduled { color: var(--muted); border-color: var(--line); font-weight: 600; }
+.pill.active { background: var(--running); color: #fff; }
+.pill.active::before { content: ""; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: #fff; animation: pulse 1.2s infinite; }
+.pill.held { background: var(--warn); color: #fff; }
+.pill.paused { background: var(--warn); color: #fff; }
+.pill.complete { color: var(--muted); border-color: var(--line); font-weight: 600; }
+.res { font-weight: 400; }
+.res.pass { color: var(--pass); }
+.res.fail { color: var(--fail); }
+.res.cancelled { color: var(--warn); }
+.pill.pass { color: var(--pass); border-color: var(--pass); }
+.pill.fail { background: var(--fail); color: #fff; }
+.pill.cancelled { color: var(--cancelled); border-color: var(--cancelled); text-decoration: line-through; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }
+
+.dots { display: inline-flex; gap: 0.3rem; align-items: center; }
+.dot { width: 0.95rem; height: 0.95rem; border-radius: 50%; background: var(--forecast); display: inline-block; flex: none; }
+.dot.running { background: var(--running); box-shadow: 0 0 0 3px rgba(31,111,224,0.3); animation: pulse 1.2s infinite; }
+.dot.pass { background: var(--pass); }
+.dot.fail { background: transparent; border-radius: 0; position: relative; }
+.dot.fail::before { content: "✕"; position: absolute; inset: -0.2rem; display: flex; align-items: center; justify-content: center; color: var(--fail); font-size: 1.25rem; font-weight: 900; line-height: 1; -webkit-text-stroke: 1.5px var(--fail); }
+.xmark { font-weight: 700; }
+.dot.cancelled { background: transparent; border: 2px solid var(--cancelled); }
+.dot.frozen { background: var(--running); animation: none; box-shadow: 0 0 0 3px rgba(161,92,0,0.45); }
+.now-running .proc { font-family: ui-monospace, Consolas, monospace; }
+.now-running .step { font-family: ui-monospace, Consolas, monospace; font-weight: 700; margin-left: 0.4rem; }
+.now-running .note { color: var(--muted); font-weight: 400; }
+.now-running .bad { color: var(--fail); font-weight: 400; }
+
+/* Timeline style: one track per contact, dots placed at their forecast times. */
+.track { position: relative; height: 1.3rem; min-width: 16rem; }
+.track .span { position: absolute; top: 0.55rem; height: 0.2rem; background: var(--line); }
+.track .pass-window { position: absolute; top: 0.35rem; height: 0.6rem; background: rgba(31,95,191,0.12); border-left: 2px solid var(--accent); border-right: 2px solid var(--accent); }
+.track .dot { position: absolute; top: 0.18rem; margin-left: -0.475rem; }
+.track .cursor { position: absolute; top: -0.2rem; bottom: -0.2rem; width: 2px; background: var(--now); }
+.style-classic .col-track, .style-wall .col-track { display: none; }
+body.dark .track .pass-window { background: rgba(61,139,255,0.18); border-color: #3d8bff; }
+body.dark .track .cursor { background: #ffd479; }
+body.dark tr.nowline .bar { border-top-color: #ffd479; }
+body.dark tr.nowline .tag { background: #ffd479; color: #1b1f24; }
+.count { font-family: ui-monospace, Consolas, monospace; font-weight: 700; white-space: nowrap; }
+tr.row.active .count { color: var(--running); }
+tr.row.past .count.short { color: var(--warn); }
+.style-timeline .col-dots { display: none; }
+
+/* Wall style: dark, high contrast, larger, with countdowns. */
+body.dark { --ink: #e8edf3; --muted: #9aa6b4; --line: #34404e; --panel: #121a24; --page: #0b1118; --active-row: #13294a; --forecast: #4a5563; --pass: #2fb35a; --fail: #ff5a4f; --warn: #f0a030; --paused: #a68cf0; --cancelled: #8a929c; --running: #3d8bff; }
+body.style-wall { font-size: 22px; }
+body.dark a.cid { color: #8fb8ff; }
+body.dark tr.row.past a.cid { color: #6f8db8; }
+body.dark tr.row.active.paused { background: #3a2a10; }
+
+body.dark .sketchbar { background: #ffd54f; color: #1b1f24; }
+body.style-wall .dot { width: 1.15rem; height: 1.15rem; }
+.style-classic .col-countdown, .style-timeline .col-countdown { display: none; }
+td.nw, a.cid { white-space: nowrap; }
+body.dark .date { display: none; }
+.now-running { min-width: 14rem; }
+.countdown { white-space: nowrap; font-family: ui-monospace, Consolas, monospace; font-weight: 700; }
+
+.legend { margin-top: 0.8rem; display: flex; flex-wrap: wrap; gap: 0.4rem 1.4rem; align-items: center; font-size: 0.9rem; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 0.35rem; }
+.note-box { margin-top: 0.8rem; font-size: 0.9rem; color: var(--muted); max-width: 70rem; }
+</style>
+</head>
+<body class="style-timeline dark">
+<div id="top">
+<header id="header">
+  <span class="brand">passplan</span>
+  <nav>
+    <a href="#">Active</a><a href="#" class="current">Active<span class="beta">beta</span></a><a href="#">Upcoming</a><a href="#">Spacecraft</a><a href="#">History</a>
+  </nav>
+  <span class="clock"><span id="clock">----</span> UTC<span class="speed" id="speedlabel">10x</span></span>
+  <span class="counts"><span>Prompts 0</span><span id="alerts">Alerts 0</span></span>
+</header>
+<div id="controls">
+  <div class="sketchbar">
+    <b>SKETCH: pick a style here</b>
+    <label>Style
+      <select id="style">
+        <option value="timeline-dark" selected>D. Timeline, dark, with procedure count</option>
+        <option value="classic">A. Classic (like Upcoming)</option>
+        <option value="wall">B. Wall display (dark, countdowns)</option>
+        <option value="timeline">C. Timeline (dots on a time track)</option>
+      </select></label>
+    <label>Speed <select id="speed"><option>1</option><option selected>10</option><option>30</option></select>x</label>
+    <button id="pause">Pause</button>
+    <button id="reset">Restart</button>
+    <span>Contacts and procedures are a snapshot of the demo stack; the held, cancelled, failed and skipped contacts and the two spacecraft pauses are added to show those states.</span>
+  </div>
+  <form class="settings" onsubmit="return false">
+    <label>Before now <input type="number" id="before" min="0" step="1" value="1">
+      <select id="beforeUnit"><option value="h" selected>hours</option><option value="n">contacts</option></select></label>
+    <label>After now <input type="number" id="after" min="0" step="1" value="1">
+      <select id="afterUnit"><option value="h" selected>hours</option><option value="n">contacts</option></select></label>
+    <label><input type="checkbox" id="follow" checked> Keep "now" in view</label>
+  </form>
+</div>
+</div>
+<main>
+
+  <h1>Contacts <span class="summary" id="stylename"></span> <span class="summary" id="summary"></span></h1>
+
+  <table>
+    <thead><tr>
+      <th>SCID</th><th>Contact</th><th>Antenna</th><th>AOS</th><th>LOS</th>
+      <th class="col-countdown">In</th><th>State</th><th title="procedures run or running / procedures in the forecast">Procs</th>
+      <th class="col-dots">Procedures</th><th class="col-track">Timeline</th>
+      <th>Contact status</th>
+    </tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <div class="legend">
+    <span><i class="dot"></i> forecast</span>
+    <span><i class="dot running" style="animation:none"></i> running</span>
+    <span><i class="dot pass"></i> passed</span>
+    <span><i class="dot fail"></i> failed</span>
+    <span><i class="dot cancelled"></i> not run (cancelled)</span>
+    <span><span class="pill active">active</span></span>
+    <span><span class="pill paused">paused</span> held contact or paused spacecraft</span>
+
+    <span><span class="pill complete">complete</span></span>
+    <span>contact status: <span class="res pass">pass</span> · <span class="res fail">fail</span> · <span class="res cancelled">cancelled</span> · <span class="res skipped">skipped</span></span>
+  </div>
+  <p class="note-box">Rows never vanish while they are in the window: a contact moves from below the "now" line (scheduled), to on it (active, highlighted), to above it (completed, greyed), and leaves only when it falls out of the "before" window. Each dot is one activity of the contact's forecast, in forecast order; hover a dot for its procedure.</p>
+</main>
+
+<script>
+const DATA = {"now":"2027-01-04T03:25:57.885Z","steps":{"gep-check":2,"tx-on":2,"no-operation":1,"health-check":4,"tx-off":2,"archive-telemetry":2},"contacts":[{"scid":"106","id":"c-7046ca9fea20b77d","ant":"SVB-1","type":"nominal","aos":"2027-01-04T00:32:25.000Z","los":"2027-01-04T00:40:15.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.5},{"p":"tx-on","k":"template","s":30.0,"d":5.7},{"p":"no-operation","k":"template","s":35.8,"d":1},{"p":"health-check","k":"template","s":36.5,"d":7.9},{"p":"tx-off","k":"template","s":440.0,"d":3.6},{"p":"archive-telemetry","k":"template","s":470.0,"d":10.5}]},{"scid":"111","id":"c-409277bbb7cb6a90","ant":"SVB-2","type":"nominal","aos":"2027-01-04T00:40:44.000Z","los":"2027-01-04T00:50:33.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.5},{"p":"tx-on","k":"template","s":30.0,"d":5.6},{"p":"no-operation","k":"template","s":35.7,"d":1},{"p":"health-check","k":"template","s":36.3,"d":7.9},{"p":"tx-off","k":"template","s":559.0,"d":3.8},{"p":"archive-telemetry","k":"template","s":589.0,"d":10.6}]},{"scid":"105","id":"c-980a39a320380781","ant":"SVB-1","type":"nominal","aos":"2027-01-04T00:48:41.000Z","los":"2027-01-04T00:56:08.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.5},{"p":"tx-on","k":"template","s":30.0,"d":5.8},{"p":"no-operation","k":"template","s":35.8,"d":1},{"p":"health-check","k":"template","s":36.5,"d":9.1},{"p":"tx-off","k":"template","s":417.0,"d":3.5},{"p":"archive-telemetry","k":"template","s":447.0,"d":10.5}]},{"scid":"110","id":"c-b481e0fbb6264f7a","ant":"SVB-2","type":"nominal","aos":"2027-01-04T00:56:47.000Z","los":"2027-01-04T01:06:37.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.4},{"p":"tx-on","k":"template","s":30.0,"d":5.7},{"p":"no-operation","k":"template","s":35.7,"d":1},{"p":"health-check","k":"template","s":36.5,"d":7.8},{"p":"tx-off","k":"template","s":560.0,"d":3.6},{"p":"archive-telemetry","k":"template","s":590.0,"d":10.5}]},{"scid":"104","id":"c-16ad419ba84670cc","ant":"SVB-1","type":"nominal","aos":"2027-01-04T01:03:54.000Z","los":"2027-01-04T01:11:01.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":6.4},{"p":"tx-on","k":"template","s":30.0,"d":5.7},{"p":"no-operation","k":"template","s":35.7,"d":1},{"p":"health-check","k":"template","s":36.4,"d":7.8},{"p":"tx-off","k":"template","s":397.0,"d":3.9},{"p":"archive-telemetry","k":"template","s":427.0,"d":10.6}]},{"scid":"109","id":"c-2ba075e3db6c0a92","ant":"SVB-2","type":"nominal","aos":"2027-01-04T01:12:02.000Z","los":"2027-01-04T01:21:58.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.5},{"p":"tx-on","k":"template","s":30.0,"d":5.7},{"p":"no-operation","k":"template","s":35.8,"d":1},{"p":"health-check","k":"template","s":36.5,"d":7.8},{"p":"tx-off","k":"template","s":566.0,"d":3.5},{"p":"archive-telemetry","k":"template","s":596.0,"d":10.5}]},{"scid":"103","id":"c-5e39c1ef6b147594","ant":"SVB-1","type":"nominal","aos":"2027-01-04T01:20:10.000Z","los":"2027-01-04T01:26:53.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.5},{"p":"tx-on","k":"template","s":30.0,"d":5.7},{"p":"no-operation","k":"template","s":35.7,"d":1},{"p":"health-check","k":"template","s":36.4,"d":7.8},{"p":"tx-off","k":"template","s":373.0,"d":3.6},{"p":"archive-telemetry","k":"template","s":403.0,"d":10.5}]},{"scid":"108","id":"c-f11cd9043e500185","ant":"SVB-2","type":"nominal","aos":"2027-01-04T01:29:00.000Z","los":"2027-01-04T01:38:58.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.5},{"p":"tx-on","k":"template","s":30.0,"d":5.6},{"p":"no-operation","k":"template","s":35.7,"d":1},{"p":"health-check","k":"template","s":36.6,"d":7.8},{"p":"tx-off","k":"template","s":568.0,"d":3.6},{"p":"archive-telemetry","k":"template","s":598.0,"d":10.4}]},{"scid":"102","id":"c-5ea506dd3b3415a7","ant":"SVB-1","type":"nominal","aos":"2027-01-04T01:36:55.000Z","los":"2027-01-04T01:43:11.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.5},{"p":"tx-on","k":"template","s":30.0,"d":5.7},{"p":"no-operation","k":"template","s":35.7,"d":1},{"p":"health-check","k":"template","s":36.3,"d":7.8},{"p":"tx-off","k":"template","s":346.0,"d":3.5},{"p":"archive-telemetry","k":"template","s":376.0,"d":10.5}]},{"scid":"107","id":"c-6fc60514f6d00f4b","ant":"SVB-2","type":"nominal","aos":"2027-01-04T01:44:43.000Z","los":"2027-01-04T01:54:40.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.5},{"p":"tx-on","k":"template","s":30.0,"d":5.6},{"p":"no-operation","k":"template","s":35.6,"d":1},{"p":"health-check","k":"template","s":36.4,"d":7.8},{"p":"tx-off","k":"template","s":567.0,"d":3.5},{"p":"archive-telemetry","k":"template","s":597.0,"d":10.5}]},{"scid":"101","id":"c-36e61767376ce355","ant":"SVB-1","type":"nominal","aos":"2027-01-04T01:54:09.000Z","los":"2027-01-04T01:59:57.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.7},{"p":"tx-on","k":"template","s":30.0,"d":5.7},{"p":"no-operation","k":"template","s":35.7,"d":1},{"p":"health-check","k":"template","s":36.4,"d":7.8},{"p":"tx-off","k":"template","s":318.0,"d":3.5},{"p":"archive-telemetry","k":"template","s":348.0,"d":10.5}]},{"scid":"112","id":"c-973d0b73a0a10f77","ant":"SVB-2","type":"nominal","aos":"2027-01-04T01:59:22.000Z","los":"2027-01-04T02:09:15.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.4},{"p":"tx-on","k":"template","s":30.0,"d":6.1},{"p":"no-operation","k":"template","s":36.1,"d":1},{"p":"health-check","k":"template","s":36.9,"d":7.7},{"p":"tx-off","k":"template","s":563.0,"d":4.1},{"p":"archive-telemetry","k":"template","s":593.0,"d":10.6}]},{"scid":"106","id":"c-f1d190e449c0edfb","ant":"SVB-1","type":"nominal","aos":"2027-01-04T02:09:47.000Z","los":"2027-01-04T02:15:07.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.4},{"p":"tx-on","k":"template","s":30.0,"d":5.7},{"p":"no-operation","k":"template","s":35.8,"d":1},{"p":"health-check","k":"template","s":36.4,"d":7.9},{"p":"tx-off","k":"template","s":290.0,"d":3.5},{"p":"archive-telemetry","k":"template","s":320.0,"d":10.9}]},{"scid":"112","id":"c-bda6c3f760f385e9","ant":"FBK-1","type":"nominal","aos":"2027-01-04T02:10:28.000Z","los":"2027-01-04T02:15:47.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.4},{"p":"tx-on","k":"template","s":30.0,"d":5.6},{"p":"no-operation","k":"template","s":35.6,"d":1},{"p":"health-check","k":"template","s":36.3,"d":7.8},{"p":"tx-off","k":"template","s":289.0,"d":3.8},{"p":"archive-telemetry","k":"template","s":319.0,"d":10.5}]},{"scid":"111","id":"c-bb31af1ccb4da03b","ant":"SVB-2","type":"nominal","aos":"2027-01-04T02:14:39.000Z","los":"2027-01-04T02:24:35.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.5},{"p":"tx-on","k":"template","s":30.0,"d":6.2},{"p":"no-operation","k":"template","s":36.2,"d":1},{"p":"health-check","k":"template","s":36.9,"d":7.9},{"p":"tx-off","k":"template","s":566.0,"d":3.5},{"p":"archive-telemetry","k":"template","s":596.0,"d":10.5}]},{"scid":"111","id":"c-4819422d3b977d87","ant":"FBK-1","type":"nominal","aos":"2027-01-04T02:25:28.000Z","los":"2027-01-04T02:31:58.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.5},{"p":"tx-on","k":"template","s":30.0,"d":5.7},{"p":"no-operation","k":"template","s":35.7,"d":1},{"p":"health-check","k":"template","s":36.4,"d":7.8},{"p":"tx-off","k":"template","s":360.0,"d":3.6},{"p":"archive-telemetry","k":"template","s":390.0,"d":10.6}]},{"scid":"105","id":"c-0ed59d435b0d908a","ant":"FBK-2","type":"nominal","aos":"2027-01-04T02:29:36.000Z","los":"2027-01-04T02:35:15.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.7},{"p":"tx-on","k":"template","s":30.0,"d":5.9},{"p":"no-operation","k":"template","s":35.9,"d":1},{"p":"health-check","k":"template","s":36.6,"d":7.9},{"p":"tx-off","k":"template","s":309.0,"d":3.5},{"p":"archive-telemetry","k":"template","s":339.0,"d":10.8}]},{"scid":"110","id":"c-b186dc84a7562e3e","ant":"SVB-1","type":"nominal","aos":"2027-01-04T02:30:33.000Z","los":"2027-01-04T02:40:26.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.4},{"p":"tx-on","k":"template","s":30.0,"d":6.1},{"p":"no-operation","k":"template","s":36.1,"d":1},{"p":"health-check","k":"template","s":36.9,"d":7.7},{"p":"tx-off","k":"template","s":563.0,"d":3.6},{"p":"archive-telemetry","k":"template","s":593.0,"d":10.4}]},{"scid":"110","id":"c-cded5031c6970ae6","ant":"FBK-1","type":"nominal","aos":"2027-01-04T02:41:04.000Z","los":"2027-01-04T02:48:28.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.5},{"p":"tx-on","k":"template","s":30.0,"d":5.6},{"p":"no-operation","k":"template","s":35.6,"d":1},{"p":"health-check","k":"template","s":36.4,"d":7.8},{"p":"tx-off","k":"template","s":414.0,"d":3.6},{"p":"archive-telemetry","k":"template","s":444.0,"d":10.8}]},{"scid":"104","id":"c-d49914778c672252","ant":"FBK-2","type":"nominal","aos":"2027-01-04T02:44:34.000Z","los":"2027-01-04T02:49:48.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":8.8},{"p":"tx-on","k":"template","s":30.0,"d":6.2},{"p":"no-operation","k":"template","s":36.2,"d":1},{"p":"health-check","k":"template","s":37.0,"d":7.9},{"p":"tx-off","k":"template","s":284.0,"d":3.7},{"p":"archive-telemetry","k":"template","s":314.0,"d":10.5}]},{"scid":"109","id":"c-7eed1df6f745d3af","ant":"SVB-1","type":"nominal","aos":"2027-01-04T02:46:36.000Z","los":"2027-01-04T02:56:33.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.9},{"p":"tx-on","k":"template","s":30.0,"d":5.7},{"p":"no-operation","k":"template","s":35.7,"d":1},{"p":"health-check","k":"template","s":36.4,"d":7.9},{"p":"tx-off","k":"template","s":567.0,"d":3.5},{"p":"archive-telemetry","k":"template","s":597.0,"d":10.5}]},{"scid":"109","id":"c-365a24e873f0c4de","ant":"FBK-1","type":"nominal","aos":"2027-01-04T02:56:59.000Z","los":"2027-01-04T03:05:11.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.5},{"p":"tx-on","k":"template","s":30.0,"d":5.7},{"p":"no-operation","k":"template","s":35.7,"d":1},{"p":"health-check","k":"template","s":36.4,"d":7.8},{"p":"tx-off","k":"template","s":462.0,"d":3.8},{"p":"archive-telemetry","k":"template","s":492.0,"d":10.8}]},{"scid":"108","id":"c-9ef23b47cf28ecea","ant":"SVB-1","type":"nominal","aos":"2027-01-04T03:03:39.000Z","los":"2027-01-04T03:13:33.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.5},{"p":"tx-on","k":"template","s":30.0,"d":5.6},{"p":"no-operation","k":"template","s":35.6,"d":1},{"p":"health-check","k":"template","s":36.4,"d":7.8},{"p":"tx-off","k":"template","s":564.0,"d":3.8},{"p":"archive-telemetry","k":"template","s":594.0,"d":10.9}]},{"scid":"108","id":"c-6f64d6957d812706","ant":"FBK-1","type":"nominal","aos":"2027-01-04T03:13:50.000Z","los":"2027-01-04T03:22:38.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.4},{"p":"tx-on","k":"template","s":30.0,"d":5.6},{"p":"no-operation","k":"template","s":35.6,"d":1},{"p":"health-check","k":"template","s":36.3,"d":7.9},{"p":"tx-off","k":"template","s":498.0,"d":4.1},{"p":"archive-telemetry","k":"template","s":528.0,"d":10.8}]},{"scid":"107","id":"c-e3eede0139e15031","ant":"SVB-1","type":"nominal","aos":"2027-01-04T03:19:12.000Z","los":"2027-01-04T03:29:02.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":5.6},{"p":"tx-on","k":"template","s":30.0,"d":5.7},{"p":"no-operation","k":"template","s":35.7,"d":1},{"p":"health-check","k":"template","s":36.5,"d":7.8}]},{"scid":"107","id":"c-907132934c639f79","ant":"FBK-1","type":"nominal","aos":"2027-01-04T03:29:12.000Z","los":"2027-01-04T03:38:23.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":521.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":551.0,"d":20.0}]},{"scid":"112","id":"c-9571b60972019630","ant":"SVB-1","type":"nominal","aos":"2027-01-04T03:33:21.000Z","los":"2027-01-04T03:43:03.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":552.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":582.0,"d":20.0}]},{"scid":"112","id":"c-b7a00971db4eed50","ant":"FBK-1","type":"nominal","aos":"2027-01-04T03:43:09.000Z","los":"2027-01-04T03:52:34.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":535.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":565.0,"d":20.0}]},{"scid":"111","id":"c-bf98e4b6ed0b1538","ant":"SVB-1","type":"nominal","aos":"2027-01-04T03:49:10.000Z","los":"2027-01-04T03:58:49.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":549.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":579.0,"d":20.0}]},{"scid":"111","id":"c-e63735abe8ad42f7","ant":"FBK-1","type":"nominal","aos":"2027-01-04T03:58:50.000Z","los":"2027-01-04T04:08:32.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":552.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":582.0,"d":20.0}]},{"scid":"110","id":"c-3ecb0231f974bffa","ant":"SVB-1","type":"nominal","aos":"2027-01-04T04:04:56.000Z","los":"2027-01-04T04:14:27.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":541.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":571.0,"d":20.0}]},{"scid":"109","id":"c-0c554bf601329dfe","ant":"SVB-1","type":"nominal","aos":"2027-01-04T04:21:51.000Z","los":"2027-01-04T04:31:18.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":537.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":567.0,"d":20.0}]},{"scid":"108","id":"c-3f16a84905ffd181","ant":"SVB-1","type":"nominal","aos":"2027-01-04T04:39:01.000Z","los":"2027-01-04T04:48:18.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":527.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":557.0,"d":20.0}]},{"scid":"107","id":"c-8f9ed4bc34c3c382","ant":"SVB-1","type":"nominal","aos":"2027-01-04T04:54:28.000Z","los":"2027-01-04T05:03:32.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":514.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":544.0,"d":20.0}]},{"scid":"101","id":"c-97a6d4b7ef0e3e3a","ant":"FBK-1","type":"nominal","aos":"2027-01-04T05:05:01.000Z","los":"2027-01-04T05:10:12.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":281.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":311.0,"d":20.0}]},{"scid":"112","id":"c-6258846c606311e4","ant":"SVB-1","type":"nominal","aos":"2027-01-04T05:08:08.000Z","los":"2027-01-04T05:16:59.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":501.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":531.0,"d":20.0}]},{"scid":"106","id":"c-559d38a3fa38fd79","ant":"FBK-1","type":"nominal","aos":"2027-01-04T05:20:17.000Z","los":"2027-01-04T05:25:56.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":309.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":339.0,"d":20.0}]},{"scid":"111","id":"c-de35eab89dfa2d5e","ant":"SVB-1","type":"nominal","aos":"2027-01-04T05:24:31.000Z","los":"2027-01-04T05:33:10.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":489.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":519.0,"d":20.0}]},{"scid":"105","id":"c-a6b910bdfce0aabd","ant":"FBK-1","type":"nominal","aos":"2027-01-04T05:33:44.000Z","los":"2027-01-04T05:39:45.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":331.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":361.0,"d":20.0}]},{"scid":"110","id":"c-62f931cd3c17c37d","ant":"SVB-1","type":"nominal","aos":"2027-01-04T05:40:12.000Z","los":"2027-01-04T05:48:35.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":473.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":503.0,"d":20.0}]},{"scid":"104","id":"c-1f729d995afdc66f","ant":"FBK-1","type":"nominal","aos":"2027-01-04T05:48:37.000Z","los":"2027-01-04T05:55:06.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":359.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":389.0,"d":20.0}]},{"scid":"109","id":"c-5ea85fbd1b6257d2","ant":"SVB-1","type":"nominal","aos":"2027-01-04T05:58:01.000Z","los":"2027-01-04T06:06:09.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":458.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":488.0,"d":20.0}]},{"scid":"103","id":"c-bec17b41edf254f1","ant":"FBK-1","type":"nominal","aos":"2027-01-04T06:03:54.000Z","los":"2027-01-04T06:10:52.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":388.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":418.0,"d":20.0}]},{"scid":"108","id":"c-be151dd77b368257","ant":"SVB-1","type":"nominal","aos":"2027-01-04T06:15:21.000Z","los":"2027-01-04T06:23:09.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":438.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":468.0,"d":20.0}]},{"scid":"102","id":"c-e94ac3410a018e6e","ant":"FBK-1","type":"nominal","aos":"2027-01-04T06:19:35.000Z","los":"2027-01-04T06:27:01.000Z","acts":[{"p":"gep-check","k":"template","s":-30.0,"d":10.0},{"p":"tx-on","k":"template","s":30.0,"d":20.0},{"p":"no-operation","k":"template","s":50.0,"d":10.0},{"p":"health-check","k":"template","s":60.0,"d":20.0},{"p":"tx-off","k":"template","s":416.0,"d":15.0},{"p":"archive-telemetry","k":"template","s":446.0,"d":20.0}]}]};
+const STEPS = DATA.steps;
+const PRE = 120, POST = 120;            // contact window: AOS - 2 min to LOS + 2 min (as in the demo)
+const T = s => Date.parse(s) / 1000;
+const pad = n => String(n).padStart(2, "0");
+const hms = t => { const d = new Date(t * 1000); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth()+1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`; };
+const hmOnly = t => hms(t).slice(11);
+const when = t => `<span class="date">${hms(t).slice(0, 11)}</span>${hmOnly(t)}`;
+const mmss = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return h ? `${h}:${pad(m)}:${pad(x)}` : `${m}:${pad(x)}`; };
+
+// ---------- the contacts, with the illustrative states added ----------
+const T0 = T(DATA.now) - 240;  // the sketch starts 4 simulated minutes before the snapshot
+const contacts = DATA.contacts.map(c => ({
+  ...c, a: T(c.aos), l: T(c.los), start: T(c.aos) - PRE, stop: T(c.los) + POST,
+  acts: c.acts.map(x => ({ ...x, steps: STEPS[x.p] || 2 })), freezes: [], cancelAt: null, failAct: null,
+}));
+const PAUSES = [];
+const scPaused = (scid, t) => PAUSES.some(pz => pz.scid === scid && t >= pz.from && t < pz.to);
+(function addIllustrations() {
+  const past = contacts.filter(c => c.stop < T0), next = contacts.filter(c => c.start > T0 + 60);
+  const last = past[past.length - 1];
+  if (last) last.failAct = "health-check";
+  if (next[0]) next[0].freezes.push({ kind: "held", from: next[0].a + 40, to: next[0].a + 130 });
+  if (next[1]) PAUSES.push({ scid: next[1].scid, from: next[1].a - 60, to: next[1].a + 60 });
+  const sk = next.slice(3).find(c => next[1] && c.scid !== next[1].scid);
+  if (sk) PAUSES.push({ scid: sk.scid, from: sk.start - 120, to: sk.stop + 60 });
+  // While its spacecraft is paused, no task starts in a contact (modelled as the contact's activities waiting).
+  for (const pz of PAUSES) for (const c of contacts) if (c.scid === pz.scid && pz.to > c.start && pz.from < c.stop)
+    c.freezes.push({ kind: "paused", from: Math.max(pz.from, c.start), to: Math.min(pz.to, c.stop) });
+  if (next[2]) next[2].cancelAt = next[2].a + 150;
+  if (next[4]) next[4].failAct = "tx-on";
+})();
+
+// Time the contact's activities have had: simulated time minus the time spent held or paused.
+function effective(c, t) {
+  let e = t;
+  for (const f of c.freezes) if (t > f.from) e -= Math.min(t, f.to) - f.from;
+  return e;
+}
+function freezeAt(c, t) { return c.freezes.find(f => t >= f.from && t < f.to); }
+
+function evaluate(c, t) {
+  const cancelled = c.cancelAt !== null && t >= c.cancelAt;
+  const ended = cancelled || t >= c.stop;
+  const at = cancelled ? c.cancelAt : Math.min(t, c.stop);
+  const e = effective(c, at);
+  let running = null, failed = null;
+  const acts = c.acts.map(x => {
+    const s = c.a + x.s, end = s + x.d;
+    if (t < c.start || e < s) return { ...x, st: ended ? "cancelled" : "forecast" };
+    const failStep = Math.max(1, x.steps - 1);
+    const failTime = s + x.d * (failStep / x.steps);
+    if (x.p === c.failAct && e >= failTime) { failed = { ...x, step: failStep }; return { ...x, st: "fail", step: failStep }; }
+    if (e < end) {
+      const step = Math.min(x.steps, Math.floor((e - s) / x.d * x.steps) + 1);
+      if (ended) return { ...x, st: "cancelled", step };
+      running = { ...x, step }; return { ...x, st: "running", step };
+    }
+    return { ...x, st: "pass", step: x.steps };
+  });
+  let state, group, result = null;
+  if (t < c.start) { state = "scheduled"; group = "upcoming"; }
+  else if (cancelled) { state = "complete"; result = "cancelled"; group = "past"; }
+  else if (t >= c.stop) { state = "complete"; group = "past";
+    result = scPaused(c.scid, c.stop) && !acts.some(x => x.step) ? "skipped" : acts.some(x => x.st === "fail") ? "fail" : "pass"; }
+  else { const f = freezeAt(c, t); state = (f && f.kind === "held") || scPaused(c.scid, t) ? "paused" : "active"; group = "active"; }
+  const next = acts.find(x => x.st === "forecast");
+  return { state, result, group, acts, running, failed, next, end: cancelled ? c.cancelAt : c.stop };
+}
+
+// ---------- rendering ----------
+const $ = id => document.getElementById(id);
+let sim = T0, speed = 10, paused = false, lastReal = performance.now();
+
+function inWindow(rows, t) {
+  const before = +$("before").value, after = +$("after").value;
+  const past = rows.filter(r => r.v.group === "past"), act = rows.filter(r => r.v.group === "active"), up = rows.filter(r => r.v.group === "upcoming");
+  const keepPast = $("beforeUnit").value === "h" ? past.filter(r => r.v.end >= t - before * 3600) : past.slice(Math.max(0, past.length - before));
+  const keepUp = $("afterUnit").value === "h" ? up.filter(r => r.c.start <= t + after * 3600) : up.slice(0, after);
+  return { keepPast, act, keepUp };
+}
+
+function dotsHtml(v) {
+  return `<span class="dots">${v.acts.map(x => `<i class="dot ${x.st}${x.st === "running" && v.state !== "active" ? " frozen" : ""}" title="${x.p}: ${label(x)}"></i>`).join("")}</span>`;
+}
+function run(v) { return v.acts.filter(x => x.st === "running" || x.st === "pass" || x.st === "fail" || (x.st === "cancelled" && x.step)).length; }
+function label(x) { return { forecast: "forecast", running: `running, step ${x.step}/${x.steps}`, pass: "passed", fail: `failed at step ${x.step}/${x.steps}`, cancelled: "not run" }[x.st]; }
+
+function trackHtml(c, v, t) {
+  const lo = c.start, hi = c.stop, w = hi - lo, pos = s => ((s - lo) / w * 100).toFixed(2) + "%";
+  const shift = s => { let d = 0; for (const f of c.freezes) if (c.a + s > f.from) d += f.to - f.from; return d; };
+  let h = `<div class="track"><span class="span" style="left:0;right:0"></span><span class="pass-window" style="left:${pos(c.a)};width:${((c.l - c.a) / w * 100).toFixed(2)}%"></span>`;
+  v.acts.forEach(x => { const s = c.a + x.s + (v.group !== "upcoming" ? shift(x.s) : 0); h += `<i class="dot ${x.st}" style="left:${pos(Math.min(hi, s))}" title="${x.p}: ${label(x)}"></i>`; });
+  if (v.group === "active") h += `<span class="cursor" style="left:${pos(t)}"></span>`;
+  return h + "</div>";
+}
+
+function runningHtml(c, v, t) {
+  if (v.group === "upcoming") return `<span class="note">AOS in ${mmss(c.a - t)}</span>`;
+  if (v.result === "pass") return `<span class="res pass">pass</span>`;
+  if (v.result === "cancelled") { const cut = v.acts.find(x => x.st === "cancelled" && x.step), notRun = v.acts.filter(x => x.st === "cancelled" && !x.step).length;
+    return `<span class="resbox cancelled"><span class="res cancelled">cancelled</span> <span class="note">by operator at ${hmOnly(c.cancelAt)}${cut ? `; ${cut.p} stopped at step ${cut.step}/${cut.steps}` : ""}${notRun ? `; ${notRun} not run` : ""}</span></span>`; }
+  if (v.result === "skipped") return `<span class="resbox skipped"><span class="res skipped">skipped</span> <span class="note">spacecraft paused; ${v.acts.length} not run</span></span>`;
+  if (v.result === "fail") return `<span class="resbox fail"><span class="res fail"><span class="xmark" aria-hidden="true">✕</span> fail${v.failed ? `: ${v.failed.p} failed at step ${v.failed.step}/${v.failed.steps}` : ""}</span></span>`;
+  const extra = v.state === "paused" ? ` <span class="note">(paused)</span>` : "";
+  if (v.running) return `<span class="proc">${v.running.p}</span><span class="step">${v.running.step}/${v.running.steps}</span>${extra}`;
+  if (v.failed && !v.next) return `<span class="bad">${v.failed.p} failed</span>`;
+  if (v.next && v.state === "paused") return `<span class="note">paused; next: <span class="proc">${v.next.p}</span></span>`;
+  if (v.next) return `<span class="note">next: <span class="proc">${v.next.p}</span> in ${mmss(c.a + v.next.s + (t - effective(c, t)) - t)}</span>`;
+  return `<span class="note">all activities done; LOS ${t < c.l ? "in " + mmss(c.l - t) : "passed"}</span>`;
+}
+
+function countdown(c, v, t) {
+  if (v.group === "upcoming") return `AOS −${mmss(c.a - t)}`;
+  if (v.group === "active") return t < c.a ? `AOS −${mmss(c.a - t)}` : t < c.l ? `LOS −${mmss(c.l - t)}` : `end −${mmss(c.stop - t)}`;
+  return `${mmss(t - v.end)} ago`;
+}
+
+function row(c, v, t) {
+  const cls = ["row", v.group, v.state, v.result || ""].join(" ");
+  return `<tr class="${cls}" data-id="${c.id}">
+    <td class="nw">${c.scid}</td><td><a class="cid mono" href="#">${c.id}</a></td><td class="nw">${c.ant}</td>
+    <td class="nw">${when(c.a)}</td><td class="nw">${when(c.l)}</td>
+    <td class="col-countdown countdown">${countdown(c, v, t)}</td>
+    <td><span class="pill ${v.state}">${v.state}</span></td>
+    <td class="count${v.group === "past" && run(v) < v.acts.length ? " short" : ""}">${run(v)}/${v.acts.length}</td>
+    <td class="col-dots">${dotsHtml(v)}</td>
+    <td class="col-track">${trackHtml(c, v, t)}</td>
+    <td class="now-running">${runningHtml(c, v, t)}</td></tr>`;
+}
+
+let shown = new Set();
+const STYLE_NAMES = { "timeline-dark": "Sketch D: Timeline, dark", classic: "Sketch A: Classic", wall: "Sketch B: Wall display", timeline: "Sketch C: Timeline" };
+function render() {
+  const t = sim;
+  const topH = document.getElementById("top").offsetHeight;
+  document.documentElement.style.setProperty("--top-h", topH + "px");
+  $("stylename").textContent = "· " + STYLE_NAMES[$("style").value];
+  const rows = contacts.map(c => ({ c, v: evaluate(c, t) }));
+  const { keepPast, act, keepUp } = inWindow(rows, t);
+  const nowRow = `<tr class="nowline" id="nowline"><td colspan="11"><div class="bar"><span class="tag">now ${hmOnly(t)}</span></div></td></tr>`;
+  const html = keepPast.map(r => row(r.c, r.v, t)).join("") + act.map(r => row(r.c, r.v, t)).join("") + nowRow + keepUp.map(r => row(r.c, r.v, t)).join("");
+  $("rows").innerHTML = html;
+  const ids = new Set([...keepPast, ...act, ...keepUp].map(r => r.c.id));
+  for (const tr of $("rows").querySelectorAll("tr.row")) if (!shown.has(tr.dataset.id)) { tr.classList.add("entering"); requestAnimationFrame(() => tr.classList.remove("entering")); }
+  shown = ids;
+  $("clock").textContent = hms(t);
+  const fails = keepPast.filter(r => r.v.result === "fail").length;
+  $("alerts").textContent = `Alerts ${fails}`;
+  const nextUp = keepUp[0];
+  $("summary").textContent = `${act.length} active · ${keepPast.length} completed in window · ${keepUp.length} upcoming` + (nextUp ? ` · next AOS ${hmOnly(nextUp.c.a)} (SCID ${nextUp.c.scid})` : "");
+  if ($("follow").checked) {
+    const nl = $("nowline"), y = nl.getBoundingClientRect().top + window.scrollY - topH - (window.innerHeight - topH) * 0.45;
+    if (Math.abs(window.scrollY - y) > 6) window.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+  }
+}
+
+function tick(now) {
+  const dt = (now - lastReal) / 1000; lastReal = now;
+  if (!paused) sim += dt * speed;
+  render();
+}
+setInterval(() => tick(performance.now()), 500);
+
+const BODY = { classic: "style-classic", wall: "style-wall dark", timeline: "style-timeline", "timeline-dark": "style-timeline dark" };
+$("style").onchange = e => { document.body.className = BODY[e.target.value]; render(); };
+$("speed").onchange = e => { speed = +e.target.value; $("speedlabel").textContent = speed + "x"; };
+$("pause").onclick = () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; $("speedlabel").textContent = paused ? "paused" : speed + "x"; };
+$("reset").onclick = () => { sim = T0; shown = new Set(); render(); };
+for (const id of ["before", "after", "beforeUnit", "afterUnit"]) $(id).onchange = render;
+const q = new URLSearchParams(location.search);
+if (q.get("style")) { $("style").value = q.get("style"); document.body.className = BODY[q.get("style")]; }
+render();
+</script>
+</body>
+</html>

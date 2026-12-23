@@ -29,6 +29,8 @@ from passplan_ui.executive import Executive, ExecutiveError, NotFoundError
 from passplan_ui.failures import failure
 from passplan_ui.hub import Hub
 from passplan_ui.store import UiStore
+from passplan_ui.timeline import Window, build_rows
+from passplan_ui.timeline import read as read_timeline
 
 log = logging.getLogger(__name__)
 
@@ -71,6 +73,14 @@ def _hm(value: object) -> str:
     return when.strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _hms(value: object) -> str:
+    """A time of day as text: ``01:02:03`` (the timeline's rows, REQ-066)."""
+    if not value:
+        return ""
+    when = value if isinstance(value, datetime) else parse_time(str(value))
+    return when.strftime("%H:%M:%S")
+
+
 def _n(value: object) -> str:
     if value is None:
         return ""
@@ -83,6 +93,7 @@ TEMPLATES.env.filters["b"] = _b
 TEMPLATES.env.filters["t"] = _t
 TEMPLATES.env.filters["hm"] = _hm
 TEMPLATES.env.filters["n"] = _n
+TEMPLATES.env.filters["hms"] = _hms
 
 
 # ---------------------------------------------------------------------------- helpers
@@ -176,6 +187,17 @@ async def active_page(request: Request) -> Response:
     except (RedisError, OSError) as exc:
         return _unavailable(request, "The active contacts", exc)
     return _render(request, "active.html", context)
+
+
+@router.get("/active-beta", response_class=HTMLResponse)
+async def timeline_page(request: Request) -> Response:
+    """The contact timeline, "Active (beta)" (REQ-066): the contacts around now in one
+    table, for a wall display."""
+    try:
+        context = {**await _header(request), **await _timeline(request)}
+    except (ExecutiveError, RedisError, OSError) as exc:
+        return _unavailable(request, "The contact timeline", exc)
+    return _render(request, "active_beta.html", context)
 
 
 @router.get("/upcoming", response_class=HTMLResponse)
@@ -352,6 +374,17 @@ async def upcoming_fragment(
     return _render(request, "_upcoming.html", {"contacts": contacts})
 
 
+@router.get("/fragments/timeline", response_class=HTMLResponse)
+async def timeline_fragment(request: Request) -> Response:
+    """The timeline's table; on a failed read the page keeps what it shows (HTMX swaps no
+    error answer)."""
+    try:
+        context = await _timeline(request)
+    except (ExecutiveError, RedisError, OSError) as exc:
+        return _unavailable(request, "The contact timeline", exc)
+    return _render(request, "_timeline.html", context)
+
+
 @router.get("/fragments/forecast/{contact_id}", response_class=HTMLResponse)
 async def forecast_fragment(request: Request, contact_id: str) -> Response:
     try:
@@ -401,6 +434,18 @@ async def _forecast_of(
     if mine is not None:
         mine = {**mine, "computed_at": whole.get("computed_at")}
     return contact, mine
+
+
+async def _timeline(request: Request) -> dict[str, Any]:
+    """The timeline's rows for the window in the query, at the simulated time now."""
+    store, executive, _, clock = _state(request)
+    window = Window.of(request.query_params)
+    now = clock.try_now()
+    context: dict[str, Any] = {"window": window, "query": request.url.query}
+    if now is None:
+        return {**context, "rows": [], "now": None, "now_index": 0, "counts": {}, "failed": 0}
+    reads = await read_timeline(store, executive, window, now, user_headers(request))
+    return {**context, **build_rows(reads, now)}
 
 
 async def _statuses(request: Request) -> list[dict[str, Any]]:

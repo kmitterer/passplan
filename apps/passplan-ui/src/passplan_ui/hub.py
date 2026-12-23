@@ -4,7 +4,10 @@ Every open page holds one ``GET /events`` stream. When a fragment's data changes
 consumers call :meth:`Hub.send` with the fragment's event name; every stream gets
 ``event: <name>`` and the page's HTMX elements that listen for it reload that fragment.
 Event names: ``contacts-active``, ``contact-{contact_id}``, ``alerts``, ``header``,
-``clock``, ``upcoming``, ``spacecraft-{scid}``, ``spacecraft-list``, ``forecast-{scid}``.
+``clock``, ``upcoming``, ``spacecraft-{scid}``, ``spacecraft-list``, ``forecast-{scid}``,
+and ``timeline``, sent with any of these that changes a contact, a forecast or a
+spacecraft's mode: the contact timeline (REQ-066) reloads its one table on it, at most once a
+second.
 """
 
 from __future__ import annotations
@@ -13,6 +16,10 @@ import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Callable
 
+TIMELINE = "timeline"
+TIMELINE_SOURCES = ("contacts-active", "upcoming", "contact-", "forecast-", "spacecraft-")
+"""Names whose change the timeline shows (``spacecraft-list`` too: it starts with
+``spacecraft-``)."""
 HEARTBEAT_S = 15.0
 QUEUE_SIZE = 256
 POLL_S = 0.5
@@ -47,6 +54,8 @@ class Hub:
     def send(self, *names: str) -> None:
         """Tell every stream that these fragments changed. A stream that has fallen far
         behind loses events; its page catches up when it next reloads."""
+        if any(name.startswith(TIMELINE_SOURCES) for name in names):
+            names = (*names, TIMELINE)
         for queue in list(self._streams):
             for name in names:
                 with contextlib.suppress(asyncio.QueueFull):
