@@ -68,7 +68,11 @@ package PassPlanRequirements {
         doc /* When a newer schedule for a spacecraft changes a contact, passplan-executive shall
              * update its contact execution in place; when it no longer contains a
              * contact, passplan-executive shall cancel the contact execution. A contact execution
-             * that is already active shall finish under the schedule it started with. */
+             * that is already active shall finish under the schedule it started with.
+             * When a newer schedule has again a contact whose execution was cancelled,
+             * or changes a contact whose execution was rejected, passplan-executive
+             * shall replace that execution with a new scheduled one; the events already
+             * published are the record of the old one (BD-105). */
         @ConopsTrace { refs = ("CAP-01", "CAP-02"); }
     }
 
@@ -111,7 +115,12 @@ package PassPlanRequirements {
              * same spacecraft where AOS of the second minus LOS of the first is less
              * than the minimum gap (default 0 s; a gap equal to the minimum is accepted,
              * so one contact can start at the exact moment the previous one ends), moving its contact execution to
-             * rejected and publishing an event with both contact IDs. */
+             * rejected and publishing an event with both contact IDs. The rejection
+             * shall hold only while the overlap does: after each schedule update and
+             * each catalog change, a contact rejected for an overlap that no longer
+             * overlaps a scheduled, active or complete contact of its spacecraft, and
+             * whose contact.start is still ahead, shall get a new scheduled contact
+             * execution (BD-105). */
         @ConopsTrace { refs = "CAP-01"; }
     }
 

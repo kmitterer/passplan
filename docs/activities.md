@@ -15,13 +15,14 @@ in [sequences.md](sequences.md).
 | Activity | Actions | Decisions | Use cases |
 |---|---|---|---|
 | [ApplyScheduledContact](#applyscheduledcontact) | 6 | 7 | UC-01, UC-10 |
+| [RecheckOverlapRejection](#recheckoverlaprejection) | 1 | 2 | UC-01, UC-10 |
 | [CheckOverlap](#checkoverlap) | 1 | 1 | UC-01 |
 | [StartTask](#starttask) | 3 | 6 | UC-04, UC-05, UC-06 |
 | [GradeContact](#gradecontact) | 5 | 2 | UC-04, UC-09, UC-11 |
 
 ## ApplyScheduledContact
 
-UC-01, UC-10: apply a contact-schedule.update to one contact of the spacecraft. It runs for every contact in the update, in AOS order, and for every contact execution of the spacecraft that the update leaves out (BD-08, BD-82, BD-105, REQ-001 to REQ-004). Overlaps are checked after all contacts are applied (CheckOverlap).
+UC-01, UC-10: apply a contact-schedule.update to one contact of the spacecraft. It runs for every contact in the update, in AOS order, and for every contact execution of the spacecraft that the update leaves out (BD-08, BD-82, BD-105, REQ-001 to REQ-004). After all contacts are applied, rejections for an overlap are checked again (RecheckOverlapRejection), then overlaps are checked (CheckOverlap).
 
 ```mermaid
 flowchart TD
@@ -91,6 +92,40 @@ flowchart TD
 | `comesBack` | The execution is cancelled, or rejected and the contact changed since. |
 | `changed` | AOS, LOS, antenna or contact type differ from the execution's. |
 | `templateExists` | The catalog has a template for the contact type. |
+
+## RecheckOverlapRejection
+
+UC-01, UC-10: a rejection for an overlap holds only while the overlap does (BD-105, REQ-009). Runs for each contact execution of the spacecraft rejected for an overlap whose contact is in the latest schedule, after ApplyScheduledContact has applied an update (so the contacts it left out are already cancelled) and after a catalog change that rebuilt contact executions, and before CheckOverlap. A rejected contact that changed in the update was already replaced by ApplyScheduledContact.
+
+```mermaid
+flowchart TD
+    n_start((" "))
+    n_noLongerOverlaps{"no longer overlaps?"}
+    n_startNotPassed{"start not passed?"}
+    n_replaceRejected("replace rejected")
+    n_start --> n_noLongerOverlaps
+    n_noLongerOverlaps -->|overlapGone| n_startNotPassed
+    n_done1(((" ")))
+    n_noLongerOverlaps -->|else| n_done1
+    n_startNotPassed -->|startAhead| n_replaceRejected
+    n_done2(((" ")))
+    n_startNotPassed -->|else| n_done2
+    n_done3(((" ")))
+    n_replaceRejected --> n_done3
+    classDef initial fill:#333,stroke:#333
+    classDef final fill:#fff,stroke:#333,stroke-width:2px
+    class n_start initial
+    class n_done1,n_done2,n_done3 final
+```
+
+| Action | What it does |
+|---|---|
+| replace rejected | Delete the rejected execution and create a new scheduled one with its activities, as ApplyScheduledContact's replaceExecution does (BD-105). Nothing is published for it; CheckOverlap then checks it with the rest, so two restored contacts that overlap each other leave the later one rejected again. |
+
+| Guard | Meaning |
+|---|---|
+| `overlapGone` | No contact execution of the spacecraft that is scheduled, active or complete overlaps the contact: for each, the later AOS minus the earlier LOS is at least the minimum gap of REQ-009. Other rejected contacts don't count. |
+| `startAhead` | The contact's contact.start (AOS - 2 min) is later than now. |
 
 ## CheckOverlap
 

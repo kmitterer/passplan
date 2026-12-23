@@ -84,7 +84,12 @@ package PassPlanBehavior {
              * AOS2 - LOS1 is less than the minimum gap of REQ-009 (default 0 s, so a
              * contact may start at the exact moment the previous one ends) (BD-09,
              * REQ-009); or template-missing: its contact type has no template in the
-             * catalog (REQ-004). Either way an alert is raised too (AlertRaise). */
+             * catalog (REQ-004). Either way an alert is raised too (AlertRaise). A
+             * rejection holds only while its cause does (BD-105): when a newer schedule
+             * or a catalog change removes the overlap, or a template arrives, and the
+             * contact's contact.start is still ahead, the rejected contact execution
+             * is replaced by a new scheduled one (activities.sysml
+             * RecheckOverlapRejection, ApplyScheduledContact). */
     }
     item def ContactComplete :> ContactOutcome {
         doc /* contact.complete: at contact.stop passplan-executive reports the contact's
@@ -447,10 +452,16 @@ package PassPlanBehavior {
         }
         state rejected {
             doc /* Overlapped the previous contact of the same spacecraft (BD-09), or
-                 * its contact type has no template (REQ-004). No task starts. */
+                 * its contact type has no template (REQ-004). No task starts. Final for
+                 * this contact execution, but not for the contact: once the overlap or
+                 * the missing template is gone, or the contact changes, while its
+                 * contact.start is ahead, a new contact execution replaces this one
+                 * and starts in scheduled (BD-105). */
         }
         state cancelled {
-            doc /* Removed by a newer contact schedule before it started. */
+            doc /* Removed by a newer contact schedule before it started. If a later
+                 * schedule has the contact again, a new contact execution replaces
+                 * this one (BD-105). */
         }
     }
 

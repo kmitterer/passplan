@@ -15,8 +15,9 @@ package PassPlanActivities {
         doc /* UC-01, UC-10: apply a contact-schedule.update to one contact of the
              * spacecraft. It runs for every contact in the update, in AOS order, and for
              * every contact execution of the spacecraft that the update leaves out
-             * (BD-08, BD-82, BD-105, REQ-001 to REQ-004). Overlaps are checked after all
-             * contacts are applied (CheckOverlap). */
+             * (BD-08, BD-82, BD-105, REQ-001 to REQ-004). After all contacts are
+             * applied, rejections for an overlap are checked again
+             * (RecheckOverlapRejection), then overlaps are checked (CheckOverlap). */
         attribute inUpdate : Boolean { doc /* The update contains the contact. */ }
         attribute isScheduled : Boolean {
             doc /* The contact has a contact execution that is still scheduled. */
@@ -89,6 +90,41 @@ package PassPlanActivities {
                  * and the dynamic window (REQ-001, REQ-002). An activity whose procedure
                  * doesn't exist or was retired is marked invalid and raises the alert
                  * activity-invalid (REQ-005). */
+        }
+        then done;
+    }
+
+    action def RecheckOverlapRejection {
+        doc /* UC-01, UC-10: a rejection for an overlap holds only while the overlap
+             * does (BD-105, REQ-009). Runs for each contact execution of the spacecraft
+             * rejected for an overlap whose contact is in the latest schedule, after
+             * ApplyScheduledContact has applied an update (so the contacts it left out
+             * are already cancelled) and after a catalog change that rebuilt contact
+             * executions, and before CheckOverlap. A rejected contact that changed in
+             * the update was already replaced by ApplyScheduledContact. */
+        attribute overlapGone : Boolean {
+            doc /* No contact execution of the spacecraft that is scheduled, active or
+                 * complete overlaps the contact: for each, the later AOS minus the
+                 * earlier LOS is at least the minimum gap of REQ-009. Other rejected
+                 * contacts don't count. */
+        }
+        attribute startAhead : Boolean {
+            doc /* The contact's contact.start (AOS - 2 min) is later than now. */
+        }
+
+        first start;
+        then decide noLongerOverlaps;
+            if overlapGone then startNotPassed;
+            else done;
+        decide startNotPassed;
+            if startAhead then replaceRejected;
+            else done;
+        action replaceRejected {
+            doc /* Delete the rejected execution and create a new scheduled one with
+                 * its activities, as ApplyScheduledContact's replaceExecution does
+                 * (BD-105). Nothing is published for it; CheckOverlap then checks it
+                 * with the rest, so two restored contacts that overlap each other
+                 * leave the later one rejected again. */
         }
         then done;
     }

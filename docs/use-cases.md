@@ -91,7 +91,7 @@ flowchart LR
 
 | Use case | Name | Subject | Actors | Scenario | Sequences | Activities |
 |---|---|---|---|---|---|---|
-| UC-01 | Build contact executions | passplan-executive | mission-planning, passplan-administrator | OS-01 | UpdateSchedule | ApplyScheduledContact, CheckOverlap |
+| UC-01 | Build contact executions | passplan-executive | mission-planning, passplan-administrator | OS-01 | UpdateSchedule | ApplyScheduledContact, RecheckOverlapRejection, CheckOverlap |
 | UC-02 | Manage dynamic list | passplan-administrator | passplan-executive, mission-planning, Spacecraft operator | OS-02 | ManualDynamicList, RemoveActivity, AddActivity |  |
 | UC-03 | Upload spc load | passplan-executive | mission-planning, command-control | OS-03 |  |  |
 | UC-04 | Execute contact automated | passplan-executive | command-control | OS-04 | NominalContact | StartTask, GradeContact |
@@ -99,7 +99,7 @@ flowchart LR
 | UC-06 | Handle task failure | passplan-executive | command-control | OS-06 | FailedTask, StalledTask | StartTask |
 | UC-07 | Approve hazardous procedure | passplan-executive | Ops lead | OS-07 | ApproveHazardousActivity |  |
 | UC-09 | Pause and resume | passplan-executive | Ops lead | OS-09 | PauseAndResume | GradeContact |
-| UC-10 | Apply schedule change | passplan-executive | mission-planning | OS-10 |  | ApplyScheduledContact |
+| UC-10 | Apply schedule change | passplan-executive | mission-planning | OS-10 |  | ApplyScheduledContact, RecheckOverlapRejection |
 | UC-11 | Handle missed or short contact | passplan-executive | ground | OS-11 |  | GradeContact |
 | UC-12 | Provide situational awareness | passplan-executive | Spacecraft operator, passplan-ui | OS-12 |  |  |
 | UC-13 | Track catalog changes | passplan-executive | passplan-administrator | OS-13 | UpdateTemplate |  |

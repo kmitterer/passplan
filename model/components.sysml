@@ -62,6 +62,7 @@ package PassPlanComponents {
             doc /* Builds and rebuilds contact executions from the schedule and templates
                  * (section 4.2). */
             perform action applyScheduledContact : ApplyScheduledContact;
+            perform action recheckOverlapRejection : RecheckOverlapRejection;
             perform action checkOverlap : CheckOverlap;
         }
         part contactExecutor : ApplicationService {

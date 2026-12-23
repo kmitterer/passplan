@@ -238,6 +238,28 @@ contact executions of that spacecraft (BD-08):
   `contact.reject` and an alert (BD-09: LOS₁ ≤ AOS₂ is accepted);
 - a contact type with no template is rejected with an alert (REQ-004).
 
+**A contact that comes back (BD-105).** A rejection or a cancellation is final for its
+contact execution, not for the contact. The old execution is **replaced**: its row is
+deleted and a new `scheduled` one is created with a new `contact_execution_id`, its
+activities built from the template. Nothing is published for the replacement; the events
+already published (`contact.reject`, alerts) and the logs are the record of the old one
+(REQ-060), and history lists complete contacts only (REQ-052). It is replaced when:
+- a newer schedule has the contact again after it was cancelled (left out earlier);
+- a newer schedule changes a rejected contact (AOS, LOS, antenna or type); the new one is
+  then checked for overlaps like any other;
+- a template arrives for a contact rejected as `template-missing` (REQ-007);
+- **the overlap is gone** (`RecheckOverlapRejection`, REQ-009): after every schedule update
+  (with the contacts it left out already cancelled) and every catalog change that rebuilds
+  contacts, before the overlap check, each contact rejected for an overlap whose contact is
+  still in the latest schedule is replaced if no `scheduled`, `active` or `complete` contact
+  of its spacecraft overlaps it (other rejected contacts don't count) and its
+  `contact.start` is still ahead. An accepted contact is never rejected to make room for
+  one coming back; two restored contacts that overlap each other leave the later one
+  rejected again (a new `contact.reject`).
+
+Only contacts whose `contact.start` is still ahead are replaced for an overlap; a rejected
+contact whose start has passed stays rejected.
+
 A catalog change (template or procedure) rebuilds the upcoming, not active, contact
 executions that use it within 5 s (real, REQ-007). 1,000 contacts must build within 5 s
 (real, REQ-008).

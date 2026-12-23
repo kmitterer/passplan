@@ -47,7 +47,8 @@ package PassPlanVerification {
     }
 
     verification def <'TC-02'> TC02 {
-        doc /* A new schedule moves one contact, leaves one out, adds one, and changes one that is active
+        doc /* A new schedule moves one contact, leaves one out, adds one, and changes one that is active;
+             * a third brings the left-out contact back (changed 2026-12-22)
              * Test: @pytest.mark.tc("TC-02") in tests/acceptance. */
         objective {
             verify applyScheduleChange;
@@ -56,10 +57,12 @@ package PassPlanVerification {
     }
 
     verification def <'TC-03'> TC03 {
-        doc /* Two contacts of one spacecraft: the second AOS is 1 s before the first LOS, then exactly at it
+        doc /* Two contacts of one spacecraft: the second AOS is 1 s before the first LOS, then exactly at it;
+             * then the first leaves the schedule and the second is accepted again (changed 2026-12-22)
              * Test: @pytest.mark.tc("TC-03") in tests/acceptance. */
         objective {
             verify rejectOverlap;
+            verify applyScheduleChange;
         }
     }
 
