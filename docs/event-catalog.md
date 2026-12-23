@@ -39,7 +39,7 @@
 
 | Event | Producer | Consumers | Trigger | Payload (main fields) | Model item | Topic |
 |---|---|---|---|---|---|---|
-| `mission-planning.contact-schedule.update.v1` | mission-planning | passplan-executive, ground, passplan-ui | Daily schedule (BD-36), or a replan | scid, schedule_version, horizon, contacts[contact_id, antenna, aos, los, contact_type] | `ContactScheduleUpdate` | `mission-planning.contact-schedule.v1` |
+| `mission-planning.contact-schedule.update.v1` | mission-planning | passplan-executive, ground, passplan-ui | Daily schedule (BD-36), or a replan | scid, schedule_version, horizon, contacts[contact_id, antenna, aos, los, contact_type]; `contact_id` is `c-<16 lowercase hex>`, the same in every version (REQ-065) | `ContactScheduleUpdate` | `mission-planning.contact-schedule.v1` |
 | `mission-planning.activity.add.v1` | mission-planning | passplan-administrator | One activity to put at the end of a list, such as the daily `spc-load` (BD-36, BD-53) | scid, activity_id (idempotency key), procedure_id, arguments{}; the envelope's `time` is when it was added | `ActivityAdd` | `mission-planning.activity.v1` |
 | `passplan.activity.complete.v1` | passplan-executive | passplan-administrator, mission-planning | A dynamic activity's task passed (BD-72); sent once per activity | scid, activity_id, procedure_id, contact_id, task_id | `ActivityComplete` | `passplan.activity.v1` |
 | `passplan-administrator.activity.remove.v1` | passplan-administrator | mission-planning | An operator removed an activity from a dynamic list (BD-73) | scid, activity_id, procedure_id, actor, reason | `ActivityRemove` | `passplan-administrator.activity.v1` (BD-103) |
@@ -91,7 +91,7 @@ as-run results. Predictions never go on these topics (BD-76, §2.4).
 | Event | Consumers | Trigger | Payload | Model item | Topic |
 |---|---|---|---|---|---|
 | `passplan.contact.request.v1` | mission-planning | Contact needed, e.g. daily load missing (REQ-045) | scid, reason, window_start, window_end | `ContactRequest` | `passplan.contact-request.v1` |
-| `passplan.alert.raise.v1` | passplan-ui | One of the codes in `docs/design.md` §4.5: contact rejected, template missing, activity invalid, daily load at risk, contact held up (BD-90), approval missing | scid, alert_id, code, severity, message, refs{contact_id, activity_id, ...} | `AlertRaise` | `passplan.alert.v1` |
+| `passplan.alert.raise.v1` | passplan-ui | One of the codes in `docs/design.md` §4.5: contact rejected, template missing, activity invalid, daily load at risk (no contact left before its day, or uploaded but not active, BD-107), contact held up (BD-90), approval missing | scid, alert_id, code, severity, message, refs{contact_id, activity_id, ...} | `AlertRaise` | `passplan.alert.v1` |
 | `passplan.forecast.update.v1` | passplan-ui (on request) | Forecast recomputed in the background after a new schedule, template, dynamic list or task result (REQ-055, BD-76) | scid, computed_at, schedule_version, list_version, contacts[contact_id, activities[activity_id, kind (template or dynamic), projected_start, projected_end, or why it won't fit; hazardous, approval]] | `ForecastUpdate` | `passplan.forecast.v1` |
 
 ### 2.5 Operator actions
@@ -114,6 +114,18 @@ never shares a type with the state change it causes (`contact.hold` on
 
 A request for several spacecraft is **fanned out**: one record per SCID, keyed
 by SCID, all sharing a `selection_id`. The `global` key goes away (BD-44).
+
+**Request/notice pairs (BD-109).** A request and the notice that it was applied may share
+an event name; the producer and the topic tell them apart, and nothing is renamed:
+
+| Name | Request (asks for it) | Notice (it happened) | Model items |
+|---|---|---|---|
+| `contact.hold` | Operator action `contact.hold` (HTTP, recorded on `passplan.operator-action.v1`) | `passplan.contact.hold.v1` on `passplan.contact.v1` | `ContactHold` / `ContactHoldNotice` |
+| `contact.resume` | Operator action `contact.resume` (HTTP, recorded on `passplan.operator-action.v1`) | `passplan.contact.resume.v1` on `passplan.contact.v1` | `ContactResume` / `ContactResumeNotice` |
+| `task.prompt` | `command-control.task.prompt.v1` on `command-control.task.v1`: the procedure asks for direction | `passplan.task.prompt.v1` on `passplan.task.v1`: passplan-executive accepted it for the current execution and operators may answer | `TaskPrompt` / `TaskPromptNotice` |
+
+A consumer subscribes by topic, so it never mistakes one for the other. Only the notice is
+for passplan-ui and other observers; only the request is acted on.
 
 **Dynamic list edits** go to passplan-administrator over HTTP, not to passplan-executive
 (BD-51). Each edit is recorded in the `dynamic-list.update` it causes, with

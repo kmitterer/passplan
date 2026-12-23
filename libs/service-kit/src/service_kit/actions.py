@@ -104,3 +104,5 @@ FAULT_POSTED = "fault-posted"
 FAULT_NOT_POSTED = "fault-not-posted"
 FAULT_REJECTED = "fault-rejected"
 CLOCK_RECOVERED = "clock-recovered"
+# passplan-executive, increment 8 (design.md §4.5, BD-107)
+LOAD_UPLOADED = "load-uploaded"

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pydantic import Field
 
-from contracts.fields import Id, Timestamp
+from contracts.fields import ContactId, Id, Timestamp
 from contracts.payload import Payload
 from contracts.rf import TelemetryName, TelemetryValue
 
@@ -35,7 +35,7 @@ class ContactSignal(Payload):
     """``ground.signal.acquire.v1`` and ``ground.signal.lose.v1``."""
 
     scid: Id
-    contact_id: Id
+    contact_id: ContactId
     antenna: Id
     time: Timestamp
     """Simulated time of the acquisition or loss."""

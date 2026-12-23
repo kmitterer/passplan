@@ -100,7 +100,7 @@ and `GET /v1/clock`.
 
 | Application | Routes |
 |---|---|
-| **passplan-executive** (operator API) | `GET /v1/contacts?view=active\|upcoming\|history&scid=&from=&to=`; `GET /v1/contacts/{contact_id}` (activities, tasks, prompts, approvals); `GET /v1/spacecraft` (modes, pause, active `schedule_version`); `GET /v1/spacecraft/{scid}/forecast`; `POST /v1/contacts/{contact_id}/hold` and `/resume`; `POST /v1/contacts/{contact_id}/activities/{activity_id}/start` and `/cancel`; `POST /v1/prompts/{prompt_id}/respond` (`retry` or `cancel`); `POST /v1/approvals/{approval_id}/grant` and `/deny`; `POST /v1/selections/pause` and `/resume`; `PUT /v1/selections/dynamic-list-mode` |
+| **passplan-executive** (operator API) | `GET /v1/contacts?view=active\|upcoming\|history&scid=&from=&to=`; `GET /v1/contacts/{contact_id}` (activities, tasks, prompts, approvals); `GET /v1/spacecraft` (modes, pause, active `schedule_version`, uploaded load); `GET /v1/spacecraft/{scid}/forecast`; `POST /v1/contacts/{contact_id}/hold` and `/resume`; `POST /v1/contacts/{contact_id}/activities/{activity_id}/start` and `/cancel`; `POST /v1/prompts/{prompt_id}/respond` (`retry` or `cancel`); `POST /v1/approvals/{approval_id}/grant` and `/deny`; `POST /v1/selections/pause` and `/resume`; `PUT /v1/selections/dynamic-list-mode` |
 | **passplan-administrator** | `GET /v1/procedures`, `GET /v1/procedures/{procedure_id}`, `GET /v1/procedures/{procedure_id}/script`; `GET /v1/templates`, `GET /v1/templates/{contact_type}`; `GET /v1/spacecraft/{scid}/dynamic-list`; `POST /v1/spacecraft/{scid}/dynamic-list/activities` (add, with optional position); `DELETE /v1/spacecraft/{scid}/dynamic-list/activities/{activity_id}`; `POST /v1/spacecraft/{scid}/dynamic-list/activities/{activity_id}/move` |
 | **passplan-ui** | The HTML pages and their HTMX fragments (§7); `GET /events` (server-sent events to the browser) |
 | **sim-clock** | `PUT /v1/clock` (`speed` 0 < s ≤ 30, `paused`); `POST /v1/scenario/start` |
@@ -120,8 +120,10 @@ private; production would use OIDC at the edge and check token claims.
 ### 2.4 Field conventions
 
 - **IDs are strings**, letters, digits, `-`, `_` and `.`, at most 64 characters, everywhere,
-  SCIDs included (`"101"`). IDs a person reads come from the scenario or Mission Planning
-  (`C-101-0003` for a contact). IDs passplan generates (task, execution, prompt, approval,
+  SCIDs included (`"101"`). IDs a person reads come from the scenario or Mission Planning.
+  A **contact ID** is `c-<16 lowercase hex>` (`^c-[0-9a-f]{16}$`, e.g. `c-3f9a0c71d24be856`):
+  an identity assigned once by Mission Planning, not a position (REQ-065, BD-106, §6.9).
+  A `contact_id` of another form fails validation like any other bad field. IDs passplan generates (task, execution, prompt, approval,
   activities an operator adds) are UUIDs.
 - **Times** are RFC 3339 UTC with `Z` and milliseconds. They are **simulated** unless the
   field name starts with `wall_`.
@@ -238,6 +240,28 @@ contact executions of that spacecraft (BD-08):
   `contact.reject` and an alert (BD-09: LOS₁ ≤ AOS₂ is accepted);
 - a contact type with no template is rejected with an alert (REQ-004).
 
+**A contact that comes back (BD-105).** A rejection or a cancellation is final for its
+contact execution, not for the contact. The old execution is **replaced**: its row is
+deleted and a new `scheduled` one is created with a new `contact_execution_id`, its
+activities built from the template. Nothing is published for the replacement; the events
+already published (`contact.reject`, alerts) and the logs are the record of the old one
+(REQ-060), and history lists complete contacts only (REQ-052). It is replaced when:
+- a newer schedule has the contact again after it was cancelled (left out earlier);
+- a newer schedule changes a rejected contact (AOS, LOS, antenna or type); the new one is
+  then checked for overlaps like any other;
+- a template arrives for a contact rejected as `template-missing` (REQ-007);
+- **the overlap is gone** (`RecheckOverlapRejection`, REQ-009): after every schedule update
+  (with the contacts it left out already cancelled) and every catalog change that rebuilds
+  contacts, before the overlap check, each contact rejected for an overlap whose contact is
+  still in the latest schedule is replaced if no `scheduled`, `active` or `complete` contact
+  of its spacecraft overlaps it (other rejected contacts don't count) and its
+  `contact.start` is still ahead. An accepted contact is never rejected to make room for
+  one coming back; two restored contacts that overlap each other leave the later one
+  rejected again (a new `contact.reject`).
+
+Only contacts whose `contact.start` is still ahead are replaced for an overlap; a rejected
+contact whose start has passed stays rejected.
+
 A catalog change (template or procedure) rebuilds the upcoming, not active, contact
 executions that use it within 5 s (real, REQ-007). 1,000 contacts must build within 5 s
 (real, REQ-008).
@@ -256,7 +280,9 @@ executions that use it within 5 s (real, REQ-007). 1,000 contacts must build wit
   activity, or leaves a dynamic one on the list, with the reason (REQ-024).
 - A start publishes `passplan.task.execute` with a new `execution_id`, which command-control
   uses as its idempotency key (REQ-030). A retry is a new execution of the same task
-  (BD-56).
+  (BD-56). A paused spacecraft starts no new execution, a retry included: a retry answer is
+  refused with 409 `paused`, and a retry accepted before the pause completes the task as
+  cancelled when the old execution finishes (REQ-040, D-36). A hold doesn't stop a retry.
 - **Bounds:** a running task is sent `task.cancel` at its bound (LOS for spacecraft tasks,
   the end of the dynamic window for dynamic ones, `contact.stop` for ground tasks, BD-18),
   and completes as cancelled once command-control confirms (REQ-039).
@@ -310,9 +336,31 @@ executions that use it within 5 s (real, REQ-007). 1,000 contacts must build wit
 | `contact-rejected` | warning | A contact overlaps the previous one (REQ-009) |
 | `template-missing` | warning | A contact's type has no template (REQ-004) |
 | `activity-invalid` | warning | A listed or template activity names a procedure that doesn't exist or was retired (REQ-005, REQ-007) |
-| `load-at-risk` | critical | An `spc-load` is listed and no contact is left before its day (REQ-012); a contact request is sent too (REQ-045) |
+| `load-at-risk` | critical | An `spc-load` is listed and no contact is left before its day (REQ-012); a contact request is sent too (REQ-045). Or an uploaded load isn't active (REQ-011, BD-107, below); no contact request then |
 | `contact-held-up` | warning | A contact's spacecraft tasks wait for an earlier contact's task to confirm its cancel (BD-90, REQ-028) |
 | `approval-missing` | warning | A hazardous activity reached its deadline without a grant |
+
+**SPC loads: uploaded and active (REQ-011, BD-107).** Two separate facts per spacecraft:
+- **Uploaded:** when an `spc-load` task passes, passplan-executive records the load as
+  uploaded: its `schedule_version` and `load_date` (the task's arguments), `activity_id`
+  and `uploaded_at` (the simulated time of the passing `task.finish`). A failed or
+  cancelled load changes nothing. A later upload replaces the record.
+- **Active:** the `schedule_version` in the spacecraft's latest state report (BD-36), as
+  before. passplan-executive never sets it.
+- **Not active:** the first state report with `sampled_at` more than **2 s** (one telemetry
+  frame) after `uploaded_at` whose `schedule_version` is lower than the uploaded one raises
+  `load-at-risk` (critical), refs `activity_id`, `schedule_version` (uploaded) and
+  `reported_schedule_version`, message `load <v> uploaded but spacecraft reports <w>`. Once
+  per uploaded load: the alert is not raised again for that load, even if the version
+  later recovers and drops again. A higher reported version is not an alert. Reports arrive
+  only while the transmitter is on, so the check runs when they do; no report is no alert.
+- **Grading is unchanged.** The task passed, so the contact grades as before; the alert is
+  the record that the spacecraft didn't take the load. In v1 the procedure's own
+  `wait_for` (§6.2) means a pass already saw the new version, so the alert shows a load the
+  spacecraft lost afterwards (a reset, or `set-telemetry` in TC-66).
+- `GET /v1/spacecraft` adds `uploaded_load` {schedule_version, load_date, activity_id,
+  uploaded_at} (absent before the first upload) next to the active `schedule_version` and
+  Mission Planning's `contact_schedule_version`.
 
 ### 4.6 Persistence (ADR 0006)
 
@@ -320,8 +368,11 @@ PostgreSQL database `passplan_executive`, migrations with Alembic. Each state ch
 events are written in **one transaction** with `outbox` rows; a relay publishes them and
 marks them sent (REQ-061). Handled event IDs go in `inbox`, so a repeated event changes
 nothing (TC-48). Main tables: contact execution, activity, task, task execution, prompt,
-approval, spacecraft (modes, pause, latest state used by constraints), catalog copies,
-dynamic list copies, outbox, inbox.
+approval, spacecraft (modes, pause, commanding, uploaded load), dynamic list copies, outbox,
+inbox. Procedures and templates are not stored: passplan-executive reads their compacted
+topics from the start on every start-up. Telemetry is kept in Redis and memory, not here,
+and may feed start decisions (constraints). These are REQ-705's two exceptions (BD-108,
+ADR 0008).
 
 On startup passplan-executive loads its state from PostgreSQL and Redis, continues each
 topic from its saved position (REQ-705), applies contact times that passed while it was down,
@@ -337,8 +388,7 @@ get their tables in increment 6). Times are `timestamptz` in simulated time; doc
 | `activity` | `activity_id` | contact_execution_id, kind (`template`/`dynamic`), procedure_id, arguments, position, earliest_start, expected_duration_s, bound, constraints, hazardous, state, result, reason |
 | `task` | `task_id` | activity_id, scid, state, current_execution_id, result, failed_step, reason |
 | `task_execution` | `execution_id` | task_id, state, step, step_count, result, message, last_progress_at (real and simulated), started_at, finished_at |
-| `spacecraft` | `scid` | passplan_mode, dynamic_list_mode, paused, schedule_version, telemetry (name → value and `sampled_at`) |
-| `procedure`, `template` | ID / contact type | document, retired |
+| `spacecraft` | `scid` | passplan_mode, dynamic_list_mode, paused, commanding, commanding_execution_id, schedule_version (Mission Planning's), uploaded_load (`jsonb`: schedule_version, load_date, activity_id, uploaded_at, not_active_alerted; increment 8, BD-107) |
 | `dynamic_list` | `scid` | version, activities (ordered) |
 | `outbox` | `id` (bigserial) | event_id, topic, key, type, data, created_at, sent_at |
 | `inbox` | `event_id` | topic, handled_at |
@@ -384,10 +434,12 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
     `health-check` carries `battery_soc >= 20` instead.
 - **Settled with the builder:** procedures and templates are not stored in PostgreSQL;
   passplan-executive reads their compacted topics from the start on every start-up and is
-  ready once it has caught up (the `procedure` and `template` tables above are dropped).
+  ready once it has caught up (no `procedure` or `template` table; REQ-705's first
+  exception, BD-108).
   The latest event for a procedure or template wins, even with a lower `version`, so that
   reverting a content file takes effect (BD-111, D-31).
   Telemetry is kept in Redis and memory, not PostgreSQL. A missing value counts as false.
+  It feeds the constraint check: REQ-705's second exception (BD-108).
   Until increment 6 a hazardous activity is refused with `approval-missing`. A rejected or
   cancelled contact that comes back in a later schedule gets a new contact execution. A
   contact passes when every template activity and every task passed and at least one task
@@ -422,7 +474,8 @@ row it waits at most 20 ms real, like the consumers (§6.6). Redis keys follow
   `{"scids", "mode": "manual"|"automated", "reason"?}`; pause and resume `{"scids",
   "reason"?}`; others `{"reason"?}`. A 409's `detail` starts with its code. Records carry
   `scid`, `action`, `actor` (`X-Demo-User`), `reason`, and `selection_id` for a selection.
-  An operator start is evaluated by the pre-start checks in any mode; `expired-load` wins
+  An operator start is evaluated by the pre-start checks in any mode (held or not, manual
+  or automated; the model's `operatorStart` guards, D-35); `expired-load` wins
   over `held`, and `another-contact-commanding` over the rest. A dynamic activity started by
   an operator must still be inside the dynamic window. `contact-held-up` may come at once.
   `contact.request` is sent once per at-risk load, `window_start` about the request time and
@@ -600,8 +653,13 @@ faults: []                     # increment 7
 - **Scheduling** is deterministic. Visibilities are taken in order of AOS (then SCID). Each
   gets the first antenna at its site that is free with the turnaround time; a visibility
   that would overlap the same spacecraft's previous contact (LOS₁ > AOS₂) or finds no antenna
-  is left out. Contact IDs are `C-<scid>-<nnnn>`, numbered per spacecraft by AOS, and stay
-  the same in every later version. Numbers count scheduled contacts only, so they have no gaps.
+  is left out. **Contact IDs** (REQ-065, BD-106, increment 8) are `c-` and the first 16
+  hexadecimal characters of SHA-256 over `<scenario>|<scid>|<site>|<visibility AOS>` (UTF-8,
+  AOS in the §2.4 time format), worked out once when the scenario is planned and the same in
+  every later version. They don't depend on any other contact, so leaving one out or adding
+  one changes no other ID. Two visibilities giving the same ID in one scenario stop
+  mission-planning at start-up with a scenario error. (Up to increment 7 they were
+  `C-<scid>-<nnnn>`, numbered per spacecraft by AOS.)
 - **Daily cycle (BD-36):** at the scenario start, Mission Planning publishes for each
   spacecraft a schedule from the start to the end of that day. Every day at `daily_at` it
   publishes a schedule from then to the end of the next day, writes the next day's load file
@@ -688,18 +746,29 @@ numbered from 1 in the order they start. A verified step publishes `task.advance
 step raises `ctx.StepFailed` (attributes `step`, `message`) in the script, which may catch it
 and carry on (the model's `recover`) or prompt.
 
-**How an execution ends:**
+**How an execution ends** (each row is a transition of `TaskExecutionStates`, BD-104):
 
-| What happens | `task.finish` |
-|---|---|
-| `run` returns and step `STEPS` was verified | `pass`, message `completed <N> steps` |
-| `run` returns otherwise | `fail`, `ended after step <k> of <N>`, no `failed_step` |
-| A step past `STEPS` starts | `fail`, `more steps than STEPS`, no `failed_step` |
-| `StepFailed` isn't caught | `fail`, `failed_step` and the step's message |
-| Any other exception | `fail`, `script error: <exception class name>`, no `failed_step` |
-| `task.cancel` while requested, running or prompting | `cancelled`, `cancelled: <reason>`, once the run has ended (command-control waits at most 2 s real for the script to unwind) |
-| `task.cancel` after `task.finish` | Nothing; logged at `info` with `cancel-after-finish`. A pass published first stands (TC-17) |
-| `task.cancel` for an unknown `execution_id` | `cancelled`, `cancelled before execute`; the ID is recorded, so a later `task.execute` with it is ignored |
+| What happens | `task.finish` | Transition (trigger) |
+|---|---|---|
+| Fetching or checking the script fails (steps 2, 3 above) | `fail`, as in step 2 or 3 | `unavailable` (`ScriptFail`) |
+| `run` returns and step `STEPS` was verified | `pass`, message `completed <N> steps` | `lastStepVerified` (`StepVerify`, `lastStep`) |
+| `run` returns otherwise | `fail`, `ended after step <k> of <N>`, no `failed_step` | `endedEarly` (`RunEnd`) |
+| A step past `STEPS` starts | `fail`, `more steps than STEPS`, no `failed_step` | `tooManySteps` (`StepOverrun`) |
+| `StepFailed` isn't caught | `fail`, `failed_step` and the step's message | `failed` (`StepFail`, neither guard) |
+| Any other exception | `fail`, `script error: <exception class name>`, no `failed_step` | `scriptError` (`ScriptError`) |
+| `task.cancel` while requested, running or prompting | `cancelled`, `cancelled: <reason>`, once the run has ended (command-control waits at most 2 s real for the script to unwind) | `cancelledEarly` or `cancelledRunning` (`TaskCancel`) |
+| `task.cancel` after `task.finish` | Nothing; logged at `info` with `cancel-after-finish`. A pass published first stands (TC-17) | None: `complete` accepts nothing |
+| `task.cancel` for an unknown `execution_id` | `cancelled`, `cancelled before execute`; the ID is recorded, so a later `task.execute` with it is ignored | The machine is created in `requested`, then `cancelledEarly` |
+| command-control restarts while the execution isn't complete | `fail`, `interrupted by restart` (**Restart** below) | `interruptedRequested` or `interruptedRunning` (`ExecutorRestart`) |
+
+A failed step the script catches is `recover` (`StepFail`, `recoverable`); a prompt after a
+failed step is `prompt` (`StepFail`, `promptDefined`), and `ctx.prompt` with no failed step
+is `promptWithoutFailure` (`ScriptPrompt`). Whether a failed step was recoverable or had a
+prompt is known only from what the script does next, so the runner fires `StepFail` then.
+passplan-executive's copy of the machine sees only the task events: it fires
+`ScriptPrompt` for a `task.prompt` without `failed_step` and `StepFail` (`promptDefined`)
+for one with it, and records every `fail` finish after `task.begin` as `failed`, and before
+it as `unavailable` (the message says which path it was).
 
 **The cancel guarantee (REQ-064, BD-102).** passplan-executive releases a spacecraft for its
 next task of scope spacecraft only on `task.finish` (`SpacecraftCommanding`, REQ-028), so
@@ -742,7 +811,7 @@ every timeout.
   as the condition holds, and fails with `condition not met within <t> s` at the timeout, or
   `invalid condition` if it doesn't parse.
 - `await ctx.prompt(text)`: not a step. Publishes `task.prompt` and moves the execution to
-  `prompting`. It never returns: in v1 every prompt response cancels the execution (BD-20,
+  `prompting` (`prompt` after a failed step, else `promptWithoutFailure`). It never returns: in v1 every prompt response cancels the execution (BD-20,
   BD-56).
 - `await ctx.sleep(seconds)`: not a step.
 - `ctx.log(text)`: not a step. Appends to the execution's log (at most 50 entries of 200
@@ -794,8 +863,8 @@ from the offsets saved in Redis (ADR 0008).
   every 2 s, and at once after any command is received.
 - **API:** `GET /v1/spacecraft` and `GET /v1/spacecraft/{scid}`: the vehicle's actual values
   (404 if unknown). `POST /v1/faults` with `{kind: "set-telemetry", scid, values{}}` sets
-  `battery_soc`, `storage_used_pct`, `temperature_c` or `safe_mode` and returns the new
-  values; TC-15 uses it. Other kinds come in increment 7 and get 422 until then.
+  `battery_soc`, `storage_used_pct`, `temperature_c`, `safe_mode` or (increment 8)
+  `schedule_version` (an integer ≥ 0) and returns the new values; TC-15 and TC-66 use it. Other kinds come in increment 7 and get 422 until then.
 
 ### 6.5 ground (increment 3)
 
@@ -942,6 +1011,57 @@ bodies with an `at` time and the emulator's name; sim-clock's scenario runner po
 
 ---
 
+### 6.9 Contact identity: what changes (increment 8, REQ-065, BD-106)
+
+The rule is in REQ-065 and §2.4: a contact ID is `c-<16 lowercase hex>`, assigned once by
+Mission Planning, kept in every schedule version even when the contact's times, antenna or
+type change, never reused, and independent of any other contact. passplan-executive
+identifies a contact by its ID only (REQ-003): the same ID with new times is the same
+contact, updated in place; a new ID is a new contact. Activity IDs don't change:
+`act-<scid>-<nnnn>` numbers the scenario file's extra activities, which no replan changes,
+and `spc-load-<scid>-<yyyy-mm-dd>` names its load. Every place that changes:
+
+- **Contracts** (`libs/contracts`): add `ContactId = Annotated[str,
+  StringConstraints(pattern=r"^c-[0-9a-f]{16}$")]` in `fields.py` and use it for every
+  contact ID field: `schedule.py` (scheduled contact; load-file contact), `contacts.py`
+  (`contact_id` of the contact events, `overlapped_contact_id`, the contact-complete
+  payload), `forecast.py`, `lists.py`, `operations.py` (operator-action record, optional),
+  `rf.py` and `status.py`. Regenerate `api/*.openapi.json` (the `contact_id` fields and
+  path parameters of passplan-executive, ground and passplan-ui).
+- **mission-planning:** `planning.py` (module doc and `schedule()`): the derived ID
+  instead of the per-spacecraft counter, and the collision check. Load files carry the new
+  IDs (they copy the schedule's).
+- **passplan-executive:** no format dependency. `apply_schedule` and `_changed` already
+  match by `contact_id` only, which is the rule. Path parameter `{contact_id}` of the
+  operator API takes the new form.
+- **PostgreSQL:** no schema change (`contact_execution.contact_id` is text, unique with
+  `scid`). No data migration: old `C-` rows aren't converted.
+- **Redis:** key patterns are unchanged (`passplan-executive:contact:{contact_id}`,
+  `passplan-ui:contact:{contact_id}`, `ground:contact:{contact_id}`, …); only the values
+  of `{contact_id}` change.
+- **Topics:** no new topic or type; `contact_id` in `contact-schedule.update`,
+  `contact.*`, `task.execute`, `activity.complete`, `forecast.update`, the RF and ground
+  signal events and `operator-action.record` takes the new form. Old events on the
+  retained topics would fail validation.
+- **UI:** URLs `/upcoming/{contact_id}`, `/contacts/{contact_id}/hold`, `…/resume`,
+  `…/activities/{activity_id}/start` and `…/cancel`, element ids and SSE event names
+  `contact-{contact_id}` take the new form; nothing parses the ID.
+- **Docs:** this section, §2.4, §6.1, the event catalog's `contact-schedule.update` row,
+  and the label example in `logging.md`.
+- **Unit tests** with `C-…` fixtures: mission-planning `test_planning.py`,
+  `test_planner.py` (assert the numbering; rewrite for the derivation) and `test_faults.py`;
+  passplan-executive `test_engine.py`, `test_api_and_reconcile.py`,
+  `test_operator_api.py`; ground `test_ground.py`; contracts `test_contact_payloads.py`,
+  `test_contracts.py`, `test_payloads.py`, `test_task_payloads.py`,
+  `test_operator_payloads.py`, `test_forecast_and_watchdog_payloads.py`; service-kit
+  `test_logs.py` and `test_plumbing.py` (examples only; change them for consistency).
+- **Acceptance tests (the verifier's):** `support/planning.py` (`CONTACT_ID` regex),
+  `test_spec_mission_planning.py` (format check; the "consecutive, no gaps" check goes),
+  `support/rf.py` and `support/standins.py` (stand-in IDs) and
+  `test_spec_command_control_ctx.py` (a fixture); TC-67 is new.
+- **Deploying:** `make clean` before the first start of this version, because PostgreSQL,
+  Redis and the topics hold `C-` IDs.
+
 ## 7. passplan-ui (ADR 0011)
 
 FastAPI, Jinja2 templates and HTMX (vendored in the repository), one CSS file and a few lines
@@ -979,7 +1099,11 @@ by version with their SHA-256 in a comment, from the projects' official releases
   never appear in it (REQ-056).
 - **Spacecraft** (`/spacecraft/{scid}`): its dynamic list in order, PassplanMode,
   DynamicListMode and the `schedule_version` the spacecraft reports (Mission Planning's
-  contact-schedule version is shown separately). From increment 6 it has list edits and
+  contact-schedule version is shown separately). From increment 8 it shows the SPC load as
+  two values (BD-107): **uploaded** (`schedule_version`, load date and time, or "none") and
+  **active** (the reported `schedule_version`), with `data-load-state` `none`,
+  `active` (reported ≥ uploaded) or `not-active` (reported < uploaded after the 2 s
+  tolerance of §4.5); `not-active` is shown in the alert style. From increment 6 it has list edits and
   pause and mode buttons for a selection of spacecraft (§4.9). Buttons are never hidden:
   a refused request shows the problem's status and `detail`.
 - **History** (`/history?scid=`): completed contacts newest first with grade; opening one

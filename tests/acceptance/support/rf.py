@@ -50,7 +50,8 @@ TELEMETRY = (
     "command_count",
     "burn_complete",
 )
-SETTABLE = ("battery_soc", "storage_used_pct", "temperature_c", "safe_mode")
+# §6.4; `schedule_version` (an integer >= 0) from increment 8, for TC-66 (BD-107).
+SETTABLE = ("battery_soc", "storage_used_pct", "temperature_c", "safe_mode", "schedule_version")
 INITIAL: dict[str, Any] = {
     "tx_state": "off",
     "battery_soc": 80,
@@ -238,7 +239,7 @@ class StandIn:
         contact_id: str | None = None,
     ) -> Contact:
         self._n += 1
-        cid = contact_id or f"C-{self.scid}-{self._n:04d}"
+        cid = contact_id or planning.new_contact_id()  # #28: valid as old and new IDs
         return Contact(self.scid, cid, antenna, aos, los, contact_type)
 
     def publish(self, contacts: list[Contact], *, again: dict[str, Any] | None = None) -> dict:

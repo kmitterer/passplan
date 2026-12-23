@@ -20,7 +20,7 @@ How to read the diagrams:
 | [ContactExecutionStates](#contactexecutionstates) | 10 | 8 |
 | [TemplateActivityStates](#templateactivitystates) | 6 | 10 |
 | [TaskStates](#taskstates) | 17 | 27 |
-| [TaskExecutionStates](#taskexecutionstates) | 8 | 9 |
+| [TaskExecutionStates](#taskexecutionstates) | 8 | 15 |
 | [DynamicActivityStates](#dynamicactivitystates) | 3 | 7 |
 | [SpacecraftCommanding](#spacecraftcommanding) | 2 | 2 |
 | [PassplanMode](#passplanmode) | 2 | 2 |
@@ -200,7 +200,7 @@ stateDiagram-v2
 
 ## TaskExecutionStates
 
-One attempt by command-control to execute a task (BD-35). A retry is a new task execution. A duplicate task.execute with a known execution ID is ignored (REQ-030). Prompt responses don't reach the execution: passplan-executive sends task.cancel for both cancel and retry. On retry it sends a new task.execute only after this execution's task.finish (BD-56). The machine runs in command-control, which owns task executions; passplan-executive keeps a copy of each execution's state, driven by command-control's events (design.md sections 4.1 and 6.3).
+One attempt by command-control to execute a task (BD-35). A retry is a new task execution. A duplicate task.execute with a known execution ID is ignored (REQ-030). Prompt responses don't reach the execution: passplan-executive sends task.cancel for both cancel and retry. On retry it sends a new task.execute only after this execution's task.finish (BD-56). The machine runs in command-control, which owns task executions; passplan-executive keeps a copy of each execution's state, driven by command-control's events (design.md sections 4.1 and 6.3). Every path command-control takes is a transition (BD-104): a prompt with or without a failed step, a run that ends early, too many steps, a script error and a restart. A task.cancel for an execution ID command-control doesn't know creates the machine in requested and fires cancelledEarly at once (message "cancelled before execute"); the ID is kept, so a later task.execute with it is a duplicate and is ignored.
 
 ```mermaid
 stateDiagram-v2
@@ -213,6 +213,7 @@ stateDiagram-v2
         running_executing --> running_executing : StepVerify [not lastStep]
         running_executing --> running_executing : StepFail [recoverable]
         running_executing --> running_prompting : StepFail [not recoverable and promptDefined]
+        running_executing --> running_prompting : ScriptPrompt
     }
     state complete {
         state "pass" as complete_pass
@@ -222,9 +223,14 @@ stateDiagram-v2
     requested --> running : ScriptLoad
     requested --> complete_fail : ScriptFail
     requested --> complete_cancelled : TaskCancel
+    requested --> complete_fail : ExecutorRestart
     running --> complete_pass : StepVerify [lastStep]
     running --> complete_fail : StepFail [not recoverable and not promptDefined]
+    running_executing --> complete_fail : RunEnd
+    running_executing --> complete_fail : StepOverrun
+    running_executing --> complete_fail : ScriptError
     running --> complete_cancelled : TaskCancel
+    running --> complete_fail : ExecutorRestart
 ```
 
 | Transition | From | Event | Guard | Action | To |
@@ -232,12 +238,18 @@ stateDiagram-v2
 | loaded | requested | ScriptLoad |  |  | running |
 | unavailable | requested | ScriptFail |  |  | complete.fail |
 | cancelledEarly | requested | TaskCancel |  |  | complete.cancelled |
+| interruptedRequested | requested | ExecutorRestart |  |  | complete.fail |
 | lastStepVerified | running | StepVerify | `lastStep` |  | complete.pass |
 | failed | running | StepFail | `not recoverable and not promptDefined` |  | complete.fail |
+| endedEarly | running.executing | RunEnd |  |  | complete.fail |
+| tooManySteps | running.executing | StepOverrun |  |  | complete.fail |
+| scriptError | running.executing | ScriptError |  |  | complete.fail |
 | cancelledRunning | running | TaskCancel |  |  | complete.cancelled |
+| interruptedRunning | running | ExecutorRestart |  |  | complete.fail |
 | nextStep | running.executing | StepVerify | `not lastStep` |  | running.executing |
 | recover | running.executing | StepFail | `recoverable` |  | running.executing |
 | prompt | running.executing | StepFail | `not recoverable and promptDefined` |  | running.prompting |
+| promptWithoutFailure | running.executing | ScriptPrompt |  |  | running.prompting |
 
 ## DynamicActivityStates
 

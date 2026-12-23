@@ -367,8 +367,14 @@ class TestApi:
             assert answer.status_code == 200
             assert answer.json()["values"]["battery_soc"] == 5
             assert client.get("/v1/spacecraft/101").json()["values"]["battery_soc"] == 5
+            # BD-107: the reported schedule_version, so a load can be uploaded but not active
+            older = {**body, "values": {"schedule_version": 0}}
+            assert client.post("/v1/faults", json=older).json()["values"]["schedule_version"] == 0
 
             for bad, status in [
+                ({**body, "values": {"schedule_version": -1}}, 422),
+                ({**body, "values": {"schedule_version": 1.5}}, 422),
+                ({**body, "values": {"schedule_version": "2"}}, 422),
                 ({**body, "kind": "no-link"}, 422),
                 ({**body, "values": {}}, 422),
                 ({**body, "values": {"tx_state": "on"}}, 422),

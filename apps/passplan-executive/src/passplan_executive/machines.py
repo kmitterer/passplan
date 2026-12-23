@@ -54,6 +54,15 @@ def all_of(*checks: Guard) -> Guard:
     return check
 
 
+def not_(inner: Guard) -> Guard:
+    """The guard ``not (...)``."""
+
+    def check(guards: Mapping[str, Any]) -> bool:
+        return not inner(guards)
+
+    return check
+
+
 @dataclass(frozen=True)
 class Transition:
     name: str
@@ -168,22 +177,38 @@ TEMPLATE_ACTIVITY = Table(
     "TemplateActivityStates",
     initial="planned",
     transitions=(
-        T("due", "planned", "ActivityDue", "executing", flag("checksPass"), "checksPass"),
+        T(
+            "due",
+            "planned",
+            "ActivityDue",
+            "executing",
+            all_of(
+                flag("spacecraftOperating"),
+                flag("contactAutomated"),
+                flag("approved"),
+                flag("checksPass"),
+            ),
+            "spacecraftOperating and contactAutomated and approved and checksPass",
+        ),
         T(
             "dueFailsChecks",
             "planned",
             "ActivityDue",
             "complete.cancelled",
-            flag("checksPass", False),
-            "not checksPass",
+            all_of(
+                flag("spacecraftOperating"),
+                flag("contactAutomated"),
+                not_(all_of(flag("approved"), flag("checksPass"))),
+            ),
+            "spacecraftOperating and contactAutomated and not (approved and checksPass)",
         ),
         T(
             "operatorStart",
             "planned",
             "ActivityStartCommand",
             "executing",
-            flag("checksPass"),
-            "checksPass",
+            all_of(flag("spacecraftOperating"), flag("approved"), flag("checksPass")),
+            "spacecraftOperating and approved and checksPass",
         ),
         T("operatorCancel", "planned", "CancelCommand", "complete.cancelled"),
         # The approval deadline is absolute: no hold or pause guard (D-27, REQ-023).
@@ -296,8 +321,11 @@ TASK = Table(
 # ---------------------------------------------------------------- TaskExecutionStates
 # passplan-executive's mirror of command-control's execution, from its task events:
 # task.begin is ScriptLoad, task.advance a StepVerify that isn't the last, task.prompt a
-# StepFail with a prompt, and task.finish the ending (pass: lastStepVerified; fail:
-# failed, or unavailable before any begin; cancelled: cancelledEarly or cancelledRunning).
+# StepFail with a prompt when it has a failed_step and a ScriptPrompt when it hasn't (BD-104),
+# and task.finish the ending (pass: lastStepVerified; fail: failed, or unavailable before any
+# begin, whichever path command-control took; cancelled: cancelledEarly or cancelledRunning).
+# RunEnd, StepOverrun, ScriptError and ExecutorRestart are command-control's own: no task
+# event tells them apart from failed.
 
 TASK_EXECUTION = Table(
     "TaskExecutionStates",
@@ -307,6 +335,7 @@ TASK_EXECUTION = Table(
         T("loaded", "requested", "ScriptLoad", "running"),
         T("unavailable", "requested", "ScriptFail", "complete.fail"),
         T("cancelledEarly", "requested", "TaskCancel", "complete.cancelled"),
+        T("interruptedRequested", "requested", "ExecutorRestart", "complete.fail"),
         T(
             "nextStep",
             "running.executing",
@@ -331,6 +360,7 @@ TASK_EXECUTION = Table(
             all_of(flag("recoverable", False), flag("promptDefined")),
             "not recoverable and promptDefined",
         ),
+        T("promptWithoutFailure", "running.executing", "ScriptPrompt", "running.prompting"),
         T(
             "lastStepVerified",
             "running",
@@ -347,7 +377,11 @@ TASK_EXECUTION = Table(
             all_of(flag("recoverable", False), flag("promptDefined", False)),
             "not recoverable and not promptDefined",
         ),
+        T("endedEarly", "running.executing", "RunEnd", "complete.fail"),
+        T("tooManySteps", "running.executing", "StepOverrun", "complete.fail"),
+        T("scriptError", "running.executing", "ScriptError", "complete.fail"),
         T("cancelledRunning", "running", "TaskCancel", "complete.cancelled"),
+        T("interruptedRunning", "running", "ExecutorRestart", "complete.fail"),
     ),
 )
 
@@ -357,8 +391,27 @@ DYNAMIC_ACTIVITY = Table(
     "DynamicActivityStates",
     initial="listed",
     transitions=(
-        T("select", "listed", "ActivitySelect", "executing"),
-        T("operatorStart", "listed", "ActivityStartCommand", "executing"),
+        T(
+            "select",
+            "listed",
+            "ActivitySelect",
+            "executing",
+            all_of(
+                flag("spacecraftOperating"),
+                flag("contactAutomated"),
+                flag("listAutomated"),
+                flag("approved"),
+            ),
+            "spacecraftOperating and contactAutomated and listAutomated and approved",
+        ),
+        T(
+            "operatorStart",
+            "listed",
+            "ActivityStartCommand",
+            "executing",
+            all_of(flag("spacecraftOperating"), flag("approved")),
+            "spacecraftOperating and approved",
+        ),
         T("removeListed", "listed", "ActivityDelist", "removed"),
         T("removeWhileExecuting", "executing", "ActivityDelist", "executing"),
         T("passed", "executing", "TaskComplete", "removed", result_is("pass")),

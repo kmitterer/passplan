@@ -26,7 +26,7 @@ application → stdout (ECS JSON) → Filebeat → Elasticsearch → Kibana
   "event.outcome": "failure",
   "event.reason": "time-fit",
   "sim.time": "2026-12-22T03:14:10.000Z",
-  "labels": { "contact_id": "C-1042", "scid": "42", "activity_id": "A-7" }
+  "labels": { "contact_id": "c-3f9a0c71d24be856", "scid": "42", "activity_id": "A-7" }
 }
 ```
 
@@ -230,6 +230,15 @@ logged once, when they end. Events the UI can't read are logged by the shared co
 
 `details` is ECS `flattened`: values are strings, numbers, booleans, or objects and lists of
 them (`details.offsets`).
+
+### 3.6 Actions of increment 8
+
+| `event.action` | Level | Application | When |
+|---|---|---|---|
+| `load-uploaded` | info | passplan-executive | An `spc-load` task passed: the load is recorded as uploaded (REQ-011, BD-107). `labels` carry the contact and `activity_id`, `task_id`; `details.schedule_version` and `details.load_date`. A load whose arguments have no integer `schedule_version` is logged at `warn` with `event.reason` `no-schedule-version` and not recorded |
+| `alert-raised` | warn | passplan-executive | `load-at-risk` (critical) also when the spacecraft reports an older `schedule_version` than the uploaded load more than 2 s after the upload, once per load; `labels` carry `activity_id`, `schedule_version` and `reported_schedule_version` |
+| `contacts-built` | info | passplan-executive | Also `Contact accepted again: its overlap is gone` with `event.reason` `overlap-gone`: a contact rejected for an overlap got a new scheduled contact execution (REQ-009, BD-105); `labels` carry `scid` and `contact_id`. Nothing is published for it |
+| `execution-interrupted` | warn | command-control | Now also `details.transition`: `interruptedRequested` or `interruptedRunning` (`ExecutorRestart`, BD-104) |
 
 **Never logged:** passwords, tokens, connection strings, request or event bodies, and the
 values of procedure arguments (their names are fine). The shared logger accepts only the

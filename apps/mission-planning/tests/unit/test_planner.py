@@ -239,7 +239,7 @@ async def test_outcomes_of_issued_activities_are_recorded_with_the_offset() -> N
             scid="101",
             activity_id="spc-load-101-2027-01-05",
             procedure_id="spc-load",
-            contact_id="C-101-0003",
+            contact_id="c-0123456789abcdef",
             task_id="t-1",
         ),
     )

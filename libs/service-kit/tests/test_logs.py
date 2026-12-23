@@ -74,7 +74,7 @@ def test_only_logging_md_fields() -> None:
             **{
                 "event.action": "contact-started",
                 "event.outcome": "success",
-                "labels": {"scid": 42, "contact_id": "C-1", "password": "x"},
+                "labels": {"scid": 42, "contact_id": "c-0000000000000001", "password": "x"},
                 "details": {"attempt": 2},
                 "password": "hunter2",
                 "connection_string": "postgresql://u:p@h/db",
@@ -83,7 +83,7 @@ def test_only_logging_md_fields() -> None:
         )
     )
     assert set(out) <= ALLOWED_TOP_LEVEL
-    assert out["labels"] == {"scid": "42", "contact_id": "C-1"}
+    assert out["labels"] == {"scid": "42", "contact_id": "c-0000000000000001"}
     assert out["details"] == {"attempt": 2}
     assert "hunter2" not in json.dumps(out)
     assert out["ecs.version"] == "8.11.0"

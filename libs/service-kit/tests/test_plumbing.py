@@ -82,8 +82,14 @@ async def test_retry_with_backoff_retries_until_success(monkeypatch: pytest.Monk
 class TestRedisKeys:
     def test_patterns(self) -> None:
         assert redis_keys.SimClock.CLOCK_ANCHOR == "sim-clock:clock:anchor"
-        assert redis_keys.Executive.contact("C-101-0003") == "passplan-executive:contact:C-101-0003"
-        assert redis_keys.Executive.contact_tasks("C-1") == "passplan-executive:contact:C-1:tasks"
+        assert (
+            redis_keys.Executive.contact("c-0000010100000003")
+            == "passplan-executive:contact:c-0000010100000003"
+        )
+        assert (
+            redis_keys.Executive.contact_tasks("c-0000000000000001")
+            == "passplan-executive:contact:c-0000000000000001:tasks"
+        )
         assert redis_keys.Executive.CONTACTS_ACTIVE == "passplan-executive:contacts:active"
         assert (
             redis_keys.Executive.forecast_cache("101") == "passplan-executive:cache:v1:forecast:101"
@@ -95,7 +101,9 @@ class TestRedisKeys:
             "mission-planning:spacecraft:7:activities"
         )
         assert redis_keys.Spacecraft.vehicle("7") == "spacecraft:vehicle:7"
-        assert redis_keys.Ground.contact("C-1") == "ground:contact:C-1"
+        assert (
+            redis_keys.Ground.contact("c-0000000000000001") == "ground:contact:c-0000000000000001"
+        )
         assert redis_keys.Ground.SCHEDULES == "ground:schedules"
         assert redis_keys.Ground.CONTACTS_ACQUIRED == "ground:contacts:acquired"
         assert redis_keys.CommandControl.execution("e-1") == "command-control:execution:e-1"

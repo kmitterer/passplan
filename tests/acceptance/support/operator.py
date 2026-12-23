@@ -60,6 +60,9 @@ CANCEL_PENDING = "cancel-pending"
 NOT_RUNNING = "not-running"
 ANOTHER_CONTACT = "another-contact-commanding"
 EXPIRED_LOAD = "expired-load"
+# Increment 8 (logging.md 409 codes; design.md §4.3, D-36): an operator start, or a retry
+# answer, while the spacecraft's passplan is paused.
+PAUSED = "paused"
 CODES = {
     HELD,
     DOES_NOT_FIT,
@@ -70,6 +73,7 @@ CODES = {
     NOT_RUNNING,
     ANOTHER_CONTACT,
     EXPIRED_LOAD,
+    PAUSED,
 }
 
 # event-catalog.md §2.5: the record's `action`.
@@ -101,6 +105,11 @@ MODE_FIELD = "mode"
 SELECTION_FIELD = "selection_id"
 HELD_FIELD = "held"
 RECORD_WITHIN_REAL_S = 5.0  # a bound on waiting for a record, not a tolerance
+# Increment 8 (design.md §4.5, BD-107): `GET /v1/spacecraft` adds `uploaded_load`
+# {schedule_version, load_date, activity_id, uploaded_at}, absent before the first upload,
+# next to the active `schedule_version` (telemetry). [assumed: null counts as absent]
+UPLOADED_LOAD = "uploaded_load"
+UPLOADED_FIELDS = ("schedule_version", "load_date", "activity_id", "uploaded_at")
 
 ASSUMED = (
     "operator: prompt response body {response: retry|cancel, reason?}",
@@ -112,6 +121,8 @@ ASSUMED = (
     "time is the envelope time",
     "operator: GET /v1/contacts/{id} has held (boolean)",
     "operator: GET /v1/spacecraft items {scid, passplan_mode, dynamic_list_mode, schedule_version}",
+    f"operator (increment 8): {UPLOADED_LOAD} absent or null before the first upload",
+    "operator (increment 8): 409 `paused` answers an operator start and a retry while paused",
 )
 
 
@@ -355,6 +366,12 @@ def spacecraft(scid: str) -> dict[str, Any] | None:
         if isinstance(s, dict) and str(s.get("scid")) == scid:
             return s
     return None
+
+
+def uploaded_load(scid: str) -> dict[str, Any] | None:
+    """`scid`'s `uploaded_load` (design.md §4.5, BD-107), or None before the first upload."""
+    value = (spacecraft(scid) or {}).get(UPLOADED_LOAD)
+    return value if isinstance(value, dict) else None
 
 
 def wait_spacecraft(scid: str, field: str, value: Any, timeout_s: float = 5.0) -> Any:

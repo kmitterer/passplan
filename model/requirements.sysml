@@ -2,11 +2,13 @@ package PassPlanRequirements {
     doc /* Requirements for passplan and the demo. Every requirement has a stable
          * short name REQ-nnn, never reused; tests that verify it carry the same ID.
          *   REQ-0xx  passplan-executive functional requirements, traced to CONOPS CAP-nn,
-         *            and the interface requirements on command-control they rely on
-         *            (CommandControlRequirement, BD-102)
+         *            and the interface requirements on command-control and
+         *            Mission Planning they rely on (CommandControlRequirement, BD-102;
+         *            MissionPlanningRequirement, BD-106)
          *   REQ-1xx  passplan-administrator functional requirements
          *   REQ-7xx  demo environment requirements
-         *   REQ-9xx  platform (Kubernetes readiness) requirements
+         *   REQ-9xx  platform (Kubernetes readiness) requirements, for every
+         *            application (PlatformRequirement, BD-110)
          * Default values quoted here are configurable unless stated otherwise.
          * Times are simulated time unless marked wall clock: processing-latency
          * limits (REQ-007, REQ-008, REQ-053, REQ-055, REQ-064) are wall clock, so that they
@@ -46,6 +48,21 @@ package PassPlanRequirements {
         subject commandControl : CommandControlEmulator;
     }
 
+    requirement def MissionPlanningRequirement {
+        doc /* Base for interface requirements whose subject is Mission Planning (the
+             * mission-planning emulator in the demo): what passplan-executive relies on
+             * Mission Planning to do (BD-106). Numbered with passplan-executive's
+             * requirements, like CommandControlRequirement. */
+        subject missionPlanning : MissionPlanningEmulator;
+    }
+
+    requirement def PlatformRequirement {
+        doc /* Base for the platform requirements REQ-901 to REQ-905, whose subject is
+             * every application, not only passplan-executive (BD-110): each of the eight
+             * applications shall meet each of them. Their IDs are unchanged. */
+        subject application : Application;
+    }
+
     // ---------------- Ingest and contact execution building (CAP-01, CAP-02, CAP-12) ----------------
 
     requirement <'REQ-001'> ingestContactSchedule : ServiceRequirement {
@@ -68,7 +85,29 @@ package PassPlanRequirements {
         doc /* When a newer schedule for a spacecraft changes a contact, passplan-executive shall
              * update its contact execution in place; when it no longer contains a
              * contact, passplan-executive shall cancel the contact execution. A contact execution
-             * that is already active shall finish under the schedule it started with. */
+             * that is already active shall finish under the schedule it started with.
+             * A contact is the same contact when it has the same contact ID (REQ-065);
+             * passplan-executive never infers identity from times or antenna.
+             * When a newer schedule has again a contact whose execution was cancelled,
+             * or changes a contact whose execution was rejected, passplan-executive
+             * shall replace that execution with a new scheduled one; the events already
+             * published are the record of the old one (BD-105). */
+        @ConopsTrace { refs = ("CAP-01", "CAP-02"); }
+    }
+
+    requirement <'REQ-065'> contactIdentity : MissionPlanningRequirement {
+        doc /* Mission Planning shall give each contact an ID of the form c-<uid>, where
+             * <uid> is 16 lowercase hexadecimal characters (^c-[0-9a-f]{16}$), assigned
+             * once. The ID shall stay the same in every later schedule version, also
+             * when the contact's AOS, LOS, antenna or contact type change, shall not
+             * depend on any other contact, and shall never be used for a different
+             * contact; a different pass is a new contact with a new ID (BD-106). The
+             * demo's mission-planning derives it deterministically, so that two runs of
+             * a scenario give the same IDs (REQ-703): the first 16 hexadecimal
+             * characters of SHA-256 over scenario, SCID, site and the visibility's AOS
+             * (docs/design.md section 6.1). A contact-schedule.update with an ID of
+             * another form fails contract validation and is skipped (design.md section
+             * 2.4). */
         @ConopsTrace { refs = ("CAP-01", "CAP-02"); }
     }
 
@@ -111,7 +150,12 @@ package PassPlanRequirements {
              * same spacecraft where AOS of the second minus LOS of the first is less
              * than the minimum gap (default 0 s; a gap equal to the minimum is accepted,
              * so one contact can start at the exact moment the previous one ends), moving its contact execution to
-             * rejected and publishing an event with both contact IDs. */
+             * rejected and publishing an event with both contact IDs. The rejection
+             * shall hold only while the overlap does: after each schedule update and
+             * each catalog change, a contact rejected for an overlap that no longer
+             * overlaps a scheduled, active or complete contact of its spacecraft, and
+             * whose contact.start is still ahead, shall get a new scheduled contact
+             * execution (BD-105). */
         @ConopsTrace { refs = "CAP-01"; }
     }
 
@@ -120,9 +164,13 @@ package PassPlanRequirements {
     requirement <'REQ-011'> confirmSpcLoad : ServiceRequirement {
         doc /* passplan-executive shall run the spc-load activity that Mission Planning adds to the
              * dynamic list allocated to a spacecraft, with the loadfile's absolute path as its
-             * argument (BD-37), as a dynamic activity (REQ-035, REQ-037), and shall
-             * mark the load active for that spacecraft only when the task passes; the
-             * active schedule_version is shown from spacecraft state (BD-36). */
+             * argument (BD-37), as a dynamic activity (REQ-035, REQ-037). It shall keep
+             * two facts per spacecraft (BD-107): the load is uploaded when its task
+             * passes, and the active schedule_version is the one spacecraft telemetry
+             * reports (BD-36, BA-01). If a state report sampled more than 2 s (one
+             * telemetry frame) after the upload passed shows a schedule_version lower
+             * than the uploaded one, passplan-executive shall raise the alert
+             * load-at-risk, once per uploaded load. */
         @ConopsTrace { refs = "CAP-03"; }
     }
 
@@ -341,7 +389,8 @@ package PassPlanRequirements {
     requirement <'REQ-040'> pause : ServiceRequirement {
         doc /* passplan-executive shall keep a PassplanMode (operating or paused) per spacecraft,
              * which the Ops Lead may set for a selection of spacecraft (one, several or
-             * all) (BD-44). For a paused spacecraft passplan-executive shall start no task, shall keep tracking
+             * all) (BD-44). For a paused spacecraft passplan-executive shall start no task,
+             * nor a new execution of a task for a retry, shall keep tracking
              * task executions already in progress, and shall still apply REQ-039 and
              * issue contact.start and contact.stop (BD-42). */
         @ConopsTrace { refs = "CAP-08"; }
@@ -576,7 +625,12 @@ package PassPlanRequirements {
              * store (a database or Redis) and continue each topic after the last event it
              * applied, without reading earlier events again. If its Redis data is lost,
              * it shall rebuild it from the source named in docs/redis-keys.md. No
-             * application shall read or write another's Redis keys (ADR 0008). */
+             * application shall read or write another's Redis keys (ADR 0008). Two
+             * exceptions (BD-108): a compacted reference topic (procedures, templates,
+             * the clock anchor) may be read from the start on every start-up, logged
+             * as consumer-replayed; and telemetry an application keeps in Redis may
+             * feed its start decisions (constraints, REQ-021), since a value is valid
+             * for only 10 s and a lost one counts as false. */
         @ConopsTrace { refs = ("CAP-11", "CAP-13"); }
     }
 
@@ -589,30 +643,30 @@ package PassPlanRequirements {
         @ConopsTrace { refs = "CAP-13"; }
     }
 
-    // ---------------- Platform (Kubernetes readiness) ----------------
+    // ---------------- Platform (Kubernetes readiness), every application (BD-110) ----------------
 
-    requirement <'REQ-901'> liveness : ServiceRequirement {
+    requirement <'REQ-901'> liveness : PlatformRequirement {
         doc /* The service shall expose GET /healthz that returns 200 while the
              * process is running, without checking dependencies. */
     }
 
-    requirement <'REQ-902'> readiness : ServiceRequirement {
+    requirement <'REQ-902'> readiness : PlatformRequirement {
         doc /* The service shall expose GET /readyz that returns 200 only when it
              * can serve traffic, and 503 otherwise. */
     }
 
-    requirement <'REQ-903'> gracefulShutdown : ServiceRequirement {
+    requirement <'REQ-903'> gracefulShutdown : PlatformRequirement {
         doc /* On SIGTERM the service shall stop accepting new requests, report
              * not-ready, and finish in-flight requests within the configured
              * shutdown timeout. */
     }
 
-    requirement <'REQ-904'> metrics : ServiceRequirement {
+    requirement <'REQ-904'> metrics : PlatformRequirement {
         doc /* The service shall expose Prometheus metrics at GET /metrics with
              * request rate, error count and duration per route. */
     }
 
-    requirement <'REQ-905'> structuredLogs : ServiceRequirement {
+    requirement <'REQ-905'> structuredLogs : PlatformRequirement {
         doc /* The service shall write structured JSON logs to stdout, each line
              * in the format of docs/logging.md (Elastic Common Schema field names),
              * carrying the trace ID when one exists, and never a secret, a

@@ -33,6 +33,15 @@ def test_table_has_the_models_transitions_in_order(table: m.Table) -> None:
     assert [t.name for t in table.transitions] == _model_transitions()[table.name]
 
 
+# The guards of an activity that may start: operating, automated, approved, checks pass.
+GO: dict[str, Any] = {
+    "spacecraftOperating": True,
+    "contactAutomated": True,
+    "listAutomated": True,
+    "approved": True,
+    "checksPass": True,
+}
+
 # (table, transition, from, trigger, guards, to)
 CASES: list[tuple[m.Table, str, str, str, dict[str, Any], str]] = [
     # ContactExecutionStates
@@ -59,13 +68,13 @@ CASES: list[tuple[m.Table, str, str, str, dict[str, Any], str]] = [
         "complete.fail",
     ),
     # TemplateActivityStates
-    (m.TEMPLATE_ACTIVITY, "due", "planned", "ActivityDue", {"checksPass": True}, "executing"),
+    (m.TEMPLATE_ACTIVITY, "due", "planned", "ActivityDue", GO, "executing"),
     (
         m.TEMPLATE_ACTIVITY,
         "dueFailsChecks",
         "planned",
         "ActivityDue",
-        {"checksPass": False},
+        {**GO, "checksPass": False},
         "complete.cancelled",
     ),
     (
@@ -73,7 +82,7 @@ CASES: list[tuple[m.Table, str, str, str, dict[str, Any], str]] = [
         "operatorStart",
         "planned",
         "ActivityStartCommand",
-        {"checksPass": True},
+        {**GO, "contactAutomated": False},
         "executing",
     ),
     (m.TEMPLATE_ACTIVITY, "operatorCancel", "planned", "CancelCommand", {}, "complete.cancelled"),
@@ -199,6 +208,7 @@ CASES: list[tuple[m.Table, str, str, str, dict[str, Any], str]] = [
     (m.TASK_EXECUTION, "loaded", "requested", "ScriptLoad", {}, "running.executing"),
     (m.TASK_EXECUTION, "unavailable", "requested", "ScriptFail", {}, "complete.fail"),
     (m.TASK_EXECUTION, "cancelledEarly", "requested", "TaskCancel", {}, "complete.cancelled"),
+    (m.TASK_EXECUTION, "interruptedRequested", "requested", "ExecutorRestart", {}, "complete.fail"),
     (m.TASK_EXECUTION, "nextStep", "running.executing", "StepVerify", {}, "running.executing"),
     (
         m.TASK_EXECUTION,
@@ -218,6 +228,14 @@ CASES: list[tuple[m.Table, str, str, str, dict[str, Any], str]] = [
     ),
     (
         m.TASK_EXECUTION,
+        "promptWithoutFailure",
+        "running.executing",
+        "ScriptPrompt",
+        {},
+        "running.prompting",
+    ),
+    (
+        m.TASK_EXECUTION,
         "lastStepVerified",
         "running.prompting",
         "StepVerify",
@@ -225,6 +243,9 @@ CASES: list[tuple[m.Table, str, str, str, dict[str, Any], str]] = [
         "complete.pass",
     ),
     (m.TASK_EXECUTION, "failed", "running.prompting", "StepFail", {}, "complete.fail"),
+    (m.TASK_EXECUTION, "endedEarly", "running.executing", "RunEnd", {}, "complete.fail"),
+    (m.TASK_EXECUTION, "tooManySteps", "running.executing", "StepOverrun", {}, "complete.fail"),
+    (m.TASK_EXECUTION, "scriptError", "running.executing", "ScriptError", {}, "complete.fail"),
     (
         m.TASK_EXECUTION,
         "cancelledRunning",
@@ -233,9 +254,24 @@ CASES: list[tuple[m.Table, str, str, str, dict[str, Any], str]] = [
         {},
         "complete.cancelled",
     ),
+    (
+        m.TASK_EXECUTION,
+        "interruptedRunning",
+        "running.prompting",
+        "ExecutorRestart",
+        {},
+        "complete.fail",
+    ),
     # DynamicActivityStates
-    (m.DYNAMIC_ACTIVITY, "select", "listed", "ActivitySelect", {}, "executing"),
-    (m.DYNAMIC_ACTIVITY, "operatorStart", "listed", "ActivityStartCommand", {}, "executing"),
+    (m.DYNAMIC_ACTIVITY, "select", "listed", "ActivitySelect", GO, "executing"),
+    (
+        m.DYNAMIC_ACTIVITY,
+        "operatorStart",
+        "listed",
+        "ActivityStartCommand",
+        {**GO, "contactAutomated": False, "listAutomated": False},
+        "executing",
+    ),
     (m.DYNAMIC_ACTIVITY, "removeListed", "listed", "ActivityDelist", {}, "removed"),
     (m.DYNAMIC_ACTIVITY, "removeWhileExecuting", "executing", "ActivityDelist", {}, "executing"),
     (m.DYNAMIC_ACTIVITY, "passed", "executing", "TaskComplete", {"result": "pass"}, "removed"),
@@ -288,13 +324,31 @@ REFUSED: list[tuple[m.Table, str, str, dict[str, Any]]] = [
     (m.CONTACT, "active.held", "ContactHold", {}),
     (m.CONTACT, "scheduled", "ContactStop", {}),
     (m.CONTACT, "complete.pass", "ContactStop", {}),
-    (m.TEMPLATE_ACTIVITY, "planned", "ActivityStartCommand", {"checksPass": False}),
+    (m.TEMPLATE_ACTIVITY, "planned", "ActivityStartCommand", {**GO, "checksPass": False}),
+    # #30: paused, held and unapproved refuse; neither due nor dueFailsChecks applies while
+    # paused or held, so the activity stays planned
+    (m.TEMPLATE_ACTIVITY, "planned", "ActivityDue", {**GO, "spacecraftOperating": False}),
+    (m.TEMPLATE_ACTIVITY, "planned", "ActivityDue", {**GO, "contactAutomated": False}),
+    (
+        m.TEMPLATE_ACTIVITY,
+        "planned",
+        "ActivityDue",
+        {**GO, "spacecraftOperating": False, "checksPass": False},
+    ),
+    (
+        m.TEMPLATE_ACTIVITY,
+        "planned",
+        "ActivityDue",
+        {**GO, "contactAutomated": False, "approved": False},
+    ),
+    (m.TEMPLATE_ACTIVITY, "planned", "ActivityStartCommand", {**GO, "spacecraftOperating": False}),
+    (m.TEMPLATE_ACTIVITY, "planned", "ActivityStartCommand", {**GO, "approved": False}),
     (m.TEMPLATE_ACTIVITY, "planned", "TaskComplete", {"result": "pass"}),
-    (m.TEMPLATE_ACTIVITY, "executing", "ActivityDue", {"checksPass": True}),
+    (m.TEMPLATE_ACTIVITY, "executing", "ActivityDue", GO),
     (m.TEMPLATE_ACTIVITY, "executing", "ContactStop", {}),
     (m.TEMPLATE_ACTIVITY, "planned", "ApprovalDecision", {"granted": True}),
     (m.TEMPLATE_ACTIVITY, "executing", "ApprovalDeadline", {}),
-    (m.TEMPLATE_ACTIVITY, "complete.cancelled", "ActivityDue", {"checksPass": True}),
+    (m.TEMPLATE_ACTIVITY, "complete.cancelled", "ActivityDue", GO),
     (m.TASK, "starting.waiting", "TaskFinish", {"result": "pass"}),
     (m.TASK, "starting.waiting", "TaskAdvance", {}),
     (m.TASK, "running.executing", "TaskBegin", {}),
@@ -309,8 +363,20 @@ REFUSED: list[tuple[m.Table, str, str, dict[str, Any]]] = [
     (m.TASK_EXECUTION, "running.executing", "ScriptLoad", {}),
     (m.TASK_EXECUTION, "running.prompting", "StepFail", {"recoverable": True}),
     (m.TASK_EXECUTION, "complete.pass", "TaskCancel", {}),
-    (m.DYNAMIC_ACTIVITY, "removed", "ActivitySelect", {}),
-    (m.DYNAMIC_ACTIVITY, "executing", "ActivitySelect", {}),
+    (m.TASK_EXECUTION, "running.prompting", "ScriptPrompt", {}),
+    (m.TASK_EXECUTION, "running.prompting", "RunEnd", {}),
+    (m.TASK_EXECUTION, "requested", "StepOverrun", {}),
+    (m.TASK_EXECUTION, "complete.fail", "ExecutorRestart", {}),
+    (m.DYNAMIC_ACTIVITY, "removed", "ActivitySelect", GO),
+    (m.DYNAMIC_ACTIVITY, "executing", "ActivitySelect", GO),
+    # #30: paused, held, manual and unapproved refuse a selection; paused and unapproved an
+    # operator's start
+    (m.DYNAMIC_ACTIVITY, "listed", "ActivitySelect", {**GO, "spacecraftOperating": False}),
+    (m.DYNAMIC_ACTIVITY, "listed", "ActivitySelect", {**GO, "contactAutomated": False}),
+    (m.DYNAMIC_ACTIVITY, "listed", "ActivitySelect", {**GO, "listAutomated": False}),
+    (m.DYNAMIC_ACTIVITY, "listed", "ActivitySelect", {**GO, "approved": False}),
+    (m.DYNAMIC_ACTIVITY, "listed", "ActivityStartCommand", {**GO, "spacecraftOperating": False}),
+    (m.DYNAMIC_ACTIVITY, "listed", "ActivityStartCommand", {**GO, "approved": False}),
     (m.DYNAMIC_ACTIVITY, "listed", "TaskComplete", {"result": "pass"}),
     (m.COMMANDING, "free", "TaskExecute", {"scopeSpacecraft": False}),
     (m.COMMANDING, "commanded", "TaskExecute", {"scopeSpacecraft": True}),

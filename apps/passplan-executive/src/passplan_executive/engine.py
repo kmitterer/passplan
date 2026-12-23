@@ -20,7 +20,7 @@ import logging
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from contracts import (
@@ -64,6 +64,7 @@ from passplan_executive.domain import (
     NO_LONGER_FITS,
     PAUSED,
     SCHEDULE_REPLACED,
+    SPC_LOAD,
     WATCHED,
     Activity,
     Catalog,
@@ -74,6 +75,7 @@ from passplan_executive.domain import (
     Procedure,
     Spacecraft,
     Task,
+    UploadedLoad,
     absolute,
     build_activities,
     check_constraints,
@@ -273,6 +275,11 @@ def apply_schedule(ctx: Ctx, update: ContactScheduleUpdate) -> None:
             # Back in the schedule, or changed after its rejection: a new contact execution.
             _replace(ctx, existing, item, update.schedule_version)
             built += 1
+        elif existing.phase == "rejected":
+            # Unchanged and still rejected: in the latest schedule (BD-105).
+            existing.schedule_version = update.schedule_version
+            ctx.touch(existing)
+    built += recheck_overlap_rejections(ctx)
     reject_overlaps(ctx)
     log.info(
         "Schedule applied",
@@ -368,7 +375,7 @@ def _reject(
 ) -> None:
     contact.state = m.CONTACT.fire(contact.state, "ContactReject")[1]
     contact.reason = (
-        f"overlaps contact {overlapped.contact_id}"
+        f"{OVERLAP_REASON}{overlapped.contact_id}"
         if overlapped is not None
         else f"no template for contact type {contact.contact_type}"
     )
@@ -386,6 +393,56 @@ def _reject(
         refs["overlapped_contact_id"] = overlapped.contact_id
     code = "contact-rejected" if overlapped is not None else "template-missing"
     _alert(ctx, code, f"Contact {contact.contact_id} rejected: {contact.reason}", refs)
+
+
+OVERLAP_REASON = "overlaps contact "
+"""The start of the reason of a contact rejected for an overlap (BD-09)."""
+MIN_GAP = timedelta(0)
+"""REQ-009's minimum gap from one contact's LOS to the next one's AOS (a gap equal to it is
+accepted)."""
+
+
+def _overlap(a: ContactExecution, b: ContactExecution) -> bool:
+    """The later AOS minus the earlier LOS is less than the minimum gap (REQ-009)."""
+    first, second = sorted((a, b), key=lambda c: (c.aos, c.contact_id))
+    return second.aos - first.los < MIN_GAP
+
+
+def recheck_overlap_rejections(ctx: Ctx) -> int:
+    """BD-105 (RecheckOverlapRejection, REQ-009): a rejection for an overlap holds only while
+    the overlap does. Each contact rejected for an overlap, in the latest schedule, whose
+    contact.start is ahead and which no scheduled, active or complete contact of the
+    spacecraft overlaps (other rejected ones don't count) gets a new scheduled contact
+    execution; nothing is published for it. Run before :func:`reject_overlaps`, which
+    rejects the later of two restored contacts that overlap each other again. How many
+    came back."""
+    sc = ctx.sc
+    kept = [c for c in sc.contacts.values() if c.phase in ("scheduled", "active", "complete")]
+    back = [
+        c
+        for c in sc.contacts.values()
+        if c.phase == "rejected"
+        and (c.reason or "").startswith(OVERLAP_REASON)
+        and c.schedule_version == sc.schedule_version
+        and c.start_at > ctx.now
+        and not any(_overlap(c, k) for k in kept)
+    ]
+    for contact in sorted(back, key=lambda c: (c.aos, c.contact_id)):
+        item = ScheduledContact(
+            contact_id=contact.contact_id,
+            antenna=contact.antenna,
+            aos=contact.aos,
+            los=contact.los,
+            contact_type=contact.contact_type,
+        )
+        _replace(ctx, contact, item, contact.schedule_version)
+        _info(
+            "Contact accepted again: its overlap is gone",
+            actions.CONTACTS_BUILT,
+            {"scid": sc.scid, "contact_id": contact.contact_id},
+            reason="overlap-gone",
+        )
+    return len(back)
 
 
 def reject_overlaps(ctx: Ctx) -> None:
@@ -436,6 +493,7 @@ def apply_catalog(
             )
             _replace(ctx, contact, item, contact.schedule_version)
     if contact_type is not None:
+        recheck_overlap_rejections(ctx)
         reject_overlaps(ctx)
     if procedure_id is not None:
         for activity in ctx.sc.dynamic:
@@ -598,7 +656,10 @@ def on_prompt(ctx: Ctx, prompt: TaskPrompt) -> None:
     if found is None:
         return
     contact, task, execution = found
-    _mirror(execution, "StepFail", promptDefined=True)
+    if prompt.failed_step is None:
+        _mirror(execution, "ScriptPrompt")  # promptWithoutFailure (BD-104)
+    else:
+        _mirror(execution, "StepFail", promptDefined=True)  # prompt
     execution.last_progress_at = ctx.now
     since = task.watch_since
     name = _task_fire(contact, task, "TaskPrompt")
@@ -766,6 +827,7 @@ def evaluate(ctx: Ctx) -> None:
         if contact.phase in ("scheduled", "active"):
             _evaluate_contact(ctx, contact)
     loads_at_risk(ctx)
+    load_not_active(ctx)
     purge(ctx)
 
 
@@ -914,6 +976,27 @@ def _checks(  # noqa: PLR0911 - one return per check, in order
     return None
 
 
+def approved(start: _Start) -> bool:
+    """The model's guard ``approved``: not hazardous, or granted for this contact."""
+    return not start.hazardous or start.approval == "granted"
+
+
+def activity_guards(
+    ctx: Ctx, contact: ContactExecution, is_approved: bool, checks_pass: bool
+) -> dict[str, bool]:
+    """The guards of ``TemplateActivityStates`` and ``DynamicActivityStates`` (#30):
+    ``spacecraftOperating``, ``contactAutomated``, ``listAutomated``, ``approved`` and
+    ``checksPass``. The checks test the approval first, so ``checksPass`` is false whenever
+    ``approved`` is; the guards give the same answer either way."""
+    return {
+        "spacecraftOperating": not ctx.sc.paused,
+        "contactAutomated": not contact.held,
+        "listAutomated": ctx.sc.dynamic_list_mode == "automated",
+        "approved": is_approved,
+        "checksPass": checks_pass,
+    }
+
+
 def template_start(activity: Activity) -> _Start:
     return _Start(
         activity.scope,
@@ -965,7 +1048,10 @@ def checks(
 
 def retry_checks(ctx: Ctx, contact: ContactExecution, task: Task) -> Refusal | None:
     """The pre-start checks for a retry of ``task`` (BD-85): its own execution doesn't
-    count as another one commanding; a granted approval still holds."""
+    count as another one commanding; a granted approval still holds. A paused spacecraft
+    starts no new execution, a retry included (REQ-040, D-36); a hold doesn't count."""
+    if ctx.sc.paused:
+        return Refusal(codes.PAUSED, f"spacecraft {ctx.sc.scid} is paused")
     procedure = ctx.catalog.procedure(task.procedure_id)
     if procedure is None:
         return Refusal(codes.ACTIVITY_INVALID, f"procedure {task.procedure_id} doesn't exist")
@@ -1047,8 +1133,9 @@ def _try_template(ctx: Ctx, contact: ContactExecution, activity: Activity) -> bo
         _held_up(ctx, contact)
         return False
     ctx.touch(contact)
+    guards = activity_guards(ctx, contact, approved(template_start(activity)), outcome is None)
     if outcome is not None:
-        fired = m.TEMPLATE_ACTIVITY.fire(activity.state, "ActivityDue", checksPass=False)
+        fired = m.TEMPLATE_ACTIVITY.fire(activity.state, "ActivityDue", **guards)
         activity.state = fired[1]
         activity.result, activity.reason = "cancelled", outcome.text
         _info(
@@ -1058,7 +1145,7 @@ def _try_template(ctx: Ctx, contact: ContactExecution, activity: Activity) -> bo
             reason=outcome.text,
         )
         return True
-    activity.state = m.TEMPLATE_ACTIVITY.fire(activity.state, "ActivityDue", checksPass=True)[1]
+    activity.state = m.TEMPLATE_ACTIVITY.fire(activity.state, "ActivityDue", **guards)[1]
     start_template(ctx, contact, activity)
     return True
 
@@ -1106,7 +1193,8 @@ def _try_dynamic(ctx: Ctx, contact: ContactExecution) -> bool:
                     reason=outcome.text,
                 )
             continue
-        activity.state = m.DYNAMIC_ACTIVITY.fire(activity.state, "ActivitySelect")[1]
+        guards = activity_guards(ctx, contact, True, True)  # approved: the checks passed
+        activity.state = m.DYNAMIC_ACTIVITY.fire(activity.state, "ActivitySelect", **guards)[1]
         start_dynamic(ctx, contact, activity, procedure)
         return True
     return False
@@ -1277,6 +1365,8 @@ def _complete_task(
         extra = _extra(actions.TASK_COMPLETED, labels, reason, {"result": result})
         extra["event.outcome"] = "failure"
     log.log(logging.INFO if result == "pass" else logging.WARNING, "Task completed", extra=extra)
+    if result == "pass" and task.procedure_id == SPC_LOAD:
+        _uploaded(ctx, contact, task)
     if task.kind == "template":
         activity = contact.activity(task.activity_id)
         if activity is not None and activity.state == "executing":
@@ -1535,6 +1625,65 @@ def _lapse_grants(contact: ContactExecution) -> None:
 
 
 # ================================================================ daily loads (BD-36, BD-38)
+
+
+def _uploaded(ctx: Ctx, contact: ContactExecution, task: Task) -> None:
+    """An ``spc-load`` task passed: the load is uploaded, with its ``schedule_version`` and
+    ``load_date`` (its arguments), replacing an earlier one (REQ-011, BD-107). Active is
+    what the spacecraft reports."""
+    arguments = arguments_of(ctx.sc, contact, task)
+    try:
+        version = int(arguments["schedule_version"])
+    except (KeyError, TypeError, ValueError):
+        _warn(
+            "Uploaded load has no schedule version",
+            actions.LOAD_UPLOADED,
+            _labels(contact, activity_id=task.activity_id, task_id=task.task_id),
+            "no-schedule-version",
+        )
+        return
+    load_date = arguments.get("load_date")
+    ctx.sc.uploaded_load = UploadedLoad(
+        schedule_version=version,
+        load_date=str(load_date) if load_date is not None else None,
+        activity_id=task.activity_id,
+        uploaded_at=ctx.now,
+    )
+    ctx.fx.spacecraft = True
+    _info(
+        "Load uploaded",
+        actions.LOAD_UPLOADED,
+        _labels(contact, activity_id=task.activity_id, task_id=task.task_id),
+        schedule_version=version,
+        load_date=ctx.sc.uploaded_load.load_date,
+    )
+
+
+def load_not_active(ctx: Ctx) -> None:
+    """The latest state report, sampled more than 2 s (one frame) after the upload, shows
+    an older ``schedule_version`` than the uploaded load: ``load-at-risk`` (critical), once
+    per uploaded load, and no contact request (REQ-011, BD-107). A higher version is no
+    alert; grading is unchanged."""
+    sc = ctx.sc
+    load = sc.uploaded_load
+    if load is None or load.not_active_alerted:
+        return
+    reported = load.not_active(sc.telemetry)
+    if reported is None:
+        return
+    load.not_active_alerted = True
+    ctx.fx.spacecraft = True
+    _alert(
+        ctx,
+        "load-at-risk",
+        f"load {load.schedule_version} uploaded but spacecraft reports {reported}",
+        {
+            "activity_id": load.activity_id,
+            "schedule_version": str(load.schedule_version),
+            "reported_schedule_version": str(reported),
+        },
+        severity="critical",
+    )
 
 
 def loads_at_risk(ctx: Ctx) -> None:

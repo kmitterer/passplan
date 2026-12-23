@@ -61,7 +61,7 @@ from command_control.procedures import (
     ScriptUnavailableError,
     load_script,
 )
-from command_control.states import Guards, Trigger
+from command_control.states import Guards, Machine, Status, Trigger
 from command_control.store import ExecutionStore
 
 log = logging.getLogger(__name__)
@@ -71,6 +71,16 @@ CANCEL_WAIT_S = 2.0
 """How long (real) a cancel waits for the script to unwind."""
 MESSAGE_LENGTH = 500
 INTERRUPTED = "interrupted by restart"
+
+
+def restarted(state: str | None) -> str:
+    """``ExecutorRestart`` on a saved record that isn't complete (``state`` as
+    ``GET /v1/executions/{id}`` gives it): ``interruptedRequested`` or
+    ``interruptedRunning`` (BD-104)."""
+    status = {"requested": Status.REQUESTED, "prompting": Status.PROMPTING}.get(
+        state or "", Status.EXECUTING
+    )
+    return Machine(status=status).fire(Trigger.EXECUTOR_RESTART)
 
 
 class Publisher(Protocol):
@@ -165,6 +175,7 @@ class Runner:
                 await self._store.published(execution_id)
                 continue
             interrupted = record.get("state") != "complete"
+            interruption = restarted(record.get("state")) if interrupted else None
             if interrupted:
                 record |= {
                     "state": "complete",
@@ -209,6 +220,7 @@ class Runner:
                         "event.outcome": "failure",
                         "event.reason": "interrupted",
                         "labels": labels,
+                        "details": {"transition": interruption},
                     },
                 )
             else:
@@ -302,6 +314,7 @@ class Runner:
                 self._cancel_after_finish(request)
                 return
             # Unknown: record it, so a later task.execute with this ID is ignored (§6.6).
+            # The machine starts in requested and takes cancelledEarly (BD-104, D-37).
             ex = Execution(
                 execution_id=execution_id,
                 task_id=request.task_id,
@@ -411,35 +424,65 @@ class Runner:
         try:
             await script.run(Context(ex, self), dict(ex.arguments or {}))
         except TooManyStepsError:
-            await self._failed(ex, "more steps than STEPS", "too-many-steps")
+            await self._failed(ex, Trigger.STEP_OVERRUN, "more steps than STEPS", "too-many-steps")
         except StepFailed as exc:
-            await self._failed(ex, exc.message, "step-failed", failed_step=exc.step)
+            await self._failed(
+                ex, Trigger.STEP_FAIL, exc.message, "step-failed", failed_step=exc.step
+            )
         except asyncio.CancelledError:
             if ex.cancel_reason is not None or ex.finished or self.stopping:
                 raise
-            await self._failed(ex, "script error: CancelledError", "script-error")
+            await self._failed(
+                ex, Trigger.SCRIPT_ERROR, "script error: CancelledError", "script-error"
+            )
         except BaseException as exc:  # SystemExit, KeyboardInterrupt and the like (§6.6)
             # Caught here, inside the execution's task: if it left the task, asyncio would
             # re-raise SystemExit or KeyboardInterrupt in the event loop and stop the service.
-            await self._failed(ex, f"script error: {type(exc).__name__}", "script-error")
+            await self._failed(
+                ex, Trigger.SCRIPT_ERROR, f"script error: {type(exc).__name__}", "script-error"
+            )
         else:
             if ex.faults.overrun_s is not None:
                 await self.clock.sleep(ex.faults.overrun_s)  # cancellable
             if ex.verified_step == steps:
                 if not ex.finished and ex.cancel_reason is None:
+                    self._recovered(ex)
                     ex.machine.fire(Trigger.STEP_VERIFY, Guards(last_step=True))
                     await self._finish(ex, "pass", f"completed {steps} steps", "completed")
             else:
                 await self._failed(
-                    ex, f"ended after step {ex.started_steps} of {steps}", "ended-early"
+                    ex,
+                    Trigger.RUN_END,
+                    f"ended after step {ex.started_steps} of {steps}",
+                    "ended-early",
                 )
 
+    @staticmethod
+    def _recovered(ex: Execution) -> None:
+        """A failed step the script caught and went on from is ``recover`` (BD-104)."""
+        if ex.failed_step is not None:
+            ex.machine.fire(Trigger.STEP_FAIL, Guards(recoverable=True))  # recover
+            ex.failed_step = None
+
     async def _failed(
-        self, ex: Execution, message: str, code: str, *, failed_step: int | None = None
+        self,
+        ex: Execution,
+        trigger: Trigger,
+        message: str,
+        code: str,
+        *,
+        failed_step: int | None = None,
     ) -> None:
+        """The run ended in ``fail``: ``failed`` (an uncaught ``StepFailed``), ``endedEarly``,
+        ``tooManySteps`` or ``scriptError``. Whatever the script caught before is
+        ``recover``; a trigger the state refuses (none is expected) ends as ``failed``."""
         if ex.finished or ex.cancel_reason is not None:
             return
-        ex.machine.fire(Trigger.STEP_FAIL)  # failed
+        if trigger is not Trigger.STEP_FAIL:
+            self._recovered(ex)
+        if not ex.machine.can_fire(trigger):
+            trigger = Trigger.STEP_FAIL
+        ex.machine.fire(trigger)
         await self._finish(ex, "fail", message, code, failed_step=failed_step)
 
     async def _finish(
@@ -548,7 +591,10 @@ class Runner:
 
     async def prompt(self, ex: Execution, text: str) -> None:
         failed_step = ex.failed_step
-        ex.machine.fire(Trigger.STEP_FAIL, Guards(prompt_defined=True))  # prompt
+        if failed_step is not None:
+            ex.machine.fire(Trigger.STEP_FAIL, Guards(prompt_defined=True))  # prompt
+        else:
+            ex.machine.fire(Trigger.SCRIPT_PROMPT)  # promptWithoutFailure
         ex.failed_step = None
         prompt_id = str(uuid.uuid4())
         ex.prompt = {"prompt_id": prompt_id, "text": text}

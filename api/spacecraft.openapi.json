@@ -528,6 +528,19 @@
               }
             ],
             "title": "Safe Mode"
+          },
+          "schedule_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Version",
+            "description": "The active schedule version the vehicle reports (an uploaded load not taking effect, BD-107); a later LOAD_SPC sets it again"
           }
         },
         "additionalProperties": false,

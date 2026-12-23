@@ -9,17 +9,22 @@ from contracts import (
     ContactComplete,
     ContactReject,
     ContactStart,
+    ScheduledContact,
     TaskComplete,
     events,
 )
+from contracts.fields import is_valid_contact_id
 from pydantic import ValidationError
 
-REF = {"scid": "101", "contact_execution_id": "ce-1", "contact_id": "C-101-0001"}
+REF = {"scid": "101", "contact_execution_id": "ce-1", "contact_id": "c-0000010100000001"}
 
 
 def test_reject_for_overlap_names_both_contacts() -> None:
-    reject = ContactReject(**REF, reason="overlap", overlapped_contact_id="C-101-0000")
-    assert reject.to_wire() == REF | {"reason": "overlap", "overlapped_contact_id": "C-101-0000"}
+    reject = ContactReject(**REF, reason="overlap", overlapped_contact_id="c-0000010100000000")
+    assert reject.to_wire() == REF | {
+        "reason": "overlap",
+        "overlapped_contact_id": "c-0000010100000000",
+    }
 
 
 def test_reject_for_missing_template_leaves_out_the_overlapped_contact() -> None:
@@ -28,7 +33,7 @@ def test_reject_for_missing_template_leaves_out_the_overlapped_contact() -> None
 
 
 @pytest.mark.parametrize(
-    ("reason", "overlapped"), [("overlap", None), ("template-missing", "C-101-0000")]
+    ("reason", "overlapped"), [("overlap", None), ("template-missing", "c-0000010100000000")]
 )
 def test_reject_names_the_overlapped_contact_for_an_overlap_only(
     reason: str, overlapped: str | None
@@ -72,7 +77,7 @@ def test_task_complete_leaves_out_failed_step_unless_set() -> None:
         task_id="t-1",
         activity_id="tx-on",
         kind="template",
-        contact_id="C-101-0001",
+        contact_id="c-0000010100000001",
         contact_execution_id="ce-1",
         result="pass",
         reason="completed 2 steps",
@@ -95,3 +100,31 @@ def test_executive_outputs_are_registered() -> None:
         (events.ALERT_RAISE, AlertRaise),
     ):
         assert events.PAYLOAD_MODELS[event_type] is model
+
+
+@pytest.mark.req("REQ-065")
+@pytest.mark.parametrize(
+    "contact_id",
+    [
+        "C-101-0001",  # the form before increment 8
+        "c-3F9A0C71D24BE856",
+        "c-3f9a0c71d24be85",
+        "c-3f9a0c71d24be8567",
+        "3f9a0c71d24be856",
+    ],
+)
+def test_a_contact_id_is_c_and_16_lowercase_hex(contact_id: str) -> None:
+    assert not is_valid_contact_id(contact_id)
+    with pytest.raises(ValidationError):
+        ContactStart(**REF | {"contact_id": contact_id})
+    scheduled = {
+        "contact_id": contact_id,
+        "antenna": "SVB-1",
+        "aos": "2027-01-04T00:00:00.000Z",
+        "los": "2027-01-04T00:10:00.000Z",
+        "contact_type": "nominal",
+    }
+    with pytest.raises(ValidationError):
+        ScheduledContact.model_validate(scheduled)
+    assert is_valid_contact_id("c-3f9a0c71d24be856")
+    ScheduledContact.model_validate(scheduled | {"contact_id": "c-3f9a0c71d24be856"})

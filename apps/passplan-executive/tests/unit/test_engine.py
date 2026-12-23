@@ -21,6 +21,7 @@ from contracts import (
     ListedActivity,
     ProcedureUpdate,
     ScheduledContact,
+    SpacecraftStateReport,
     TaskAdvance,
     TaskBegin,
     TaskCancel,
@@ -41,9 +42,11 @@ from passplan_executive.domain import (
     Spacecraft,
     Telemetry,
     Template,
+    UploadedLoad,
     check_constraints,
     reason_code,
 )
+from pydantic import ValidationError
 
 T0 = datetime(2030, 1, 1, tzinfo=UTC)
 
@@ -132,7 +135,7 @@ def contact(
     n: int, aos: datetime, minutes: float = 10, contact_type: str = "nominal"
 ) -> ScheduledContact:
     return ScheduledContact(
-        contact_id=f"C-101-{n:04d}",
+        contact_id=f"c-000001010000{n:04d}",
         antenna="GEP-1",
         aos=aos,
         los=aos + timedelta(minutes=minutes),
@@ -319,7 +322,7 @@ def tasks_started(sim: Sim) -> list[tuple[str, datetime]]:
     ]
 
 
-def only_contact(sc: Spacecraft, contact_id: str = "C-101-0001") -> ContactExecution:
+def only_contact(sc: Spacecraft, contact_id: str = "c-0000010100000001") -> ContactExecution:
     found = sc.by_contact_id(contact_id)
     assert found is not None
     return found
@@ -368,14 +371,119 @@ def test_an_overlapping_contact_is_rejected_and_one_at_los_accepted(
     engine.apply_schedule(
         engine.Ctx(sc, catalog, T0, new_id, fx), schedule(first, overlapping, at_los, after)
     )
-    assert only_contact(sc, "C-101-0002").state == "rejected"
-    assert only_contact(sc, "C-101-0004").state == "scheduled"
+    assert only_contact(sc, "c-0000010100000002").state == "rejected"
+    assert only_contact(sc, "c-0000010100000004").state == "scheduled"
     rejects = payloads(fx, events.CONTACT_REJECT)
     assert [(r.contact_id, r.overlapped_contact_id, r.reason) for r in rejects] == [
-        ("C-101-0002", "C-101-0001", "overlap")
+        ("c-0000010100000002", "c-0000010100000001", "overlap")
     ]
     alerts = payloads(fx, events.ALERT_RAISE)
     assert [a.code for a in alerts] == ["contact-rejected"]
+
+
+# ---------------------------------------------------------------- overlap re-check (BD-105)
+
+
+def overlapped(sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]) -> ScheduledContact:
+    """Schedule 1: contact 1, and contact 2 rejected for overlapping it. Contact 2."""
+    first = contact(1, AOS)
+    second = contact(2, first.los - timedelta(minutes=1))
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id), schedule(first, second))
+    assert only_contact(sc, "c-0000010100000002").state == "rejected"
+    return second
+
+
+@pytest.mark.req("REQ-009")
+def test_a_contact_rejected_for_an_overlap_comes_back_when_the_overlap_is_gone(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    second = overlapped(sc, catalog, new_id)
+    old = only_contact(sc, "c-0000010100000002").contact_execution_id
+    fx = engine.Effects()
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id, fx), schedule(second, version=2))
+    back = only_contact(sc, "c-0000010100000002")
+    assert (back.state, back.schedule_version) == ("scheduled", 2)
+    assert back.contact_execution_id != old
+    assert back.activities  # built from the template
+    assert old in fx.deleted
+    assert fx.events == []  # nothing is published for the replacement
+
+
+@pytest.mark.req("REQ-009")
+def test_a_contact_that_still_overlaps_stays_rejected(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    second = overlapped(sc, catalog, new_id)
+    old = only_contact(sc, "c-0000010100000002").contact_execution_id
+    fx = engine.Effects()
+    engine.apply_schedule(
+        engine.Ctx(sc, catalog, T0, new_id, fx), schedule(contact(1, AOS), second, version=2)
+    )
+    still = only_contact(sc, "c-0000010100000002")
+    assert (still.contact_execution_id, still.state) == (old, "rejected")
+    assert still.schedule_version == 2  # in the latest schedule
+    assert old in fx.contacts
+    assert payloads(fx, events.CONTACT_REJECT) == []  # rejected once
+    assert only_contact(sc, "c-0000010100000001").state == "scheduled"  # never flipped
+
+
+@pytest.mark.req("REQ-009")
+def test_a_contact_whose_start_has_passed_stays_rejected(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    second = overlapped(sc, catalog, new_id)
+    old = only_contact(sc, "c-0000010100000002").contact_execution_id
+    late = second.aos - timedelta(minutes=2) + timedelta(seconds=1)  # after its contact.start
+    engine.apply_schedule(engine.Ctx(sc, catalog, late, new_id), schedule(second, version=2))
+    still = only_contact(sc, "c-0000010100000002")
+    assert (still.contact_execution_id, still.state) == (old, "rejected")
+
+
+@pytest.mark.req("REQ-009")
+def test_two_restored_contacts_that_overlap_leave_the_later_rejected_again(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    long = contact(1, AOS, minutes=30)
+    b = contact(2, AOS + timedelta(minutes=5))
+    c = contact(3, AOS + timedelta(minutes=10))
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id), schedule(long, b, c))
+    assert [only_contact(sc, f"c-000001010000000{n}").state for n in (2, 3)] == ["rejected"] * 2
+    fx = engine.Effects()
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id, fx), schedule(b, c, version=2))
+    assert only_contact(sc, "c-0000010100000002").state == "scheduled"
+    assert only_contact(sc, "c-0000010100000003").state == "rejected"
+    rejects = payloads(fx, events.CONTACT_REJECT)
+    assert [(r.contact_id, r.overlapped_contact_id) for r in rejects] == [
+        ("c-0000010100000003", "c-0000010100000002")
+    ]
+
+
+@pytest.mark.req("REQ-009")
+def test_a_contact_left_out_of_the_latest_schedule_is_not_restored(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    overlapped(sc, catalog, new_id)
+    old = only_contact(sc, "c-0000010100000002").contact_execution_id
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id), schedule(version=2))
+    assert only_contact(sc, "c-0000010100000002").contact_execution_id == old
+    assert only_contact(sc, "c-0000010100000002").state == "rejected"
+
+
+@pytest.mark.req("REQ-009")
+def test_a_catalog_change_rechecks_overlap_rejections(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    later = TemplateUpdate.model_validate(NOMINAL | {"contact_type": "later"})
+    catalog.templates["later"] = Template("later", 1, later)
+    first = contact(1, AOS)
+    second = contact(2, first.los - timedelta(minutes=1), contact_type="later")
+    engine.apply_schedule(engine.Ctx(sc, catalog, T0, new_id), schedule(first, second))
+    assert only_contact(sc, "c-0000010100000002").state == "rejected"
+    catalog.templates["nominal"].retired = True  # contact 1 is rejected: template-missing
+    fx = engine.Effects()
+    engine.apply_catalog(engine.Ctx(sc, catalog, T0, new_id, fx), contact_type="nominal")
+    assert only_contact(sc, "c-0000010100000001").state == "rejected"
+    assert only_contact(sc, "c-0000010100000002").state == "scheduled"
 
 
 @pytest.mark.req("REQ-004")
@@ -405,8 +513,8 @@ def test_a_new_schedule_moves_drops_adds_and_leaves_the_active_one(
     )
     sim.schedule(schedule(active, moved, dropped))
     sim.run(AOS)
-    assert only_contact(sc, "C-101-0001").phase == "active"
-    moved_id = only_contact(sc, "C-101-0002").contact_execution_id
+    assert only_contact(sc, "c-0000010100000001").phase == "active"
+    moved_id = only_contact(sc, "c-0000010100000002").contact_execution_id
     published = len(sim.published)
     changed_active = contact(1, AOS + timedelta(minutes=1))
     sim.schedule(
@@ -417,17 +525,17 @@ def test_a_new_schedule_moves_drops_adds_and_leaves_the_active_one(
             version=2,
         )
     )
-    assert only_contact(sc, "C-101-0001").aos == AOS  # active: finishes as it started
-    assert only_contact(sc, "C-101-0002").contact_execution_id == moved_id
-    assert only_contact(sc, "C-101-0002").aos == AOS + timedelta(hours=3)
-    assert only_contact(sc, "C-101-0002").activities[0].earliest_start == AOS + timedelta(
+    assert only_contact(sc, "c-0000010100000001").aos == AOS  # active: finishes as it started
+    assert only_contact(sc, "c-0000010100000002").contact_execution_id == moved_id
+    assert only_contact(sc, "c-0000010100000002").aos == AOS + timedelta(hours=3)
+    assert only_contact(sc, "c-0000010100000002").activities[0].earliest_start == AOS + timedelta(
         hours=3, seconds=-30
     )
-    dropped_now = only_contact(sc, "C-101-0003")
+    dropped_now = only_contact(sc, "c-0000010100000003")
     assert dropped_now.state == "cancelled"
     assert dropped_now.reason == "schedule-replaced"
     assert dropped_now.cancelled_at == AOS
-    assert only_contact(sc, "C-101-0005").state == "scheduled"
+    assert only_contact(sc, "c-0000010100000005").state == "scheduled"
     assert sim.published[published:] == []  # nothing published for any of it
 
 
@@ -454,12 +562,12 @@ def test_a_rejected_contact_that_moves_gets_a_new_contact_execution(
         engine.Ctx(sc, catalog, T0, new_id, fx),
         schedule(first, contact(2, first.los - timedelta(seconds=1))),
     )
-    rejected = only_contact(sc, "C-101-0002")
+    rejected = only_contact(sc, "c-0000010100000002")
     fx = engine.Effects()
     engine.apply_schedule(
         engine.Ctx(sc, catalog, T0, new_id, fx), schedule(first, contact(2, first.los), version=2)
     )
-    again = only_contact(sc, "C-101-0002")
+    again = only_contact(sc, "c-0000010100000002")
     assert again.state == "scheduled"
     assert again.contact_execution_id != rejected.contact_execution_id
     assert fx.deleted == {rejected.contact_execution_id}
@@ -504,8 +612,8 @@ def test_nominal_contact_with_two_dynamic_activities(
     assert offsets == [-30, 30, 50, 60, 80, 95, 570, 600]
     assert len({e.execution_id for e in sim.of(events.TASK_EXECUTE)}) == 8
     assert [(a.activity_id, a.contact_id) for a in sim.of(events.ACTIVITY_COMPLETE)] == [
-        ("A1", "C-101-0001"),
-        ("A2", "C-101-0001"),
+        ("A1", "c-0000010100000001"),
+        ("A2", "c-0000010100000001"),
     ]
     (complete,) = sim.of(events.CONTACT_COMPLETE)
     assert complete.result == "pass"
@@ -685,7 +793,7 @@ def test_teardown_and_setup_of_two_contacts_overlap(
         for t, o in sim.published
         if o.event_type == events.TASK_EXECUTE
     ]
-    second_id = only_contact(sc, "C-101-0002").contact_execution_id
+    second_id = only_contact(sc, "c-0000010100000002").contact_execution_id
     archive = next(t for c, a, t in started if a == "archive-telemetry" and c != second_id)
     gep = next(t for c, a, t in started if a == "gep-check" and c == second_id)
     assert archive == first.los
@@ -814,16 +922,16 @@ def test_a_template_change_rebuilds_upcoming_contacts_and_a_retired_template_rej
         engine.Ctx(sc, catalog, T0, new_id, fx),
         schedule(contact(1, AOS), contact(2, AOS + timedelta(hours=1), contact_type="later")),
     )
-    assert only_contact(sc, "C-101-0002").state == "rejected"
+    assert only_contact(sc, "c-0000010100000002").state == "rejected"
     later = TemplateUpdate.model_validate(NOMINAL | {"contact_type": "later"})
     catalog.templates["later"] = Template("later", 1, later)
     fx = engine.Effects()
     engine.apply_catalog(engine.Ctx(sc, catalog, T0, new_id, fx), contact_type="later")
-    assert only_contact(sc, "C-101-0002").state == "scheduled"
+    assert only_contact(sc, "c-0000010100000002").state == "scheduled"
     catalog.templates["nominal"].retired = True
     fx = engine.Effects()
     engine.apply_catalog(engine.Ctx(sc, catalog, T0, new_id, fx), contact_type="nominal")
-    assert only_contact(sc, "C-101-0001").state == "rejected"
+    assert only_contact(sc, "c-0000010100000001").state == "rejected"
     assert [a.code for a in payloads(fx, events.ALERT_RAISE)] == ["template-missing"]
 
 
@@ -835,7 +943,10 @@ def test_a_catalog_change_leaves_the_active_contact_unchanged(
     sim = Sim(sc, catalog, new_id, T0)
     sim.schedule(schedule(contact(1, AOS), contact(2, AOS + timedelta(hours=2))))
     sim.run(AOS + timedelta(seconds=10))
-    active, upcoming = only_contact(sc, "C-101-0001"), only_contact(sc, "C-101-0002")
+    active, upcoming = (
+        only_contact(sc, "c-0000010100000001"),
+        only_contact(sc, "c-0000010100000002"),
+    )
     assert (active.phase, upcoming.phase) == ("active", "scheduled")
     before = repr(active)
     catalog.procedures["health-check"].retired = True
@@ -1001,6 +1112,35 @@ def test_a_prompt_is_published_and_the_task_isnt_stalled_while_prompting(
     assert task.state == "running.prompting"
 
 
+@pytest.mark.parametrize("case", [(1, "StepFail"), (None, "ScriptPrompt")])
+def test_the_execution_copy_prompts_with_or_without_a_failed_step(
+    sc: Spacecraft,
+    catalog: Catalog,
+    new_id: Callable[[], str],
+    monkeypatch: pytest.MonkeyPatch,
+    case: tuple[int | None, str],
+) -> None:
+    """BD-104: task.prompt with failed_step is ``prompt``, without it
+    ``promptWithoutFailure``."""
+    failed_step, trigger = case
+    sim = nominal_run(sc, catalog, new_id)
+    sim.hang.add("gep-check")
+    sim.run(_gep_start() + timedelta(seconds=5))
+    task = only_contact(sc).tasks[0]
+    fired: list[str] = []
+    mirror = engine._mirror
+
+    def spy(execution: Any, name: str, **guards: Any) -> None:
+        fired.append(name)
+        mirror(execution, name, **guards)
+
+    monkeypatch.setattr(engine, "_mirror", spy)
+    prompt = TaskPrompt(**_base(task), prompt_id="P-1", failed_step=failed_step, text="Go on?")
+    sim._apply(lambda fx: engine.on_prompt(sim.ctx(fx), prompt))
+    assert fired == [trigger]
+    assert only_contact(sc).executions[task.current_execution_id].state == "running.prompting"
+
+
 @pytest.mark.req("REQ-031")
 def test_a_prompt_after_a_stall_recovers_it(
     sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
@@ -1051,12 +1191,12 @@ def test_a_finished_contact_is_deleted_seven_simulated_days_after_it_stopped(
     contact_ = only_contact(sc)
     sim.run(contact_.stop_at + timedelta(days=6, hours=23))
     assert contact_.state.startswith("complete")
-    assert sc.by_contact_id("C-101-0001") is not None
+    assert sc.by_contact_id("c-0000010100000001") is not None
     assert engine.next_due(sc, sim.now) == contact_.stop_at + timedelta(days=7)
     fx = engine.Effects()
     sim.now = contact_.stop_at + timedelta(days=7)
     engine.evaluate(sim.ctx(fx))
-    assert sc.by_contact_id("C-101-0001") is None
+    assert sc.by_contact_id("c-0000010100000001") is None
     assert fx.deleted == {contact_.contact_execution_id}
     assert fx.events == []
 
@@ -1113,7 +1253,7 @@ def test_the_forecast_projects_template_and_dynamic_activities(
     update = forecast.compute(sc, catalog, T0)
     assert (update.scid, update.computed_at, update.truncated) == ("101", T0, False)
     assert (update.schedule_version, update.list_version) == (1, 1)
-    assert [c.contact_id for c in update.contacts] == ["C-101-0001", "C-101-0002"]
+    assert [c.contact_id for c in update.contacts] == ["c-0000010100000001", "c-0000010100000002"]
     assert _offsets(update) == [
         ("gep-check", "template", -30),
         ("tx-on", "template", 30),
@@ -1211,7 +1351,7 @@ def test_the_forecast_is_capped(
 
 OPERATOR = operator_requests.Actor("op-1", "operator", "test")
 LEAD = operator_requests.Actor("lead-1", "ops-lead", "test")
-CID = "C-101-0001"
+CID = "c-0000010100000001"
 
 
 def refused(sim: Sim, fn: Callable[[engine.Ctx], Any]) -> str:
@@ -1272,7 +1412,7 @@ def test_a_request_on_a_contact_that_isnt_active_is_refused(
         == "not-active"
     )
     with pytest.raises(operator_requests.NotFound):
-        sim.request(lambda ctx: operator_requests.hold(ctx, "C-404", OPERATOR))
+        sim.request(lambda ctx: operator_requests.hold(ctx, "c-0000000000000404", OPERATOR))
     with pytest.raises(operator_requests.NotFound):
         sim.request(lambda ctx: operator_requests.start_activity(ctx, CID, "nope", OPERATOR))
 
@@ -1610,6 +1750,54 @@ def test_contact_stop_completes_a_retrying_task(
     assert len(sim.of(events.TASK_CANCEL)) == 1  # the retry's; none more at the stop
 
 
+@pytest.mark.req("REQ-040")
+@pytest.mark.req("REQ-042")
+def test_a_retry_while_paused_is_refused_and_a_cancel_answer_still_accepted(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    task = prompting(sim, "tx-on", AOS + timedelta(seconds=35))
+    sim.request(lambda ctx: operator_requests.pause(ctx, LEAD))
+    code = refused(sim, lambda ctx: operator_requests.respond(ctx, "P-1", "retry", OPERATOR))
+    assert code == "paused"  # D-36: retryChecksPass needs the spacecraft operating
+    assert (task.state, task.prompt_open) == ("running.prompting", True)
+    sim.request(lambda ctx: operator_requests.respond(ctx, "P-1", "cancel", OPERATOR))
+    assert task.state == "cancelling.waiting"
+
+
+@pytest.mark.req("REQ-040")
+@pytest.mark.req("REQ-042")
+def test_a_retry_accepted_before_a_pause_completes_cancelled_at_the_finish(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    task = prompting(sim, "tx-on", AOS + timedelta(seconds=35))
+    sim.deaf.add("tx-on")
+    sim.request(lambda ctx: operator_requests.respond(ctx, "P-1", "retry", OPERATOR))
+    assert task.state == "retrying.waiting"
+    sim.request(lambda ctx: operator_requests.pause(ctx, LEAD))
+    executes = len(sim.of(events.TASK_EXECUTE))
+    finish = TaskFinish(**_base(task), result="cancelled", step=1, message="cancelled")
+    sim._apply(lambda fx: engine.on_finish(sim.ctx(fx), finish))
+    assert task.state == "complete.cancelled"  # retryTooLate
+    assert task.reason == "retry refused: spacecraft 101 is paused"
+    assert len(task.executions) == 1
+    assert len(sim.of(events.TASK_EXECUTE)) == executes
+
+
+@pytest.mark.req("REQ-043")
+def test_a_hold_does_not_stop_a_retry(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = nominal_run(sc, catalog, new_id)
+    task = prompting(sim, "tx-on", AOS + timedelta(seconds=35))
+    sim.request(lambda ctx: operator_requests.hold(ctx, CID, OPERATOR))
+    sim.request(lambda ctx: operator_requests.respond(ctx, "P-1", "retry", OPERATOR))
+    sim.hang.discard("tx-on")
+    sim.run(AOS + timedelta(seconds=37))
+    assert len(task.executions) == 2  # retryConfirmed while held
+
+
 # ---------------------------------------------------------------- approvals (§4.5)
 
 
@@ -1773,7 +1961,7 @@ def test_a_template_deny_while_held_cancels_at_once(
 # ---------------------------------------------------------------- dynamic approvals (BD-101)
 
 AOS2 = AOS + timedelta(hours=1)
-C2 = "C-101-0002"
+C2 = "c-0000010100000002"
 HZ = "HZ"
 
 
@@ -2152,6 +2340,205 @@ def test_a_load_with_no_contact_left_before_its_day_is_at_risk_once(
     sim.run(day - timedelta(minutes=1))
     assert len(sim.of(events.CONTACT_REQUEST)) == 1
     assert sc.dynamic_activity("L1").at_risk_reported  # type: ignore[union-attr]
+
+
+# ---------------------------------------------------------------- uploaded vs active (BD-107)
+
+
+def upload_list(version: int, load_date: str = "2030-01-02") -> DynamicListUpdate:
+    return DynamicListUpdate(
+        scid="101",
+        list_version=1,
+        activities=[
+            ListedActivity(
+                activity_id="L1",
+                procedure_id="spc-load",
+                arguments={
+                    "loadfile": f"spc-101-{load_date}.load",
+                    "load_date": load_date,
+                    "schedule_version": version,
+                },
+                added_at=T0,
+                source="mission-planning",
+            )
+        ],
+    )
+
+
+def uploaded(sim: Sim, reported: int) -> datetime:
+    """Run a contact whose spc-load (version 5) passes while the spacecraft reports
+    ``reported``; when the load passed."""
+    assert sim.telemetry is not None
+    sim.telemetry["schedule_version"] = reported
+    sim.schedule(schedule(contact(1, AOS)))
+    sim.lists(upload_list(5))
+    sim.run(only_contact(sim.sc).stop_at)
+    (passed,) = [
+        t
+        for t, o in sim.published
+        if o.event_type == events.TASK_COMPLETE and o.payload.activity_id == "L1"
+    ]
+    return passed
+
+
+@pytest.mark.req("REQ-011")
+def test_a_passed_load_is_uploaded_with_its_version_and_date(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = Sim(sc, catalog, new_id, T0)
+    passed = uploaded(sim, 5)
+    load = sc.uploaded_load
+    assert load is not None
+    assert (load.schedule_version, load.load_date, load.activity_id) == (5, "2030-01-02", "L1")
+    assert load.uploaded_at == passed
+    assert sc.dynamic_activity("L1") is None  # removed from the list: the record stays
+    sim.run(only_contact(sc).stop_at + timedelta(minutes=1))
+    assert [a.code for a in sim.of(events.ALERT_RAISE)] == []  # active: no alert
+    assert not load.not_active_alerted
+    assert UploadedLoad.from_doc(load.to_doc()) == load
+    row = store._spacecraft_row(sc)
+    assert row["uploaded_load"] == load.to_doc()
+    assert store._spacecraft_row(Spacecraft("102"))["uploaded_load"] is None
+
+
+@pytest.mark.req("REQ-011")
+def test_a_load_not_reported_active_raises_load_at_risk_once(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = Sim(sc, catalog, new_id, T0)
+    passed = uploaded(sim, 4)
+    sim.run(only_contact(sc).stop_at + timedelta(minutes=5))
+    alerts = sim.of(events.ALERT_RAISE)
+    assert [(a.code, a.severity) for a in alerts] == [("load-at-risk", "critical")]
+    (alert,) = alerts
+    assert alert.message == "load 5 uploaded but spacecraft reports 4"
+    assert alert.refs == {
+        "activity_id": "L1",
+        "schedule_version": "5",
+        "reported_schedule_version": "4",
+    }
+    (when,) = sim.times(events.ALERT_RAISE)
+    assert when > passed + timedelta(seconds=2)
+    assert sim.of(events.CONTACT_REQUEST) == []  # no contact request
+    assert only_contact(sc).result == "pass"  # grading unchanged
+    assert sc.uploaded_load is not None
+    assert sc.uploaded_load.not_active_alerted
+
+
+@pytest.mark.req("REQ-011")
+@pytest.mark.parametrize(
+    ("reported", "sampled_after_s", "alerted"),
+    [
+        (None, 10, False),  # never reported: no alert
+        (6, 10, False),  # a later version: no alert
+        (5, 10, False),
+        (4, 2, False),  # within one frame of the upload
+        (4, 2.001, True),
+    ],
+)
+def test_the_not_active_check(reported: int | None, sampled_after_s: float, alerted: bool) -> None:
+    at = T0 + timedelta(hours=2)
+    load = UploadedLoad(5, "2030-01-02", "L1", at)
+    values: dict[str, Any] = {} if reported is None else {"schedule_version": reported}
+    telemetry = Telemetry(at + timedelta(seconds=sampled_after_s), values)
+    assert (load.not_active(telemetry) is not None) is alerted
+    assert load.not_active(None) is None
+
+
+@pytest.mark.req("REQ-011")
+@pytest.mark.parametrize("result", ["fail", "cancelled"])
+def test_a_load_that_did_not_pass_changes_nothing(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str], result: str
+) -> None:
+    sim = Sim(sc, catalog, new_id, T0)
+    earlier = UploadedLoad(3, "2030-01-01", "L0", T0)
+    sc.uploaded_load = earlier
+    sim.results["L1"] = result
+    sim.schedule(schedule(contact(1, AOS)))
+    sim.lists(upload_list(5))
+    sim.run(only_contact(sc).stop_at + timedelta(minutes=1))
+    assert "L1" in [a for a, _ in tasks_started(sim)]
+    assert sc.uploaded_load == earlier
+
+
+@pytest.mark.req("REQ-011")
+def test_a_later_upload_replaces_the_record_and_may_alert_again(
+    sc: Spacecraft, catalog: Catalog, new_id: Callable[[], str]
+) -> None:
+    sim = Sim(sc, catalog, new_id, T0)
+    sc.uploaded_load = UploadedLoad(3, "2030-01-01", "L0", T0, not_active_alerted=True)
+    uploaded(sim, 4)
+    sim.run(only_contact(sc).stop_at + timedelta(minutes=1))
+    load = sc.uploaded_load
+    assert load is not None
+    assert (load.schedule_version, load.activity_id, load.not_active_alerted) == (5, "L1", True)
+    assert len(sim.of(events.ALERT_RAISE)) == 1
+
+
+@pytest.mark.req("REQ-011")
+@pytest.mark.parametrize(("reported", "changes"), [(4, 1), (5, 0)])
+def test_a_state_report_that_shows_the_load_not_active_is_checked_at_once(
+    monkeypatch: pytest.MonkeyPatch, reported: int, changes: int
+) -> None:
+    executive = service.Executive(None, None, None)  # type: ignore[arg-type]
+    executive.loaded.set()
+    executive.ready.set()
+    executive._spacecraft("101").uploaded_load = UploadedLoad(5, "2030-01-02", "L1", T0)
+    calls: list[Any] = []
+
+    async def change(scid: str, fn: Any, **_: Any) -> bool:
+        calls.append((scid, fn))
+        return True
+
+    monkeypatch.setattr(executive, "change", change)
+    report = SpacecraftStateReport(
+        scid="101",
+        sampled_at=T0 + timedelta(seconds=3),
+        tx_state="on",
+        battery_soc=80,
+        storage_used_pct=40,
+        schedule_version=reported,
+        values={},
+    )
+    event = CloudEvent.build(
+        type=events.SPACECRAFT_STATE_REPORT,
+        source="command-control",
+        time=T0,
+        subject="101",
+        data=report,
+    )
+    record = type("Record", (), {"topic": "t", "partition": 0, "offset": 1})()
+    asyncio.run(executive.on_state(event, record))
+    assert calls == [("101", engine.load_not_active)] * changes
+
+
+@pytest.mark.parametrize("handler", ["on_main", "on_state", "on_catalog"])
+def test_an_event_whose_payload_does_not_validate_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch, handler: str
+) -> None:
+    """The handler raises ValidationError before any change; the shared consumer logs it as
+    event-rejected (invalid-payload) and skips it (logging.md §3, #48, REQ-065)."""
+    executive = service.Executive(None, None, None)  # type: ignore[arg-type]
+    executive.loaded.set()
+    executive.ready.set()
+    calls: list[Any] = []
+
+    async def change(scid: str, fn: Any, **_: Any) -> bool:
+        calls.append(scid)
+        return True
+
+    monkeypatch.setattr(executive, "change", change)
+    event_type = {
+        "on_main": events.CONTACT_SCHEDULE_UPDATE,
+        "on_state": events.SPACECRAFT_STATE_REPORT,
+        "on_catalog": events.TEMPLATE_UPDATE,
+    }[handler]
+    event = CloudEvent(source="test", type=event_type, time=T0, data={"scid": "101"})
+    record = type("Record", (), {"topic": "t", "partition": 0, "offset": 1})()
+    with pytest.raises(ValidationError):
+        asyncio.run(getattr(executive, handler)(event, record))
+    assert calls == []
+    assert executive.catalog.templates == {}
 
 
 # ---------------------------------------------------------------- one command authority

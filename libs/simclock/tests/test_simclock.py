@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -403,6 +404,21 @@ class SlowToCancelWallClock(ManualWallClock):
             self.cancelling.set()
             await self.release.wait()
             raise
+
+
+class TestPausedSleep:
+    async def test_a_target_already_reached_returns_while_paused(self) -> None:
+        """A scenario that starts paused: what is due at its start runs (TC-67)."""
+        clock = SimClock(ManualWallClock(WALL0))
+        clock.set_anchor(anchor(10, paused=True))
+        await asyncio.wait_for(clock.sleep_until(SIM0), 0.1)
+        await asyncio.wait_for(clock.sleep_until(SIM0 - timedelta(seconds=1)), 0.1)
+        later = asyncio.ensure_future(clock.sleep_until(SIM0 + timedelta(seconds=1)))
+        await settle()
+        assert not later.done()  # paused before the target: it waits
+        later.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await later
 
 
 class TestCancellingAWaiter:

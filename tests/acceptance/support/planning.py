@@ -12,7 +12,10 @@ Open points in the spec, handled here so they are easy to find:
 from __future__ import annotations
 
 import csv
+import hashlib
+import os
 import re
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -25,7 +28,53 @@ SITES = {  # design.md §6.1
     "svalbard": ["SVB-1", "SVB-2", "SVB-3"],
     "fairbanks": ["FBK-1", "FBK-2", "FBK-3"],
 }
-CONTACT_ID = re.compile(r"^C-(?P<scid>[A-Za-z0-9._]+)-(?P<n>\d{4})$")
+# ---- contact IDs (#28, REQ-065, BD-106; the one switch) ----
+# Increment 8 makes a contact ID an identity: `c-` + 16 lowercase hex, the first 16 hex
+# characters of SHA-256 over `<scenario>|<scid>|<site>|<visibility AOS, RFC 3339 Z ms>`,
+# kept in every schedule version (design.md §2.4, §6.1, §6.9). Before it Mission Planning
+# numbered them `C-<scid>-<nnnn>` per spacecraft in AOS order. #28 may be cut from the
+# increment, so the form Mission Planning is checked against is chosen here, by
+# PASSPLAN_CONTACT_IDS: `identity` (the default, increment 8) or `numbered` (before it).
+# Stand-ins always use `new_contact_id()`, a random `c-<16 hex>`, valid under both
+# contracts (the old generic ID pattern accepts it).
+IDENTITY_ID = re.compile(r"^c-[0-9a-f]{16}$")
+NUMBERED_ID = re.compile(r"^C-(?P<scid>[A-Za-z0-9._]+)-(?P<n>\d{4})$")
+CONTACT_ID_FORM = os.environ.get("PASSPLAN_CONTACT_IDS", "identity").strip().lower()
+if CONTACT_ID_FORM not in ("identity", "numbered"):
+    raise ValueError(f"PASSPLAN_CONTACT_IDS={CONTACT_ID_FORM!r}: identity or numbered")
+IDENTITY = CONTACT_ID_FORM == "identity"
+CONTACT_ID = IDENTITY_ID if IDENTITY else NUMBERED_ID
+CONTACT_ID_TEXT = "c-<16 hex>" if IDENTITY else "C-<scid>-<nnnn>"
+
+
+def new_contact_id() -> str:
+    """A stand-in contact ID: `c-` + 16 random lowercase hex (never one of the scenario's,
+    which are derived)."""
+    return "c-" + uuid.uuid4().hex[:16]
+
+
+def derived_contact_id(scenario: str, scid: str, site: str, aos: datetime) -> str:
+    """The ID Mission Planning derives for a visibility (design.md §6.1, BD-106)."""
+    text = f"{scenario}|{scid}|{site}|{simtime.fmt(aos)}"
+    return "c-" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def contact_id_problems(cid: str, scid: str) -> list[str]:
+    """Problems with a Mission Planning contact ID in the form chosen above."""
+    m = CONTACT_ID.match(cid)
+    if m is None:
+        return [f"contact_id {cid!r} is not {CONTACT_ID_TEXT}"]
+    if not IDENTITY and m.group("scid") != scid:
+        return [f"contact_id {cid!r} is not C-{scid}-<nnnn>"]
+    return []
+
+
+def contact_number(cid: str) -> int | None:
+    """The per-spacecraft number of a numbered ID; None for an identity."""
+    m = NUMBERED_ID.match(cid)
+    return int(m.group("n")) if m and not IDENTITY else None
+
+
 TEMPLATES = {"nominal", "blind-acquisition"}  # design.md §6.2
 
 

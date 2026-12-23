@@ -15,7 +15,9 @@ package PassPlanStructure {
     item def ContactSchedule {
         doc /* The complete, versioned contact schedule for ONE spacecraft over the
              * horizon; each contact has contact ID, antenna, AOS, LOS and contact type.
-             * A newer one replaces the previous one for that SCID. */
+             * A newer one replaces the previous one for that SCID. A contact ID is an
+             * identity, not a position: c-<16 lowercase hex>, assigned once by Mission
+             * Planning and the same in every schedule version (REQ-065, BD-106). */
     }
     item def SpcLoad {
         doc /* Stored program command load for one spacecraft: the mechanism that loads
@@ -290,7 +292,14 @@ package PassPlanStructure {
     // Applications
     // ------------------------------------------------------------------
 
-    part def PassPlanExecutive {
+    abstract part def Application {
+        doc /* One of the eight applications of the system: a FastAPI service in its own
+             * container. Every application specializes it, so that the platform
+             * requirements (REQ-901 to REQ-905, PlatformRequirement) apply to each of
+             * them (BD-110). */
+    }
+
+    part def PassPlanExecutive :> Application {
         doc /* passplan-executive: runtime execution of passplan, given the rules and
              * activities passplan-administrator prescribes (BD-55). The contact
              * orchestrator (system under demonstration). Builds contact
@@ -314,7 +323,7 @@ package PassPlanStructure {
         port ops : OpsPort;
     }
 
-    part def PassPlanUi {
+    part def PassPlanUi :> Application {
         doc /* Operator web UI over the passplan: upcoming, active and as-executed
              * contacts; prompts, holds and task commands; dynamic list edits, sent to
              * passplan-administrator (BD-51). Consumes events to keep the Operator's
@@ -335,7 +344,7 @@ package PassPlanStructure {
         port clock : ~ClockFeed;
     }
 
-    part def PassPlanAdministrator {
+    part def PassPlanAdministrator :> Application {
         doc /* passplan-administrator: administration of the core components of passplan:
              * templates, procedures and dynamic lists (BD-55).
              * Has sole responsibility for the list and content of procedures (scripts
@@ -353,7 +362,7 @@ package PassPlanStructure {
         port clock : ~ClockFeed;
     }
 
-    part def MissionPlanningEmulator {
+    part def MissionPlanningEmulator :> Application {
         doc /* Emulator: reads scenario visibility files (no Flight Dynamics service in
              * v1, BD-33), builds a contact schedule in which neither the contacts of one
              * spacecraft nor the contact windows on one antenna overlap (BD-91), with
@@ -372,7 +381,7 @@ package PassPlanStructure {
         port clock : ~ClockFeed;
     }
 
-    part def CommandControlEmulator {
+    part def CommandControlEmulator :> Application {
         doc /* Emulator: executes tasks by running their procedures (commands and
              * telemetry checks) for a target SCID, reports step progress, prompts and
              * results per task execution, accepts cancels and guarantees that a
@@ -388,7 +397,7 @@ package PassPlanStructure {
         port clock : ~ClockFeed;
     }
 
-    part def SpacecraftEmulator {
+    part def SpacecraftEmulator :> Application {
         doc /* Emulator: n spacecraft. Executes commands and the on-board schedule;
              * models battery, storage and transmitter; produces SOH and command
              * verification. */
@@ -397,7 +406,7 @@ package PassPlanStructure {
         port clock : ~ClockFeed;
     }
 
-    part def GroundEmulator {
+    part def GroundEmulator :> Application {
         doc /* Emulator: sites and antennas. Raises AOS/LOS for scheduled contacts and
              * passes RF traffic only while a contact is up. */
         port contactSchedule : ~ContactScheduleFeed;
@@ -408,7 +417,7 @@ package PassPlanStructure {
         port clock : ~ClockFeed;
     }
 
-    part def SimClock {
+    part def SimClock :> Application {
         doc /* Shared simulated time with adjustable speed and pause, and the scenario
              * runner, which injects the scenario's faults through the emulators' fault
              * APIs at their simulated times (design.md section 3). */

@@ -84,7 +84,7 @@ flowchart TB
 | event consumers | Inbound adapters | Kafka consumers: schedule, catalog, dynamic lists, command-control's task events, spacecraft state, ground signals and the clock. Each event is recorded in the inbox in the same transaction as its effect (ADR 0006). |  | contact builder, contact executor, sim clock |
 | operator routes | Inbound adapters | The operator HTTP API that passplan-ui calls: requests, and the passplan as it stands now (BD-74). |  | operator commands, repositories |
 | ops endpoints | Inbound adapters | /healthz, /readyz and /metrics, from libs/service-kit. |  |  |
-| contact builder | Application | Builds and rebuilds contact executions from the schedule and templates (section 4.2). | ApplyScheduledContact, CheckOverlap | start rules, state machines, repositories |
+| contact builder | Application | Builds and rebuilds contact executions from the schedule and templates (section 4.2). | ApplyScheduledContact, RecheckOverlapRejection, CheckOverlap | start rules, state machines, repositories |
 | contact executor | Application | Runs the contacts of one spacecraft; one per spacecraft (BD-98). Starts tasks after the pre-start checks, enforces bounds and grades contacts (section 4.3). | StartTask | state machines, pre start checks, dynamic list selection, grading, repositories, restart cache, command control lookup, sim clock |
 | watchdog | Application | Publishes task.stall and task.recover (BD-43, REQ-031). |  | state machines, repositories, sim clock |
 | approvals | Application | Requests approvals for hazardous activities and applies grants, denials and deadlines (section 4.5, BD-101). |  | state machines, repositories, sim clock |

@@ -196,6 +196,14 @@ A_SCHEDULE_VERSION = "data-schedule-version"
 # expired (REQ-027: "mark it expired in the views") carries data-expired="true"; others
 # "false".
 A_EXPIRED = "data-expired"
+# Increment 8 (design.md §7, BD-107): the SPC load as two values on the spacecraft's status
+# element (`id_spacecraft`). `data-load-state` is the spec's: `none`, `active` (reported >=
+# uploaded) or `not-active` (reported < uploaded after the 2 s tolerance). The active version
+# stays `A_SCHEDULE_VERSION`. [assumed] the uploaded version is `data-uploaded-schedule-version`
+# on the same element ("" or absent before the first upload).
+A_LOAD_STATE = "data-load-state"
+A_UPLOADED_VERSION = "data-uploaded-schedule-version"
+LOAD_NONE, LOAD_ACTIVE, LOAD_NOT_ACTIVE = "none", "active", "not-active"
 
 TRUE, FALSE = "true", "false"
 KINDS = {"template", "dynamic"}
@@ -225,6 +233,7 @@ ASSUMED = (
     f"passplan-executive's {EXEC_REMAINING_FIELD}",
     f"increment 6: {A_EXPIRED} on a dynamic-list row of /spacecraft/{{scid}}",
     f"increment 6: {A_SCHEDULE_VERSION} on {id_spacecraft('{scid}')} is the active version",
+    f"increment 8: {A_LOAD_STATE} and {A_UPLOADED_VERSION} on {id_spacecraft('{scid}')}",
 )
 
 

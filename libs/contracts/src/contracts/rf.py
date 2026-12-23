@@ -26,7 +26,7 @@ from pydantic import (
 )
 
 from contracts.constraints import NAME_PATTERN
-from contracts.fields import Id
+from contracts.fields import ContactId, Id
 from contracts.payload import Payload
 
 COMMAND_PATTERN = r"^[A-Z][A-Z0-9_]{0,31}$"
@@ -74,5 +74,5 @@ class TelemetryFrame(Payload):
 class DownlinkFrame(TelemetryFrame):
     """``ground.downlink.send.v1``: a frame received during a contact, with its contact."""
 
-    contact_id: Id
+    contact_id: ContactId
     antenna: Id

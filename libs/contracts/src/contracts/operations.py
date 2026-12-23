@@ -20,7 +20,7 @@ from typing import Literal
 from pydantic import Field
 
 from contracts.contacts import ContactExecutionRef
-from contracts.fields import Id, Timestamp
+from contracts.fields import ContactId, Id, Timestamp
 from contracts.payload import Payload
 from contracts.tasks import REASON_MAX_LENGTH
 
@@ -89,7 +89,7 @@ class OperatorActionRecord(Payload):
     role: str = Field(min_length=1, max_length=ACTOR_MAX_LENGTH)
     reason: str | None = Field(default=None, max_length=REASON_MAX_LENGTH)
     selection_id: Id | None = None
-    contact_id: Id | None = None
+    contact_id: ContactId | None = None
     contact_execution_id: Id | None = None
     activity_id: Id | None = None
     task_id: Id | None = None

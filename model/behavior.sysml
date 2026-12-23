@@ -84,7 +84,12 @@ package PassPlanBehavior {
              * AOS2 - LOS1 is less than the minimum gap of REQ-009 (default 0 s, so a
              * contact may start at the exact moment the previous one ends) (BD-09,
              * REQ-009); or template-missing: its contact type has no template in the
-             * catalog (REQ-004). Either way an alert is raised too (AlertRaise). */
+             * catalog (REQ-004). Either way an alert is raised too (AlertRaise). A
+             * rejection holds only while its cause does (BD-105): when a newer schedule
+             * or a catalog change removes the overlap, or a template arrives, and the
+             * contact's contact.start is still ahead, the rejected contact execution
+             * is replaced by a new scheduled one (activities.sysml
+             * RecheckOverlapRejection, ApplyScheduledContact). */
     }
     item def ContactComplete :> ContactOutcome {
         doc /* contact.complete: at contact.stop passplan-executive reports the contact's
@@ -160,7 +165,12 @@ package PassPlanBehavior {
              * activity in a held contact execution, or a dynamic activity in manual
              * mode (BD-21, REQ-038, REQ-044). Pre-start checks still apply (BA-06),
              * so an expired spc-load is refused (BD-54), and so is an activity of scope
-             * spacecraft while the spacecraft is commanded by an earlier task (BD-90). */
+             * spacecraft while the spacecraft is commanded by an earlier task (BD-90).
+             * The command is accepted in an active contact execution whether it is held
+             * or not, and in either DynamicListMode: a hold and manual mode stop
+             * automation only. A paused spacecraft refuses it (REQ-040), as the
+             * operatorStart guards of TemplateActivityStates and DynamicActivityStates
+             * say (design.md section 4.9, build log D-35). */
     }
     item def CancelCommand :> OperatorAction {
         doc /* Operator command cancel: cancel the running task, or a planned template
@@ -316,7 +326,9 @@ package PassPlanBehavior {
              * operator should know of something passplan handled or can't handle.
              * Carries a code from the fixed list of design.md section 4.5, a severity
              * and IDs: contact-rejected (overlap, REQ-009), template-missing (REQ-004),
-             * activity-invalid (REQ-005, REQ-007), load-at-risk (REQ-012),
+             * activity-invalid (REQ-005, REQ-007), load-at-risk (no contact left
+             * before the load's day, REQ-012; or an uploaded load that telemetry
+             * doesn't show as active, REQ-011, BD-107),
              * contact-held-up (an earlier contact's task hasn't confirmed its cancel,
              * BD-90, REQ-028) and approval-missing (REQ-023). */
         attribute code : String;
@@ -349,6 +361,24 @@ package PassPlanBehavior {
     item def ScriptFail { doc /* The procedure script is missing or invalid. */ }
     item def StepVerify { doc /* Telemetry verified a step. */ }
     item def StepFail { doc /* A step's verification failed. */ }
+    item def ScriptPrompt {
+        doc /* The script called ctx.prompt(text) while no step had failed (BD-104);
+             * task.prompt carries no failed_step. */
+    }
+    item def RunEnd {
+        doc /* The script's run returned before step N was verified (BD-104). */
+    }
+    item def StepOverrun {
+        doc /* The script started a step past N, the STEPS it declared (BD-104). */
+    }
+    item def ScriptError {
+        doc /* The script raised an exception other than an uncaught StepFailed
+             * (BD-104). */
+    }
+    item def ExecutorRestart {
+        doc /* command-control started again and found the execution not complete; its
+             * script can't continue (BD-104, design.md section 6.3). */
+    }
 
     // ==================================================================
     // State machines
@@ -422,10 +452,16 @@ package PassPlanBehavior {
         }
         state rejected {
             doc /* Overlapped the previous contact of the same spacecraft (BD-09), or
-                 * its contact type has no template (REQ-004). No task starts. */
+                 * its contact type has no template (REQ-004). No task starts. Final for
+                 * this contact execution, but not for the contact: once the overlap or
+                 * the missing template is gone, or the contact changes, while its
+                 * contact.start is ahead, a new contact execution replaces this one
+                 * and starts in scheduled (BD-105). */
         }
         state cancelled {
-            doc /* Removed by a newer contact schedule before it started. */
+            doc /* Removed by a newer contact schedule before it started. If a later
+                 * schedule has the contact again, a new contact execution replaces
+                 * this one (BD-105). */
         }
     }
 
@@ -522,7 +558,10 @@ package PassPlanBehavior {
             doc /* The pre-start checks pass for a new execution of this task now,
                  * including that it can finish before its bound. An approval already
                  * granted for the task still holds (BD-85). The task's own execution
-                 * doesn't count as an earlier one commanding the spacecraft (BD-90). */
+                 * doesn't count as an earlier one commanding the spacecraft (BD-90).
+                 * The spacecraft must be operating: a paused spacecraft starts no new
+                 * execution, a retry included (REQ-040, build log D-36). A hold doesn't
+                 * count, since a retry is an Operator's request. */
         }
 
         entry; then starting;
@@ -657,7 +696,13 @@ package PassPlanBehavior {
              * sends a new task.execute only after this execution's
              * task.finish (BD-56). The machine runs in command-control, which owns task
              * executions; passplan-executive keeps a copy of each execution's state,
-             * driven by command-control's events (design.md sections 4.1 and 6.3). */
+             * driven by command-control's events (design.md sections 4.1 and 6.3).
+             * Every path command-control takes is a transition (BD-104): a prompt with
+             * or without a failed step, a run that ends early, too many steps, a script
+             * error and a restart. A task.cancel for an execution ID command-control
+             * doesn't know creates the machine in requested and fires cancelledEarly at
+             * once (message "cancelled before execute"); the ID is kept, so a later
+             * task.execute with it is a duplicate and is ignored. */
 
         attribute lastStep : Boolean { doc /* The verified step was step N. */ }
         attribute recoverable : Boolean { doc /* The procedure can recover from the failed step itself. */ }
@@ -667,11 +712,14 @@ package PassPlanBehavior {
 
         state requested {
             doc /* task.execute accepted; fetching the procedure script from
-                 * passplan-administrator. */
+                 * passplan-administrator. Also the first state of an execution that
+                 * command-control learns of from a task.cancel (cancelledEarly). */
         }
         transition loaded first requested accept ScriptLoad then running;
         transition unavailable first requested accept ScriptFail then complete.fail;
         transition cancelledEarly first requested accept TaskCancel then complete.cancelled;
+        transition interruptedRequested first requested accept ExecutorRestart
+            then complete.fail;
 
         state running {
             entry; then executing;
@@ -687,12 +735,21 @@ package PassPlanBehavior {
                 if recoverable then executing;
             transition prompt first executing accept StepFail
                 if not recoverable and promptDefined then prompting;
+            transition promptWithoutFailure first executing accept ScriptPrompt
+                then prompting;
         }
         transition lastStepVerified first running accept StepVerify
             if lastStep then complete.pass;
         transition failed first running accept StepFail
             if not recoverable and not promptDefined then complete.fail;
+        transition endedEarly first running.executing accept RunEnd then complete.fail;
+        transition tooManySteps first running.executing accept StepOverrun
+            then complete.fail;
+        transition scriptError first running.executing accept ScriptError
+            then complete.fail;
         transition cancelledRunning first running accept TaskCancel then complete.cancelled;
+        transition interruptedRunning first running accept ExecutorRestart
+            then complete.fail;
 
         state complete {
             doc /* task.finish published with pass, fail or cancelled and a message. */
@@ -1500,5 +1557,134 @@ package PassPlanBehavior {
         first request2ForUi then deadline2;
         first deadline2 then alert2ForUi;
         first alert2ForUi then showAlert2;
+    }
+
+    occurrence def SpcLoadAtRisk {
+        doc /* OS-03, UC-03, BD-36, BD-38, BD-107: Mission Planning adds the daily spc-load
+             * to the list. Its task fails in the spacecraft's last contact before the day
+             * the load covers, so once that contact has stopped, passplan-executive raises
+             * load-at-risk and asks Mission Planning for a contact (REQ-012, REQ-045). A
+             * new schedule adds one; the load runs there and passes, so it is uploaded and
+             * leaves the list, and Mission Planning learns of it from activity.complete.
+             * Optionally, the spacecraft then reports the older schedule_version, so the
+             * uploaded load isn't active: a second load-at-risk (REQ-011). */
+        part operator : SpacecraftOperator;
+        part ui : PassPlanUi;
+        part missionPlanning : MissionPlanningEmulator;
+        part passplanAdministrator : PassPlanAdministrator;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
+
+        message addLoad of ActivityAdd from missionPlanning to passplanAdministrator;
+        message loadListed of DynamicListUpdate from passplanAdministrator to passplanExecutive;
+        message listForUi of DynamicListUpdate from passplanAdministrator to ui;
+        message execute1 of TaskExecute from passplanExecutive to commandControl;
+        message finish1 of TaskFinish from commandControl to passplanExecutive;
+        message failed1ForUi of TaskComplete from passplanExecutive to ui;
+        message close1 of ContactStop from passplanExecutive to passplanExecutive;
+        message atRiskForUi of AlertRaise from passplanExecutive to ui;
+        message showAtRisk of PassplanView from ui to operator;
+        message contactRequest of ContactRequest from passplanExecutive to missionPlanning;
+        message schedule of ContactScheduleUpdate from missionPlanning to passplanExecutive;
+        message open2 of ContactStart from passplanExecutive to passplanExecutive;
+        message execute2 of TaskExecute from passplanExecutive to commandControl;
+        message finish2 of TaskFinish from commandControl to passplanExecutive;
+        message passed2ForUi of TaskComplete from passplanExecutive to ui;
+        message uploaded of ActivityComplete from passplanExecutive to missionPlanning;
+        message uploadedForAdministrator of ActivityComplete from passplanExecutive to passplanAdministrator;
+        message olderVersion[0..1] of SpacecraftState from commandControl to passplanExecutive;
+        message notActiveForUi[0..1] of AlertRaise from passplanExecutive to ui;
+
+        first addLoad then loadListed;
+        first addLoad then listForUi;
+        first loadListed then execute1;
+        first execute1 then finish1;
+        first finish1 then failed1ForUi;
+        first finish1 then close1;
+        first close1 then atRiskForUi;
+        first atRiskForUi then showAtRisk;
+        first close1 then contactRequest;
+        first contactRequest then schedule;
+        first schedule then open2;
+        first open2 then execute2;
+        first execute2 then finish2;
+        first finish2 then passed2ForUi;
+        first finish2 then uploaded;
+        first finish2 then uploadedForAdministrator;
+        first finish2 then olderVersion;
+        first olderVersion then notActiveForUi;
+    }
+
+    occurrence def MissedOrShortContact {
+        doc /* OS-11, UC-11, BD-30: the link drops before LOS (the ground fault
+             * drop-early). passplan-executive keeps to the scheduled times: the ground's
+             * AOS and LOS are recorded and shown, not acted on. The spacecraft task
+             * running when the link drops fails when its command isn't verified within
+             * 30 s; later spacecraft tasks fail the same way or are cancelled at LOS
+             * (REQ-039); ground tasks still run. At contact.stop the contact is graded
+             * fail (REQ-047). With no link at all (no-link) there is no
+             * signal.acquire or signal.lose and every spacecraft task fails. */
+        part operator : SpacecraftOperator;
+        part ui : PassPlanUi;
+        part missionPlanning : MissionPlanningEmulator;
+        part ground : GroundEmulator;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
+
+        message open of ContactStart from passplanExecutive to passplanExecutive;
+        message acquire of ContactStatus from ground to passplanExecutive;
+        message acquireForUi of ContactStatus from ground to ui;
+        message execute of TaskExecute from passplanExecutive to commandControl;
+        message executeForUi of TaskExecute from passplanExecutive to ui;
+        message lose of ContactStatus from ground to passplanExecutive;
+        message loseForUi of ContactStatus from ground to ui;
+        message finishFail of TaskFinish from commandControl to passplanExecutive;
+        message failedForUi of TaskComplete from passplanExecutive to ui;
+        message showFailed of PassplanView from ui to operator;
+        message close of ContactStop from passplanExecutive to passplanExecutive;
+        message graded of ContactComplete from passplanExecutive to missionPlanning;
+        message gradedForUi of ContactComplete from passplanExecutive to ui;
+
+        first open then acquire;
+        first open then acquireForUi;
+        first acquire then execute;
+        first acquire then executeForUi;
+        first execute then lose;
+        first execute then loseForUi;
+        first lose then finishFail;
+        first finishFail then failedForUi;
+        first failedForUi then showFailed;
+        first finishFail then close;
+        first close then graded;
+        first close then gradedForUi;
+    }
+
+    occurrence def RestartReconciliation {
+        doc /* REQ-062, REQ-705, CAP-11: passplan-executive restarts while a task
+             * execution is open. It reloads its state from PostgreSQL, continues each
+             * topic from its saved position, applies contact times that passed while it
+             * was down, and asks command-control for each execution it still thinks open
+             * (GET /v1/executions/{id} over ExecutionQueryApi). One that finished while it
+             * was down is applied as its task.finish: the task completes, and the
+             * spacecraft's next task can start. One still running stays open; its events
+             * arrive from Kafka as usual, and applying one again changes nothing. If
+             * command-control doesn't answer, the execution stays open and the watchdog
+             * covers it (REQ-031). */
+        part ui : PassPlanUi;
+        part passplanExecutive : PassPlanExecutive;
+        part commandControl : CommandControlEmulator;
+
+        message executionRecord of TaskExecutionRecord from commandControl to passplanExecutive;
+        message completeForUi[0..1] of TaskComplete from passplanExecutive to ui;
+        message executeNext[0..1] of TaskExecute from passplanExecutive to commandControl;
+        message executeNextForUi[0..1] of TaskExecute from passplanExecutive to ui;
+        message finish[0..1] of TaskFinish from commandControl to passplanExecutive;
+        message finishedForUi[0..1] of TaskComplete from passplanExecutive to ui;
+
+        first executionRecord then completeForUi;
+        first completeForUi then executeNext;
+        first completeForUi then executeNextForUi;
+        first executionRecord then finish;
+        first finish then finishedForUi;
     }
 }

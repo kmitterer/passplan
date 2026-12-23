@@ -70,13 +70,13 @@ CASES: list[tuple[type[Payload], dict[str, Any]]] = [
         },
     ),
     (TelemetryFrame, FRAME),
-    (DownlinkFrame, FRAME | {"contact_id": "C-101-0001", "antenna": "SVB-1"}),
+    (DownlinkFrame, FRAME | {"contact_id": "c-0000010100000001", "antenna": "SVB-1"}),
     (SpacecraftStateReport, REPORT),
     (
         ContactSignal,
         {
             "scid": "101",
-            "contact_id": "C-101-0001",
+            "contact_id": "c-0000010100000001",
             "antenna": "SVB-1",
             "time": "2027-01-04T00:10:00.000Z",
         },

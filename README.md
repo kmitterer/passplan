@@ -149,7 +149,7 @@ the host against the Compose stack's host ports.
 | `SHUTDOWN_DRAIN_S` | `3` | all | After SIGTERM, keep serving this long with `/readyz` 503 |
 | `SHUTDOWN_TIMEOUT_S` | `12` | all | Then wait this long for requests in flight |
 | `CONTENT_DIR` | `content` | sim-clock, administrator, mission-planning, spacecraft | Content directory (mounted read-only at `/content`) |
-| `SCENARIO` | `default` | sim-clock, mission-planning, spacecraft | Scenario file `content/scenarios/<name>.yaml` |
+| `SCENARIO` | `default` | sim-clock, mission-planning, spacecraft | Scenario file `content/scenarios/<name>.yaml`. In Compose it is `PASSPLAN_SCENARIO` from `deploy/compose/.env` (default `default`); a name starting `zz-test-` is git-ignored, for tests' own scenarios |
 | `LOADS_DIR` | `data/loads` | mission-planning (writes), command-control (reads) | Load files `<scid>/<date>.json`; `/data/loads` in Compose. `LOAD_SPC` only reads files inside it |
 | `ADMINISTRATOR_URL` | `http://127.0.0.1:8102` | command-control, ui | passplan-administrator: procedure scripts (command-control), dynamic-list edits (ui); `http://passplan-administrator:8080` in Compose |
 | `COMMAND_CONTROL_URL` | `http://127.0.0.1:8105` | executive, sim-clock | command-control: to reconcile executions at startup (executive), to post scripted faults (sim-clock); `http://command-control:8080` in Compose |

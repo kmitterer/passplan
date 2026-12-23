@@ -17,7 +17,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from support import kafka, names, simtime
+from support import kafka, names, planning, simtime
 
 
 def mp_add(
@@ -54,7 +54,7 @@ def executive_complete(scid: str, activity_id: str, procedure_id: str) -> dict[s
             "scid": scid,
             "activity_id": activity_id,
             "procedure_id": procedure_id,
-            "contact_id": f"C-{scid}-9999",
+            "contact_id": planning.new_contact_id(),
             "task_id": str(uuid.uuid4()),
         },
         simtime.now_text(),

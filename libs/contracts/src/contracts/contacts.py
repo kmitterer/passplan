@@ -22,7 +22,7 @@ from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
-from contracts.fields import Id, Timestamp
+from contracts.fields import ContactId, Id, Timestamp
 from contracts.payload import Payload
 from contracts.tasks import (
     PROMPT_TEXT_MAX_LENGTH,
@@ -55,14 +55,14 @@ class ContactExecutionRef(Payload):
 
     scid: Id
     contact_execution_id: Id
-    contact_id: Id
+    contact_id: ContactId
 
 
 class ContactReject(ContactExecutionRef):
     """``passplan.contact.reject.v1``."""
 
     reason: RejectReason
-    overlapped_contact_id: Id | None = None
+    overlapped_contact_id: ContactId | None = None
     """The contact it overlaps; set with reason ``overlap`` and only then."""
 
     @model_validator(mode="after")
@@ -107,7 +107,7 @@ class TaskComplete(Payload):
     task_id: Id
     activity_id: Id
     kind: TaskKind
-    contact_id: Id
+    contact_id: ContactId
     contact_execution_id: Id
     result: ExecutionResult
     failed_step: int | None = Field(default=None, ge=1)
