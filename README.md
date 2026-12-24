@@ -11,25 +11,52 @@ Compose.
 The system is developed model-first: the SysML v2 model in `model/` is the source of truth,
 `docs/design.md` is the architecture, and `docs/test-cases.md` lists the acceptance tests.
 
-**Status:** increment 4, passplan-executive core. All eight applications run with health,
-readiness, metrics, JSON logs, graceful shutdown and the shared simulated clock.
-passplan-administrator publishes the procedure and template catalog from `content/` and
-keeps the dynamic lists; mission-planning schedules the scenario's contacts and runs the
-daily planning cycle; command-control runs procedure scripts for `task.execute` events, and
-ground and spacecraft emulate the RF path. passplan-executive builds each spacecraft's
-contacts from the schedule, rejects overlapping and template-less ones, runs template and
-dynamic activities as tasks one at a time within their bounds, and grades each contact.
+**Status:** v1, a proof of concept that runs as a Docker Compose demo on a laptop.
+passplan-executive builds each spacecraft's contacts from the schedule and the templates,
+runs their activities as tasks within their bounds, grades each contact, forecasts the
+upcoming ones and recovers after a restart. Operators watch and act in the web UI: hold,
+resume, start, cancel, answer prompts, approve hazardous activities, pause spacecraft and
+edit the dynamic lists. Open work is in the
+[v1.5 milestone](https://github.com/kmitterer/passplan/milestone/4); Kubernetes manifests
+are planned for v2.
 
-## Prerequisites
+## Run the demo
 
-- Docker with Compose v2 (Docker Desktop on Windows), about 3 GB of memory free for the demo.
+You need Docker with Compose v2 (Docker Desktop on Windows), running, with about 3 GB of
+memory free. Nothing else has to be installed.
+
+On Windows, in PowerShell, from the project's folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/dev.ps1 up
+```
+
+Windows blocks PowerShell scripts by default; `-ExecutionPolicy Bypass` allows this one run
+and changes no setting. On Linux or macOS, with `make`:
+
+```sh
+make up
+```
+
+The first start builds the images, so it takes longer. It returns once every container is
+healthy. Then open <http://127.0.0.1:8100/active-beta> for the contact timeline, or
+<http://127.0.0.1:8100/> for the active contacts.
+
+- The demo starts at 2027-01-04T00:00Z (simulated) and runs at 10 times real time. Its
+  contacts end after three simulated days, about 7 hours.
+- **The simulated clock doesn't stop** while the demo is stopped or the computer sleeps:
+  contacts missed that way are graded fail, and after 7 hours none are left. To begin
+  again, run `clean`, which deletes the demo's data, and then `up`.
+- `down` stops the demo and keeps its data.
+
+## Develop
+
 - [uv](https://docs.astral.sh/uv/) 0.14. `setup` installs Python 3.13 itself.
-- `make`, or on Windows `./scripts/dev.ps1 <target>`, which has the same targets.
+- A git clone. A ZIP download is enough to run the demo.
+- `make`, or on Windows `scripts/dev.ps1 <target>` as above, which has the same targets.
 
 uv keeps Python, its cache and the tools in `.tools/` of the main checkout, never in the
 user profile. Set `PASSPLAN_TOOLS_DIR` to put them elsewhere.
-
-## Quick start
 
 ```sh
 make setup            # Python 3.13 and every dependency from uv.lock into .venv
@@ -38,8 +65,6 @@ make up               # build the images, start the demo, wait until all are hea
 curl http://127.0.0.1:8103/v1/clock
 make down             # stop it (data volumes are kept; `make clean` deletes them)
 ```
-
-On Windows: `./scripts/dev.ps1 setup`, `./scripts/dev.ps1 up`, and so on.
 
 ## Targets
 
@@ -51,6 +76,7 @@ On Windows: `./scripts/dev.ps1 setup`, `./scripts/dev.ps1 up`, and so on.
 | `typecheck` | `mypy` (strict) over the libraries and applications |
 | `test` | Unit tests and a smoke test per application (`pytest`) |
 | `openapi` | Write `api/<app>.openapi.json` from the code; a test fails when they are stale |
+| `diagrams` | Draw the documents generated from the model (`docs/state-machines.md` and others); a test fails when they are stale |
 | `coverage-check` | Every `REQ-nnn` in the model has a test case; lists test cases without a test |
 | `acceptance` | Acceptance tests in `tests/acceptance` against the running demo |
 | `build` | Build the eight application images (`passplan/<app>:dev`) |
@@ -108,19 +134,30 @@ The emulators add (design.md §6.3 to §6.6):
 |---|---|---|
 | command-control | `GET /v1/executions/{execution_id}` | One task execution: state, step k of N, result, message, prompt while prompting, `log[]` of `{time, text}`; kept 24 h once finished |
 | spacecraft | `GET /v1/spacecraft`, `GET /v1/spacecraft/{scid}` | Every vehicle's (one vehicle's) telemetry values now: `{"spacecraft": [{scid, values}]}`, `{scid, values}` |
-| spacecraft | `POST /v1/faults` | `{kind: "set-telemetry", scid, values}` sets `battery_soc`, `storage_used_pct`, `temperature_c` or `safe_mode`; other kinds 422 until increment 7 |
+| spacecraft | `POST /v1/faults` | `set-telemetry` sets `battery_soc`, `storage_used_pct`, `temperature_c` or `safe_mode`; `reject-command`; `clear` |
+| ground | `POST /v1/faults` | `no-link`, `drop-early`, `late-aos`, `clear` |
+| command-control | `POST /v1/faults` | `fail-step`, `prompt`, `stall`, `overrun`, `ignore-cancel`, `clear` |
 | ground | `GET /v1/links` | The links up now: `{"links": [{scid, contact_id, antenna, aos, los}]}` |
 
-passplan-executive (design.md §4.8; operator requests come in increment 6):
+The fault bodies are in design.md §6.7.
+
+passplan-executive (design.md §4.8, §4.9):
 
 | Endpoint | Meaning |
 |---|---|
 | `GET /v1/contacts?view=active\|upcoming\|history&scid=&from=&to=` | `{"contacts": [...]}`: contact executions (upcoming = scheduled, history = complete, newest first; no view: all, rejected and cancelled too); `from`/`to` filter on AOS |
 | `GET /v1/contacts/{contact_id}` | One contact execution with `dynamic_window`, `activities`, `tasks` and `refusals` |
 | `GET /v1/spacecraft` | `{"spacecraft": [...]}`: modes, commanding, active `schedule_version` |
+| `GET /v1/spacecraft/{scid}/forecast` | The predicted activities of its upcoming contacts |
+| `POST /v1/contacts/{contact_id}/hold`, `/resume` | Hold or resume a contact |
+| `POST /v1/contacts/{contact_id}/activities/{activity_id}/start`, `/cancel` | Start or cancel an activity |
+| `POST /v1/prompts/{prompt_id}/respond` | Answer a procedure's prompt: `retry` or `cancel` |
+| `POST /v1/approvals/{approval_id}/grant`, `/deny` | Decide on a hazardous activity (`ops-lead` only) |
+| `POST /v1/selections/pause`, `/resume` | Pause or resume a selection of spacecraft (`ops-lead` only) |
+| `PUT /v1/selections/dynamic-list-mode` | Set a selection of spacecraft to `automated` or `manual` |
 | `POST /v1/faults` | Only with `FAULTS_ENABLED=true`: `{kind: "hold-outbox"}` or `{kind: "release-outbox"}`; other kinds 422 |
 
-Edits need the headers `X-Demo-User` (any non-empty name) and `X-Demo-Role` (`operator` or
+Edits and operator requests need the headers `X-Demo-User` (any non-empty name) and `X-Demo-Role` (`operator` or
 `ops-lead`), else 403. Unknown or retired names give 404.
 
 Errors are RFC 9457 `application/problem+json`. Logs are one ECS JSON object per line on
@@ -164,21 +201,24 @@ values there. Never commit real credentials.
 
 ## The operator UI
 
-Open <http://127.0.0.1:8100/> once `make up` reports the stack healthy. The UI is read-only
-and server-rendered; HTMX reloads a fragment when the server's event stream (`GET /events`)
+Open <http://127.0.0.1:8100/> once `up` reports the stack healthy. The UI is
+server-rendered; HTMX reloads a fragment when the server's event stream (`GET /events`)
 names it, so changes show within a second without a page reload.
 
 | Page | What it shows |
 |---|---|
-| `/` | Every active contact: antenna, AOS and LOS (scheduled and ground-reported), a LOS countdown, each task's state, step k of N, result, stalled flag and open prompt; the latest alerts below |
+| `/` | Every active contact: antenna, AOS and LOS (scheduled and ground-reported), a LOS countdown, each task's state, step k of N, result, stalled flag and open prompt; the latest alerts below. Hold, resume, start, cancel and answer prompts here |
+| `/active-beta` | The contact timeline for a wall display: completed, active and upcoming contacts in one table, with each contact's activities on a time track. The window is set in hours or contacts; no actions |
 | `/upcoming` | Upcoming contacts by AOS, by default the next 24 h; `?scid=`, `?from=`, `?to=` filter |
-| `/upcoming/{contact_id}` | One upcoming contact and its forecast, marked "Predicted" (dashed border; dynamic activities italic) |
-| `/spacecraft/{scid}` | The dynamic list in order, PassplanMode, DynamicListMode and the active schedule version |
+| `/upcoming/{contact_id}` | One upcoming contact and its forecast, marked "Predicted" (dashed border; dynamic activities italic). Hazardous activities are approved or denied here, from 15 min (simulated) before the contact starts |
+| `/spacecraft` | Every spacecraft with its modes; pause, resume or change the DynamicListMode of a selection |
+| `/spacecraft/{scid}` | The dynamic list in order, with add, move and remove; PassplanMode, DynamicListMode, and the uploaded and active schedule versions |
 | `/history`, `/history/{contact_id}` | Completed contacts newest first with their grade; one contact's task and activity results and reasons |
 
 The header shows the simulated time, speed and pause state, the open prompt and alert counts,
 and a demo user picker (`operator` or `ops-lead`) whose choice is sent to passplan-executive
-as `X-Demo-User` and `X-Demo-Role`. htmx 2.0.4 and its SSE extension 2.2.2 are vendored in
+as `X-Demo-User` and `X-Demo-Role`. Only the `ops-lead` role can approve, deny, pause and
+resume spacecraft. htmx 2.0.4 and its SSE extension 2.2.2 are vendored in
 `apps/passplan-ui/src/passplan_ui/static/` (version and SHA-256 at the top of each file).
 
 ## Content and the scenario
@@ -251,4 +291,4 @@ Dockerfile            one image recipe for every application (--build-arg APP=<n
 
 ## License
 
-See `LICENSE`.
+Apache License 2.0, see `LICENSE`.

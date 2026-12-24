@@ -17,9 +17,13 @@ $Root = Split-Path -Parent $PSScriptRoot
 $Image = if ($env:SYSML_IMAGE) { $env:SYSML_IMAGE } else { 'passplan-sysml-validator:0.64.0' }
 
 # uv, Python and the uv cache live in .tools/ of the main checkout (shared by its worktrees),
-# never in the user profile. Override with PASSPLAN_TOOLS_DIR.
-$CommonDir = (& git -C $Root rev-parse --path-format=absolute --git-common-dir).Trim()
-$MainCheckout = Split-Path -Parent $CommonDir
+# never in the user profile. Override with PASSPLAN_TOOLS_DIR. A copy without git history,
+# such as a ZIP download, or a computer without git, uses .tools/ of this folder.
+$MainCheckout = $Root
+if ((Test-Path (Join-Path $Root '.git')) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+  $CommonDir = & git -C $Root rev-parse --path-format=absolute --git-common-dir
+  if ($CommonDir) { $MainCheckout = Split-Path -Parent $CommonDir.Trim() }
+}
 $Tools = if ($env:PASSPLAN_TOOLS_DIR) { $env:PASSPLAN_TOOLS_DIR } else { Join-Path $MainCheckout '.tools' }
 function Set-Default([string]$Name, [string]$Value) {
   if (-not [Environment]::GetEnvironmentVariable($Name)) { [Environment]::SetEnvironmentVariable($Name, $Value) }
